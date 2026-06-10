@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zenith — Grid OS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #fafafa; --surface: #ffffff; --surface2: #f5f5f4;
+  --border: #e7e5e4; --border2: #d6d3d1;
+  --text: #1c1917; --text2: #57534e; --text3: #a8a29e;
+  --accent: #059669; --accent-soft: #d1fae5; --accent-text: #065f46;
+  --red: #dc2626; --red-soft: #fee2e2;
+  --amber: #d97706; --amber-soft: #fef3c7;
+  --shadow: 0 1px 3px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.06);
+  --shadow2: 0 4px 6px rgba(0,0,0,0.04), 0 2px 4px rgba(0,0,0,0.06);
+  --radius: 12px;
+}
+* { margin:0; padding:0; box-sizing:border-box }
+body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text); min-height:100vh; -webkit-font-smoothing:antialiased }
+.container { max-width:1080px; margin:0 auto; padding:32px 24px }
+
+/* Header */
+.header { display:flex; justify-content:space-between; align-items:center; margin-bottom:32px }
+.brand { display:flex; align-items:center; gap:12px }
+.brand-icon { width:36px; height:36px; background:var(--accent); border-radius:10px; display:flex; align-items:center; justify-content:center }
+.brand-icon svg { width:20px; height:20px; fill:white }
+.brand-name { font-size:20px; font-weight:600; letter-spacing:-0.02em; color:var(--text) }
+.brand-tag { font-size:12px; color:var(--text3); font-weight:400; margin-left:4px }
+.header-right { display:flex; align-items:center; gap:16px }
+.conn-badge { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:500; padding:6px 12px; border-radius:20px }
+.conn-badge.ok { background:var(--accent-soft); color:var(--accent-text) }
+.conn-badge.err { background:var(--red-soft); color:var(--red) }
+.conn-dot { width:6px; height:6px; border-radius:50% }
+.conn-badge.ok .conn-dot { background:var(--accent) }
+.conn-badge.err .conn-dot { background:var(--red); animation:blink 1.5s infinite }
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0.3}}
+.clock { font-family:'DM Mono',monospace; font-size:12px; color:var(--text3) }
+
+/* Stats */
+.stats { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:28px }
+.stat { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:16px 18px; box-shadow:var(--shadow) }
+.stat-label { font-size:11px; font-weight:500; text-transform:uppercase; letter-spacing:0.06em; color:var(--text3); margin-bottom:6px }
+.stat-val { font-size:26px; font-weight:600; letter-spacing:-0.03em }
+.stat-val.green { color:var(--accent) }
+.stat-val.amber { color:var(--amber) }
+
+/* Section */
+.section { margin-bottom:28px }
+.section-title { font-size:13px; font-weight:600; color:var(--text2); margin-bottom:12px; display:flex; align-items:center; gap:8px }
+.section-title::before { content:''; width:3px; height:14px; background:var(--accent); border-radius:2px }
+
+/* Nodes */
+.nodes { display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr)); gap:12px }
+.node { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:18px; box-shadow:var(--shadow); transition:box-shadow 0.2s }
+.node:hover { box-shadow:var(--shadow2) }
+.node.dead { border-color:#fca5a5; background:#fef2f2 }
+.node.local { border-color:#6ee7b7 }
+.node-top { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px }
+.node-id-wrap { display:flex; align-items:center; gap:8px }
+.dot { width:8px; height:8px; border-radius:50% }
+.dot.alive { background:var(--accent) }
+.dot.dead { background:var(--red) }
+.node-id { font-family:'DM Mono',monospace; font-size:13px; color:var(--text); font-weight:500 }
+.local-badge { font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.08em; color:var(--accent); background:var(--accent-soft); padding:2px 8px; border-radius:4px }
+.node-caps { display:flex; gap:12px; margin-bottom:14px }
+.cap-item { font-size:12px; color:var(--text3); display:flex; align-items:center; gap:4px }
+.cap-item span { color:var(--text2); font-weight:500 }
+.metric { margin-bottom:10px }
+.metric:last-child { margin-bottom:0 }
+.metric-top { display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px }
+.metric-label { color:var(--text3) }
+.metric-val { font-family:'DM Mono',monospace; font-weight:500; color:var(--text2) }
+.bar { height:5px; background:var(--surface2); border-radius:3px; overflow:hidden }
+.bar-fill { height:100%; border-radius:3px; transition:width 0.8s ease }
+.bar-fill.low { background:var(--accent) }
+.bar-fill.mid { background:var(--amber) }
+.bar-fill.high { background:var(--red) }
+
+/* Functions */
+.fns { display:flex; flex-wrap:wrap; gap:8px }
+.fn-tag { padding:6px 14px; background:var(--surface); border:1px solid var(--border); border-radius:8px; font-family:'DM Mono',monospace; font-size:12px; color:var(--text2); cursor:pointer; transition:all 0.15s; box-shadow:var(--shadow) }
+.fn-tag:hover { border-color:var(--accent); color:var(--accent); transform:translateY(-1px); box-shadow:var(--shadow2) }
+
+/* Submit */
+.submit-row { display:flex; gap:10px }
+.submit-input { flex:1; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px 16px; font-family:'DM Mono',monospace; font-size:13px; color:var(--text); outline:none; box-shadow:var(--shadow); transition:border 0.15s, box-shadow 0.15s }
+.submit-input:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft) }
+.submit-input::placeholder { color:var(--text3) }
+.submit-select { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-family:inherit; font-size:12px; color:var(--text2); outline:none; cursor:pointer }
+.submit-btn { background:var(--accent); color:white; font-family:inherit; font-size:13px; font-weight:600; padding:12px 24px; border:none; border-radius:10px; cursor:pointer; transition:all 0.15s; box-shadow:0 1px 3px rgba(5,150,105,0.3) }
+.submit-btn:hover { background:#047857; transform:translateY(-1px); box-shadow:0 4px 12px rgba(5,150,105,0.25) }
+
+/* Tasks */
+.task-table { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; box-shadow:var(--shadow) }
+.task-header { display:flex; gap:12px; padding:10px 16px; background:var(--surface2); border-bottom:1px solid var(--border); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.06em; color:var(--text3) }
+.task-row { display:flex; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); font-size:13px; transition:background 0.1s }
+.task-row:last-child { border-bottom:none }
+.task-row:hover { background:var(--surface2) }
+.t-id { width:80px; font-family:'DM Mono',monospace; color:var(--text3); flex-shrink:0 }
+.t-status { width:90px; flex-shrink:0; font-weight:500; font-size:12px }
+.t-output { flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:'DM Mono',monospace; font-size:12px }
+.t-time { width:55px; text-align:right; font-family:'DM Mono',monospace; color:var(--text3); flex-shrink:0; font-size:12px }
+.t-empty { padding:40px; text-align:center; color:var(--text3); font-size:13px }
+.s-completed { color:var(--accent) }
+.s-assigned { color:var(--amber) }
+.s-pending { color:var(--text3) }
+.s-failed { color:var(--red) }
+.status-pill { display:inline-flex; align-items:center; gap:4px; padding:2px 10px; border-radius:6px; font-size:11px; font-weight:500 }
+.s-completed .status-pill { background:var(--accent-soft); color:var(--accent-text) }
+.s-assigned .status-pill { background:var(--amber-soft); color:#92400e }
+.s-pending .status-pill { background:var(--surface2); color:var(--text3) }
+.s-failed .status-pill { background:var(--red-soft); color:var(--red) }
+
+.footer { text-align:center; margin-top:40px; font-size:12px; color:var(--text3) }
+.footer a { color:var(--accent); text-decoration:none }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="brand">
+      <div class="brand-icon"><svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg></div>
+      <span class="brand-name">Zenith<span class="brand-tag">Grid OS</span></span>
+    </div>
+    <div class="header-right">
+      <div id="connBadge" class="conn-badge err"><span class="conn-dot"></span> Connecting…</div>
+      <span class="clock" id="clock"></span>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="stat-label">Nodes</div><div class="stat-val" id="sNodes">—</div></div>
+    <div class="stat"><div class="stat-label">Tasks</div><div class="stat-val" id="sTasks">0</div></div>
+    <div class="stat"><div class="stat-label">Completed</div><div class="stat-val green" id="sCompleted">0</div></div>
+    <div class="stat"><div class="stat-label">Functions</div><div class="stat-val" id="sFns">0</div></div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Cluster Nodes</div>
+    <div class="nodes" id="nodesGrid"></div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Functions</div>
+    <div class="fns" id="fnsList"></div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Dispatch Task</div>
+    <div class="submit-row">
+      <input class="submit-input" id="cmdInput" placeholder="sha256 hello world" />
+      <select class="submit-select" id="priSelect"><option>low</option><option selected>normal</option><option>high</option><option>critical</option></select>
+      <button class="submit-btn" onclick="submitTask()">Dispatch</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Cluster Tasks (CRDT) <span style="font-weight:400;color:var(--text3);margin-left:4px" id="taskCount"></span></div>
+    <div class="task-table">
+      <div class="task-header"><span class="t-id">ID</span><span class="t-status">Status</span><span class="t-output">Assigned / Gen</span><span class="t-time">Origin</span></div>
+      <div id="taskList"></div>
+    </div>
+  </div>
+
+  <div class="footer">Zenith Grid OS v0.1.0 — Distributed Digital Organism</div>
+</div>
+
+<script>
+const API=location.origin;let localNode='';
+function bc(p){return p>80?'high':p>50?'mid':'low'}
+function renderNode(n){
+  const cpu=(n.load?.cpu_percent||0).toFixed(1),ram=n.load?.ram_used_mb||0,ramT=n.capability?.ram_mb||1,ramP=((ram/ramT)*100).toFixed(0);
+  const id=n.node_id.slice(0,8),isL=n.node_id===localNode;
+  return`<div class="node ${n.alive?'':'dead'} ${isL?'local':''}"><div class="node-top"><div class="node-id-wrap"><span class="dot ${n.alive?'alive':'dead'}"></span><span class="node-id">${id}…</span></div>${isL?'<span class="local-badge">Local</span>':''}</div>${n.capability?`<div class="node-caps"><div class="cap-item"><span>${n.capability.cpu_cores}</span> cores</div><div class="cap-item"><span>${n.capability.os}</span></div><div class="cap-item"><span>${n.capability.arch}</span></div></div>`:''}<div class="metric"><div class="metric-top"><span class="metric-label">CPU</span><span class="metric-val">${cpu}%</span></div><div class="bar"><div class="bar-fill ${bc(cpu)}" style="width:${Math.min(cpu,100)}%"></div></div></div><div class="metric"><div class="metric-top"><span class="metric-label">Memory</span><span class="metric-val">${ram} / ${ramT} MB</span></div><div class="bar"><div class="bar-fill ${bc(ramP)}" style="width:${Math.min(ramP,100)}%"></div></div></div></div>`;
+}
+function renderTask(t){
+  const s=typeof t.status==='object'?Object.keys(t.status)[0]:t.status;
+  const assigned=t.assigned_to?t.assigned_to.slice(0,8):'—';
+  const gen=t.generation||0;
+  const by=t.updated_by?t.updated_by.slice(0,8):'—';
+  return`<div class="task-row"><span class="t-id">${t.task_id.slice(0,8)}</span><span class="t-status s-${s}"><span class="status-pill">${s}</span></span><span class="t-output">node:${assigned} gen:${gen}</span><span class="t-time">${by}</span></div>`;
+}
+async function fetchJ(p){try{return await(await fetch(API+p)).json()}catch{return null}}
+async function refresh(){
+  const[cl,ts,fn]=await Promise.all([fetchJ('/v1/cluster'),fetchJ('/v1/cluster/tasks'),fetchJ('/v1/functions')]);
+  const cb=document.getElementById('connBadge');
+  if(cl){cb.innerHTML='<span class="conn-dot"></span> Connected';cb.className='conn-badge ok';localNode=cl.local_node;
+    const a=cl.alive_nodes,t=cl.total_nodes;document.getElementById('sNodes').innerHTML=`<span class="${a===t?'green':'amber'}">${a}/${t}</span>`;
+    document.getElementById('nodesGrid').innerHTML=(cl.nodes||[]).map(renderNode).join('');
+  }else{cb.innerHTML='<span class="conn-dot"></span> Disconnected';cb.className='conn-badge err'}
+  if(ts){const c=ts.completed||0;
+    document.getElementById('sTasks').textContent=ts.total||0;document.getElementById('sCompleted').textContent=c;
+    document.getElementById('taskCount').textContent=`(${ts.total||0})`;
+    const tasks=ts.tasks||[];
+    document.getElementById('taskList').innerHTML=tasks.length?tasks.slice().reverse().map(renderTask).join(''):'<div class="t-empty">No tasks dispatched yet</div>';}
+  if(fn){document.getElementById('sFns').textContent=fn.count||0;
+    document.getElementById('fnsList').innerHTML=(fn.functions||[]).map(f=>`<span class="fn-tag" onclick="document.getElementById('cmdInput').value='${f} ';document.getElementById('cmdInput').focus()">${f}()</span>`).join('');}
+}
+async function submitTask(){const c=document.getElementById('cmdInput').value.trim();if(!c)return;
+  await fetch(API+'/v1/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:c,priority:document.getElementById('priSelect').value})});
+  document.getElementById('cmdInput').value='';setTimeout(refresh,500);}
+document.getElementById('cmdInput').addEventListener('keydown',e=>{if(e.key==='Enter')submitTask()});
+setInterval(()=>{document.getElementById('clock').textContent=new Date().toLocaleTimeString()},1000);
+refresh();setInterval(refresh,3000);
+</script>
+</body>
+</html>

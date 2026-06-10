@@ -1,0 +1,484 @@
+//! HTTP route handlers.
+
+use axum::body::{Body, Bytes};
+use axum::extract::DefaultBodyLimit;
+use axum::extract::State;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use zenith_core::{
+    ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError,
+};
+use zenith_system::HealthReport;
+
+use crate::error::json_error;
+use crate::state::ApiState;
+
+#[derive(Serialize)]
+struct HealthResponse {
+    health: HealthStatus,
+}
+
+#[derive(Serialize)]
+struct StatusResponse {
+    node: NodeInfo,
+    health: HealthStatus,
+    report: HealthReport,
+}
+
+#[derive(Serialize)]
+struct ChunksResponse {
+    chunks: Vec<zenith_core::ChunkMetadata>,
+}
+
+#[derive(Serialize)]
+struct ShutdownResponse {
+    accepted: bool,
+    message: &'static str,
+}
+
+fn storage_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error": "storage not configured"})),
+    )
+        .into_response()
+}
+
+fn not_running() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error": "node is not running"})),
+    )
+        .into_response()
+}
+
+pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
+    Json(HealthResponse {
+        health: state.health_status(),
+    })
+}
+
+pub async fn node_info(State(state): State<ApiState>) -> impl IntoResponse {
+    Json(state.node_info.clone())
+}
+
+pub async fn status(State(state): State<ApiState>) -> impl IntoResponse {
+    let report = state.health_report();
+    Json(StatusResponse {
+        node: state.node_info.clone(),
+        health: report.status.clone(),
+        report,
+    })
+}
+
+/// Prometheus text formatında metrikler döner.
+pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
+    let snap = state.metrics_snapshot();
+    let node_id = state.node_id();
+
+    let body = format!(
+        "# HELP zenith_active_connections Current number of active peer connections\n\
+         # TYPE zenith_active_connections gauge\n\
+         zenith_active_connections{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_open_tasks Current number of open tasks\n\
+         # TYPE zenith_open_tasks gauge\n\
+         zenith_open_tasks{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_chunks_stored Total number of stored chunks\n\
+         # TYPE zenith_chunks_stored gauge\n\
+         zenith_chunks_stored{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_bytes_stored Total bytes stored\n\
+         # TYPE zenith_bytes_stored gauge\n\
+         zenith_bytes_stored{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_discovery_peers Number of discovered peers\n\
+         # TYPE zenith_discovery_peers gauge\n\
+         zenith_discovery_peers{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_transfer_in_flight Bytes currently being transferred\n\
+         # TYPE zenith_transfer_in_flight gauge\n\
+         zenith_transfer_in_flight{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_uptime_seconds Node uptime in seconds\n\
+         # TYPE zenith_uptime_seconds counter\n\
+         zenith_uptime_seconds{{node_id=\"{node_id}\"}} {}\n",
+        snap.active_connections,
+        snap.open_tasks,
+        snap.chunks_stored,
+        snap.bytes_stored,
+        snap.discovery_peers,
+        snap.transfer_in_flight,
+        state.uptime_secs(),
+    );
+
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+}
+
+pub async fn list_chunks(State(state): State<ApiState>) -> impl IntoResponse {
+    let Some(manager) = state.chunks() else {
+        return storage_unavailable();
+    };
+    match manager.list().await {
+        Ok(chunks) => Json(ChunksResponse { chunks }).into_response(),
+        Err(e) => json_error(e).into_response(),
+    }
+}
+
+pub async fn upload_chunk(State(state): State<ApiState>, body: Bytes) -> impl IntoResponse {
+    if state.node_state() != NodeState::Running {
+        return not_running();
+    }
+    let Some(manager) = state.chunks() else {
+        return storage_unavailable();
+    };
+    if body.len() as u64 > state.max_chunk_bytes() {
+        return json_error(ZenithError::Storage(
+            zenith_core::StorageError::ChunkTooLarge {
+                actual: body.len() as u64,
+                limit: state.max_chunk_bytes(),
+            },
+        ))
+        .into_response();
+    }
+    match manager.store(body).await {
+        Ok(meta) => (StatusCode::CREATED, Json(meta)).into_response(),
+        Err(e) => json_error(e).into_response(),
+    }
+}
+
+pub async fn get_chunk(
+    State(state): State<ApiState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(manager) = state.chunks() else {
+        return storage_unavailable();
+    };
+    let Ok(key) = key.parse::<ChunkKey>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid chunk key"})),
+        )
+            .into_response();
+    };
+    match manager.metadata(key).await {
+        Ok(meta) => Json(meta).into_response(),
+        Err(e) => json_error(e).into_response(),
+    }
+}
+
+pub async fn get_chunk_data(
+    State(state): State<ApiState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(manager) = state.chunks() else {
+        return storage_unavailable();
+    };
+    let Ok(key) = key.parse::<ChunkKey>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid chunk key"})),
+        )
+            .into_response();
+    };
+    match manager.get(key).await {
+        Ok(data) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(data))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Err(e) => json_error(e).into_response(),
+    }
+}
+
+pub async fn delete_chunk(
+    State(state): State<ApiState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    if state.node_state() != NodeState::Running {
+        return not_running();
+    }
+    let Some(manager) = state.chunks() else {
+        return storage_unavailable();
+    };
+    let Ok(key) = key.parse::<ChunkKey>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid chunk key"})),
+        )
+            .into_response();
+    };
+    match manager.delete(key).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => json_error(e).into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task handlers
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+pub struct SubmitTaskRequest {
+    /// Task komutu — UTF-8 string.
+    pub command: String,
+    /// İnsan okunabilir açıklama.
+    #[serde(default = "default_description")]
+    pub description: String,
+    /// Öncelik: "low", "normal", "high", "critical".
+    #[serde(default)]
+    pub priority: TaskPriority,
+    /// Timeout (ms). 0 = varsayılan (30s).
+    #[serde(default)]
+    pub timeout_ms: u64,
+}
+
+fn default_description() -> String {
+    "api-submitted".to_string()
+}
+
+#[derive(Serialize)]
+struct SubmitTaskResponse {
+    task_id: TaskId,
+    status: String,
+}
+
+pub async fn submit_task(
+    State(state): State<ApiState>,
+    Json(req): Json<SubmitTaskRequest>,
+) -> impl IntoResponse {
+    if state.node_state() != NodeState::Running {
+        return not_running();
+    }
+
+    let Some(queue) = state.task_queue() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "task queue not configured"})),
+        )
+            .into_response();
+    };
+
+    let Some(tracker) = state.task_tracker() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "task tracker not configured"})),
+        )
+            .into_response();
+    };
+
+    let mut task = Task::new(
+        state.node_id(),
+        req.command.into_bytes(),
+        req.description,
+        req.priority,
+    );
+
+    if req.timeout_ms > 0 {
+        task = task.with_timeout(req.timeout_ms);
+    }
+
+    let task_id = task.id;
+
+    // Tracker'a kaydet, kuyruğa ekle.
+    tracker.track(&task).await;
+    queue.push(task).await;
+
+    (
+        StatusCode::ACCEPTED,
+        Json(SubmitTaskResponse {
+            task_id,
+            status: "pending".to_string(),
+        }),
+    )
+        .into_response()
+}
+
+pub async fn get_task(
+    State(state): State<ApiState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(tracker) = state.task_tracker() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "task tracker not configured"})),
+        )
+            .into_response();
+    };
+
+    let task_id: TaskId = match serde_json::from_value(serde_json::json!(id)) {
+        Ok(tid) => tid,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "invalid task id"})),
+            )
+                .into_response();
+        }
+    };
+
+    match tracker.get(task_id).await {
+        Some(tracked) => Json(tracked).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "task not found"})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn list_tasks(State(state): State<ApiState>) -> impl IntoResponse {
+    let Some(tracker) = state.task_tracker() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "task tracker not configured"})),
+        )
+            .into_response();
+    };
+
+    Json(tracker.list().await).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard handler
+// ---------------------------------------------------------------------------
+
+pub async fn dashboard() -> impl IntoResponse {
+    axum::response::Html(include_str!("dashboard.html"))
+}
+
+// ---------------------------------------------------------------------------
+// Functions handler
+// ---------------------------------------------------------------------------
+
+pub async fn list_functions(State(state): State<ApiState>) -> impl IntoResponse {
+    let mut fns: Vec<&str> = state.functions().iter().map(|s| s.as_str()).collect();
+    fns.sort();
+    Json(serde_json::json!({
+        "functions": fns,
+        "count": fns.len(),
+    }))
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Cluster status handler
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct ClusterNodeInfo {
+    node_id: zenith_core::NodeId,
+    alive: bool,
+    capability: Option<zenith_core::NodeCapability>,
+    load: zenith_core::NodeLoad,
+    last_updated: u64,
+}
+
+pub async fn cluster_status(State(state): State<ApiState>) -> impl IntoResponse {
+    let Some(registry) = state.cluster_registry() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "cluster registry not configured"})),
+        )
+            .into_response();
+    };
+
+    let nodes = registry.snapshot().await;
+    let cluster: Vec<ClusterNodeInfo> = nodes
+        .into_iter()
+        .map(|n| ClusterNodeInfo {
+            node_id: n.node_id,
+            alive: n.alive,
+            capability: n.capability,
+            load: n.load,
+            last_updated: n.last_updated,
+        })
+        .collect();
+
+    Json(serde_json::json!({
+        "local_node": state.node_id().to_string(),
+        "total_nodes": cluster.len(),
+        "alive_nodes": cluster.iter().filter(|n| n.alive).count(),
+        "nodes": cluster,
+    }))
+    .into_response()
+}
+
+pub async fn shutdown_node(State(state): State<ApiState>) -> impl IntoResponse {
+    state.request_shutdown();
+    Json(ShutdownResponse {
+        accepted: true,
+        message: "shutdown requested",
+    })
+}
+
+/// GET /v1/cluster/tasks — cluster-wide CRDT task state görünümü.
+/// Herhangi bir node'dan tüm cluster'daki task durumları sorgulanabilir.
+pub async fn cluster_tasks(State(state): State<ApiState>) -> impl IntoResponse {
+    let Some(view) = state.task_state_view() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "task state view not configured"})),
+        )
+            .into_response();
+    };
+
+    let tasks = view.list_all().await;
+    let completed = tasks.iter().filter(|t| t.phase_ord() >= 3).count();
+    let active = tasks.iter().filter(|t| t.phase_ord() < 3).count();
+
+    Json(serde_json::json!({
+        "total": tasks.len(),
+        "active": active,
+        "completed": completed,
+        "tasks": tasks,
+    }))
+    .into_response()
+}
+
+pub fn router(state: ApiState) -> Router {
+    let body_limit = state.max_chunk_bytes() as usize;
+
+    // Public: auth gerektirmeyen endpoint'ler.
+    let public = Router::new()
+        .route("/health", get(health))
+        .route("/metrics", get(metrics))
+        .route("/dashboard", get(dashboard));
+
+    // Protected: JWT gerekli.
+    let protected = Router::new()
+        .route("/v1/node", get(node_info))
+        .route("/v1/status", get(status))
+        .route("/v1/chunks", get(list_chunks).post(upload_chunk))
+        .route("/v1/chunks/{key}", get(get_chunk).delete(delete_chunk))
+        .route("/v1/chunks/{key}/data", get(get_chunk_data))
+        .route("/v1/tasks", get(list_tasks).post(submit_task))
+        .route("/v1/tasks/{id}", get(get_task))
+        .route("/v1/cluster", get(cluster_status))
+        .route("/v1/cluster/tasks", get(cluster_tasks))
+        .route("/v1/functions", get(list_functions))
+        .route("/v1/shutdown", post(shutdown_node))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::require_auth,
+        ));
+
+    use tower_http::cors::{Any, CorsLayer};
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .merge(public)
+        .merge(protected)
+        .layer(DefaultBodyLimit::max(body_limit))
+        .layer(cors)
+        .with_state(state)
+}

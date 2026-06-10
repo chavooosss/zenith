@@ -1,0 +1,175 @@
+//! `rustls` server/client configuration builders.
+
+use std::sync::Arc;
+
+use rcgen::{generate_simple_self_signed, CertifiedKey};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
+use zenith_core::{Result, SecurityError, ZenithError};
+
+use crate::config::{TlsConfig, TlsMode};
+use crate::identity::{load_certs, load_private_key};
+
+/// Installs the ring crypto provider (idempotent for the process).
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[derive(Debug)]
+struct DevServerVerifier;
+
+impl ServerCertVerifier for DevServerVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            SignatureScheme::ED25519,
+            SignatureScheme::RSA_PSS_SHA256,
+        ]
+    }
+}
+
+fn dev_certified_key() -> Result<CertifiedKey> {
+    let subject = vec!["zenith.local".into()];
+    generate_simple_self_signed(subject).map_err(|e| {
+        ZenithError::Security(SecurityError::CertificateInvalid(format!(
+            "dev cert generation failed: {e}"
+        )))
+    })
+}
+
+fn load_material(
+    config: &TlsConfig,
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    match &config.mode {
+        TlsMode::Disabled => Err(ZenithError::Security(SecurityError::Encryption(
+            "tls disabled".into(),
+        ))),
+        TlsMode::Dev => {
+            let CertifiedKey { cert, key_pair } = dev_certified_key()?;
+            let cert_der = cert.der().clone();
+            let key_der = PrivateKeyDer::Pkcs8(key_pair.serialize_der().into());
+            Ok((vec![cert_der], key_der))
+        }
+        TlsMode::Files {
+            cert_path,
+            key_path,
+            ..
+        } => {
+            let certs = load_certs(cert_path)?;
+            let key = load_private_key(key_path)?;
+            Ok((certs, key))
+        }
+    }
+}
+
+/// Builds a `rustls` server configuration.
+pub fn build_server_config(config: &TlsConfig) -> Result<Arc<ServerConfig>> {
+    install_crypto_provider();
+    let (certs, key) = load_material(config)?;
+
+    let server =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(map_tls_error)?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(map_tls_error)?;
+
+    Ok(Arc::new(server))
+}
+
+/// Builds a `rustls` client configuration.
+pub fn build_client_config(config: &TlsConfig) -> Result<Arc<ClientConfig>> {
+    install_crypto_provider();
+
+    let builder =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(map_tls_error)?;
+
+    let client = match &config.mode {
+        TlsMode::Disabled => {
+            return Err(ZenithError::Security(SecurityError::Encryption(
+                "tls disabled".into(),
+            )));
+        }
+        TlsMode::Dev => builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(DevServerVerifier))
+            .with_no_client_auth(),
+        TlsMode::Files {
+            ca_path: Some(ca), ..
+        } => {
+            let mut roots = RootCertStore::empty();
+            for cert in load_certs(ca)? {
+                roots.add(cert).map_err(|e| {
+                    ZenithError::Security(SecurityError::CertificateInvalid(e.to_string()))
+                })?;
+            }
+            builder.with_root_certificates(roots).with_no_client_auth()
+        }
+        TlsMode::Files { ca_path: None, .. } => {
+            let (certs, _) = load_material(config)?;
+            let mut roots = RootCertStore::empty();
+            if let Some(leaf) = certs.into_iter().next() {
+                roots.add(leaf).map_err(|e| {
+                    ZenithError::Security(SecurityError::CertificateInvalid(e.to_string()))
+                })?;
+            }
+            builder.with_root_certificates(roots).with_no_client_auth()
+        }
+    };
+
+    Ok(Arc::new(client))
+}
+
+fn map_tls_error(e: rustls::Error) -> ZenithError {
+    ZenithError::Security(SecurityError::TlsHandshakeFailed {
+        peer: "local".into(),
+        reason: e.to_string(),
+    })
+}
+
+/// Parses the configured server name for SNI.
+pub fn server_name(config: &TlsConfig) -> Result<ServerName<'static>> {
+    if config.server_name.is_empty() {
+        return Err(ZenithError::Security(SecurityError::CertificateInvalid(
+            "empty server name".into(),
+        )));
+    }
+    ServerName::try_from(config.server_name.clone()).map_err(|e| {
+        ZenithError::Security(SecurityError::CertificateInvalid(format!(
+            "invalid server name: {e}"
+        )))
+    })
+}

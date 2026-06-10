@@ -1,0 +1,22 @@
+[package]
+name = "zenith-storage"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zenith-core = { path = "../zenith-core" }
+zenith-system = { path = "../zenith-system" }
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "macros", "rt"] }
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+sha2 = "0.10"
+uuid = { workspace = true }
+reed-solomon-erasure = "6"
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

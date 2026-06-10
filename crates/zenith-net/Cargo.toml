@@ -1,0 +1,19 @@
+[package]
+name = "zenith-net"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zenith-core = { path = "../zenith-core" }
+zenith-system = { path = "../zenith-system" }
+zenith-security = { path = "../zenith-security" }
+tokio-rustls = "0.26"
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "macros", "rt"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_bytes = "0.11"
+bytes.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+socket2 = "0.5"

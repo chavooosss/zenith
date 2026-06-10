@@ -1,0 +1,11 @@
+node_name = "zenith-node"
+api_port = 8080
+comm_port = 7000
+discovery_port = 5005
+
+# Graceful shutdown sırasında bekleme süresi (ms)
+drain_timeout_ms = 500
+
+# Peer transport TLS: disabled | dev | files
+[tls]
+mode = "disabled"

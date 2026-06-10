@@ -1,0 +1,542 @@
+//! TCP/TLS listener and framed message handling.
+//transport.rs
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use tokio::io::{split, AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tracing::{debug, info, warn};
+use zenith_core::{now_epoch_millis, NetworkError, NodeInfo, Result, ZenithError};
+use zenith_security::SecurityContext;
+use zenith_system::SystemMetrics;
+
+use crate::frame::{read_frame, write_frame};
+use crate::message::WireMessage;
+
+/// Peer wire transport mode.
+#[derive(Debug, Clone)]
+pub enum WireTransport {
+    Plain,
+    Tls(Arc<SecurityContext>),
+}
+
+impl WireTransport {
+    #[must_use]
+    pub fn is_tls(&self) -> bool {
+        matches!(self, Self::Tls(_))
+    }
+
+    #[must_use]
+    pub fn from_security(security: Option<Arc<SecurityContext>>) -> Self {
+        security.map_or(Self::Plain, Self::Tls)
+    }
+}
+
+/// Handles inbound wire messages from peers.
+#[async_trait]
+pub trait MessageHandler: Send + Sync + std::fmt::Debug {
+    async fn handle(&self, peer: SocketAddr, message: WireMessage) -> Result<()>;
+}
+
+/// Logs inbound messages.
+#[derive(Debug)]
+pub struct DefaultMessageHandler;
+
+impl DefaultMessageHandler {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for DefaultMessageHandler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl MessageHandler for DefaultMessageHandler {
+    async fn handle(&self, peer: SocketAddr, message: WireMessage) -> Result<()> {
+        match &message {
+            WireMessage::Ping { node_id, at } => {
+                debug!(%peer, %node_id, at, "ping received");
+            }
+
+            WireMessage::Pong { node_id, at } => {
+                debug!(%peer, %node_id, at, "pong received");
+            }
+
+            WireMessage::ChunkPush { key, size, .. } => {
+                debug!(%peer, %key, %size, "chunk push received");
+            }
+            WireMessage::ChunkPushAck { key, error } => {
+                debug!(%peer, %key, ?error, "chunk push ack received");
+            }
+            WireMessage::ChunkRequest { key, from } => {
+                debug!(%peer, %key, %from, "chunk request received");
+            }
+            WireMessage::RaftConsensus { from, payload } => {
+                debug!(%peer, %from, bytes = payload.len(), "raft consensus message received (no handler registered)");
+            }
+            WireMessage::KeyRequest { from } => {
+                debug!(%peer, %from, "key request received (no handler registered)");
+            }
+            WireMessage::KeyResponse { from, key_bytes } => {
+                debug!(%peer, %from, bytes = key_bytes.len(), "key response received (no handler registered)");
+            }
+            WireMessage::NodeLoadBroadcast { from, .. } => {
+                debug!(%peer, %from, "node load broadcast received (no handler registered)");
+            }
+            WireMessage::TaskAssign { from, .. } => {
+                debug!(%peer, %from, "task assign received (no handler registered)");
+            }
+            WireMessage::TaskResultMsg { .. } => {
+                debug!(%peer, "task result received (no handler registered)");
+            }
+            WireMessage::TaskStateGossip { from, .. } => {
+                debug!(%peer, %from, "task state gossip received (no handler registered)");
+            }
+            WireMessage::Handshake { .. } => {
+                // Loop'a ulaşamaz.
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Serves peer connections until shutdown.
+pub async fn serve(
+    listen_addr: SocketAddr,
+    local_info: NodeInfo,
+    transport: WireTransport,
+    handler: Arc<dyn MessageHandler>,
+    metrics: Option<Arc<SystemMetrics>>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<()> {
+    let listener = TcpListener::bind(listen_addr).await.map_err(|e| {
+        ZenithError::Network(NetworkError::ConnectionFailed {
+            endpoint: listen_addr.to_string(),
+            source: e,
+        })
+    })?;
+
+    match &transport {
+        WireTransport::Plain => {
+            info!(%listen_addr, "tcp transport listening");
+        }
+
+        WireTransport::Tls(_) => {
+            info!(%listen_addr, "tls transport listening");
+        }
+    }
+
+    loop {
+        tokio::select! {
+            biased;
+
+            changed = shutdown.changed() => {
+                if changed.is_ok() && *shutdown.borrow() {
+                    info!("transport shutting down");
+                    break;
+                }
+            }
+
+            accept = listener.accept() => {
+                match accept {
+                    Ok((stream, peer)) => {
+                        let h = Arc::clone(&handler);
+                        let info = local_info.clone();
+                        let m = metrics.clone();
+                        let t = transport.clone();
+
+                        tokio::spawn(async move {
+                            if let Some(metrics) = &m {
+                                metrics.inc_active_connections();
+                            }
+
+                            let result =
+                                accept_and_serve(
+                                    stream,
+                                    peer,
+                                    info,
+                                    t,
+                                    h,
+                                )
+                                .await;
+
+                            if let Some(metrics) = &m {
+                                metrics.dec_active_connections();
+                            }
+
+                            if let Err(e) = result {
+                                warn!(
+                                    %peer,
+                                    error = %e,
+                                    "connection handler failed"
+                                );
+                            }
+                        });
+                    }
+
+                    Err(e) => {
+                        warn!(error = %e, "accept failed");
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn accept_and_serve(
+    tcp: TcpStream,
+    peer: SocketAddr,
+    local_info: NodeInfo,
+    transport: WireTransport,
+    handler: Arc<dyn MessageHandler>,
+) -> Result<()> {
+    match transport {
+        WireTransport::Plain => handle_stream(tcp, peer, local_info, handler).await,
+
+        WireTransport::Tls(ctx) => {
+            let tls = zenith_security::SecureAcceptor::accept(ctx.acceptor().as_ref(), tcp).await?;
+
+            handle_stream(tls, peer, local_info, handler).await
+        }
+    }
+}
+
+async fn handle_stream<S>(
+    stream: S,
+    peer: SocketAddr,
+    local_info: NodeInfo,
+    handler: Arc<dyn MessageHandler>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    // Handshake exactly once.
+    let peer_info: NodeInfo = match read_frame(&mut reader).await? {
+        WireMessage::Handshake { info } => info,
+
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake, got {other:?}"
+            ))));
+        }
+    };
+
+    write_frame(
+        &mut writer,
+        &WireMessage::Handshake {
+            info: local_info.clone(),
+        },
+    )
+    .await?;
+
+    info!(
+        %peer,
+        peer_id = %peer_info.id,
+        "handshake complete"
+    );
+
+    loop {
+        let message: WireMessage = read_frame(&mut reader).await?;
+
+        match &message {
+            WireMessage::Ping { .. } => {
+                write_frame(
+                    &mut writer,
+                    &WireMessage::Pong {
+                        node_id: local_info.id,
+                        at: now_epoch_millis(),
+                    },
+                )
+                .await?;
+            }
+
+            WireMessage::Pong { .. } => {}
+
+            WireMessage::ChunkPush { key, data: _, .. } => {
+                // Handler chunk'ı işler; sonucu ack olarak gönder.
+                let ack = match handler.handle(peer, message.clone()).await {
+                    Ok(()) => WireMessage::ChunkPushAck {
+                        key: *key,
+                        error: None,
+                    },
+                    Err(e) => WireMessage::ChunkPushAck {
+                        key: *key,
+                        error: Some(e.to_string()),
+                    },
+                };
+                write_frame(&mut writer, &ack).await?;
+                continue;
+            }
+
+            WireMessage::ChunkRequest { key, from } => {
+                debug!(%peer, %key, %from, "chunk request received");
+            }
+
+            WireMessage::ChunkPushAck { key, error } => {
+                if let Some(e) = error {
+                    warn!(%peer, %key, error = %e, "chunk push rejected by peer");
+                } else {
+                    debug!(%peer, %key, "chunk push acknowledged");
+                }
+            }
+
+            WireMessage::RaftConsensus { .. } => {
+                // Handler'a ilet — consensus_transport bunu yakalar.
+            }
+
+            WireMessage::KeyRequest { .. } | WireMessage::KeyResponse { .. } => {
+                // Handler'a ilet — key_transport bunu yakalar.
+            }
+
+            WireMessage::NodeLoadBroadcast { .. } => {
+                // Handler'a ilet — cluster_registry bunu yakalar.
+            }
+
+            WireMessage::TaskAssign { .. } | WireMessage::TaskResultMsg { .. } => {
+                // Handler'a ilet — task_executor bunu yakalar.
+            }
+
+            WireMessage::TaskStateGossip { .. } => {
+                // Handler'a ilet — key_transport bunu yakalar.
+            }
+
+            WireMessage::Handshake { .. } => {
+                return Err(ZenithError::Network(NetworkError::Protocol(
+                    "unexpected handshake in message loop".into(),
+                )));
+            }
+        }
+
+        handler.handle(peer, message).await?;
+    }
+}
+
+async fn open_client_stream(peer: SocketAddr, transport: &WireTransport) -> Result<ClientStream> {
+    match transport {
+        WireTransport::Plain => {
+            let tcp = TcpStream::connect(peer).await.map_err(|e| {
+                ZenithError::Network(NetworkError::ConnectionFailed {
+                    endpoint: peer.to_string(),
+                    source: e,
+                })
+            })?;
+
+            Ok(ClientStream::Plain(tcp))
+        }
+
+        WireTransport::Tls(ctx) => {
+            let tls = zenith_security::SecureConnector::connect_to(ctx.connector().as_ref(), peer)
+                .await?;
+
+            Ok(ClientStream::Tls(Box::new(tls)))
+        }
+    }
+}
+
+enum ClientStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+async fn handshake_on_stream<S>(stream: S, info: NodeInfo) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    // Client writes first.
+    write_frame(&mut writer, &WireMessage::Handshake { info }).await?;
+
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { .. } => Ok(()),
+
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected handshake response, got {other:?}"
+        )))),
+    }
+}
+
+/// Opens a connection and performs handshake.
+pub async fn connect_handshake(
+    peer: SocketAddr,
+    info: NodeInfo,
+    transport: &WireTransport,
+) -> Result<()> {
+    match open_client_stream(peer, transport).await? {
+        ClientStream::Plain(s) => handshake_on_stream(s, info).await,
+
+        ClientStream::Tls(s) => handshake_on_stream(*s, info).await,
+    }
+}
+
+/// Sends ping and expects pong.
+pub async fn ping(
+    peer: SocketAddr,
+    node_id: zenith_core::NodeId,
+    transport: &WireTransport,
+) -> Result<()> {
+    let stream = open_client_stream(peer, transport).await?;
+
+    match stream {
+        ClientStream::Plain(s) => ping_on_stream(s, node_id).await,
+
+        ClientStream::Tls(s) => ping_on_stream(*s, node_id).await,
+    }
+}
+
+async fn ping_on_stream<S>(stream: S, node_id: zenith_core::NodeId) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let local_info = NodeInfo {
+        id: node_id,
+        name: "ping".parse().unwrap(),
+        listen_addr: "0.0.0.0:0".parse().unwrap(),
+        api_port: 0,
+        protocol_version: 1,
+    };
+
+    let (mut reader, mut writer) = split(stream);
+
+    // Handshake first.
+    write_frame(&mut writer, &WireMessage::Handshake { info: local_info }).await?;
+
+    let response: WireMessage = read_frame(&mut reader).await?;
+
+    match response {
+        WireMessage::Handshake { .. } => {}
+
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake response, got {other:?}"
+            ))));
+        }
+    }
+
+    // Ping after handshake.
+    write_frame(
+        &mut writer,
+        &WireMessage::Ping {
+            node_id,
+            at: now_epoch_millis(),
+        },
+    )
+    .await?;
+
+    let response: WireMessage = read_frame(&mut reader).await?;
+
+    match response {
+        WireMessage::Pong { .. } => Ok(()),
+
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected pong, got {other:?}"
+        )))),
+    }
+}
+
+/// Tek bir `WireMessage`'ı peer'a gönderir (ACK beklenmez).
+///
+/// Raft gibi kendi retry mekanizması olan protokoller için uygundur.
+/// Bağlantı açılamazsa veya yazma başarısız olursa hata loglanır ama panic olmaz.
+pub async fn send_wire_message(
+    peer: SocketAddr,
+    node_info: NodeInfo,
+    message: WireMessage,
+    transport: &WireTransport,
+) -> Result<()> {
+    let stream = open_client_stream(peer, transport).await?;
+    match stream {
+        ClientStream::Plain(s) => send_wire_message_on_stream(s, node_info, message).await,
+        ClientStream::Tls(s) => send_wire_message_on_stream(*s, node_info, message).await,
+    }
+}
+
+async fn send_wire_message_on_stream<S>(
+    stream: S,
+    node_info: NodeInfo,
+    message: WireMessage,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    // Handshake.
+    write_frame(&mut writer, &WireMessage::Handshake { info: node_info }).await?;
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { .. } => {}
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake, got {other:?}"
+            ))))
+        }
+    }
+
+    write_frame(&mut writer, &message).await?;
+    Ok(())
+}
+
+/// Bir chunk'ı peer'a push eder ve ACK bekler.
+pub async fn push_chunk(
+    peer: SocketAddr,
+    key: zenith_core::ChunkKey,
+    data: bytes::Bytes,
+    node_info: NodeInfo,
+    transport: &WireTransport,
+) -> Result<()> {
+    let stream = open_client_stream(peer, transport).await?;
+    match stream {
+        ClientStream::Plain(s) => push_chunk_on_stream(s, key, data, node_info).await,
+        ClientStream::Tls(s) => push_chunk_on_stream(*s, key, data, node_info).await,
+    }
+}
+
+async fn push_chunk_on_stream<S>(
+    stream: S,
+    key: zenith_core::ChunkKey,
+    data: bytes::Bytes,
+    node_info: NodeInfo,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    // Handshake.
+    write_frame(&mut writer, &WireMessage::Handshake { info: node_info }).await?;
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { .. } => {}
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake response, got {other:?}"
+            ))))
+        }
+    }
+
+    // Chunk'ı gönder.
+    write_frame(&mut writer, &WireMessage::chunk_push(key, data)).await?;
+
+    // ACK bekle.
+    match read_frame(&mut reader).await? {
+        WireMessage::ChunkPushAck { error: None, .. } => Ok(()),
+        WireMessage::ChunkPushAck { error: Some(e), .. } => Err(ZenithError::Network(
+            NetworkError::Protocol(format!("chunk push rejected: {e}")),
+        )),
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected chunk push ack, got {other:?}"
+        )))),
+    }
+}

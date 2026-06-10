@@ -1,0 +1,180 @@
+//! Wire messages exchanged between Zenith nodes.
+
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use zenith_core::{ChunkKey, NodeId, NodeInfo, Port, ProtocolVersion};
+
+/// Protocol magic on the TCP framing layer.
+pub const FRAME_MAGIC: [u8; 4] = *b"ZNTH";
+
+/// Current wire protocol version.
+pub const WIRE_VERSION: u8 = 1;
+
+/// Minimum supported wire protocol version.
+pub const MIN_WIRE_VERSION: u8 = 1;
+
+/// Maximum supported wire protocol version.
+pub const MAX_WIRE_VERSION: u8 = 1;
+
+/// Gelen versiyon destekleniyor mu kontrol eder.
+#[must_use]
+pub fn is_version_supported(version: u8) -> bool {
+    version >= MIN_WIRE_VERSION && version <= MAX_WIRE_VERSION
+}
+
+/// Messages sent over the framed TCP transport.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WireMessage {
+    Ping {
+        node_id: NodeId,
+        at: u64,
+    },
+    Pong {
+        node_id: NodeId,
+        at: u64,
+    },
+    Handshake {
+        info: NodeInfo,
+    },
+
+    /// Sender pushes a chunk to the peer.
+    ChunkPush {
+        key: ChunkKey,
+        size: u64,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
+
+    /// Receiver acknowledges a chunk push.
+    ChunkPushAck {
+        key: ChunkKey,
+        /// None = success, Some(msg) = error
+        error: Option<String>,
+    },
+
+    /// Requester asks the peer to send a chunk.
+    ChunkRequest {
+        key: ChunkKey,
+        from: NodeId,
+    },
+
+    /// Raft consensus RPC — payload, serde_json ile encode edilmiş RaftMessage'dır.
+    /// zenith-net zenith-consensus'a bağımlı olmamak için payload opaque tutulur.
+    RaftConsensus {
+        /// Gönderen node.
+        from: NodeId,
+        /// serde_json::to_vec(&RaftMessage) çıktısı.
+        #[serde(with = "serde_bytes")]
+        payload: Vec<u8>,
+    },
+
+    /// Follower → Leader: grid key isteği.
+    KeyRequest {
+        /// İsteği yapan node.
+        from: NodeId,
+    },
+
+    /// Leader → Follower: grid key yanıtı.
+    KeyResponse {
+        /// Leader node id.
+        from: NodeId,
+        /// AES-256 key — 32 byte. TLS yoksa plaintext gider.
+        #[serde(with = "serde_bytes")]
+        key_bytes: Vec<u8>,
+    },
+
+    /// Node → Cluster: anlık yük bilgisi broadcast'ı.
+    /// Her node periyodik olarak kendi yükünü tüm peer'lara gönderir.
+    NodeLoadBroadcast {
+        from: NodeId,
+        load: zenith_core::NodeLoad,
+    },
+    /// Scheduler → Executor: task ataması.
+    TaskAssign {
+        from: NodeId,
+        task: zenith_core::Task,
+    },
+
+    /// Executor → Scheduler: task sonucu.
+    TaskResultMsg {
+        result: zenith_core::TaskResult,
+    },
+
+    /// Node → Cluster: task state değişimi gossip'i.
+    /// State değiştiğinde anında broadcast edilir (reactive push).
+    TaskStateGossip {
+        from: NodeId,
+        task_id: zenith_core::TaskId,
+        status: zenith_core::TaskStatus,
+        generation: u32,
+        assigned_to: Option<NodeId>,
+        at: u64,
+    },
+}
+
+/// UDP discovery announce payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveryAnnounce {
+    pub node_id: NodeId,
+    pub name: String,
+    pub comm_addr: std::net::SocketAddr,
+    #[serde(default)]
+    pub api_port: Port,
+    pub protocol_version: ProtocolVersion,
+    /// When true, peers must use TLS on the comm port.
+    #[serde(default)]
+    pub use_tls: bool,
+    /// Node'un kaynak ve yetenek bilgisi.
+    /// `None` = eski node (capability desteği yok) — backward compat.
+    #[serde(default)]
+    pub capability: Option<zenith_core::NodeCapability>,
+}
+
+impl DiscoveryAnnounce {
+    #[must_use]
+    pub fn from_node(info: &NodeInfo, use_tls: bool) -> Self {
+        Self {
+            node_id: info.id,
+            name: info.name.clone(),
+            comm_addr: info.listen_addr,
+            api_port: info.api_port,
+            protocol_version: info.protocol_version,
+            use_tls,
+            capability: None,
+        }
+    }
+
+    /// Capability ile birlikte announce oluşturur.
+    #[must_use]
+    pub fn from_node_with_capability(
+        info: &NodeInfo,
+        use_tls: bool,
+        capability: zenith_core::NodeCapability,
+    ) -> Self {
+        Self {
+            capability: Some(capability),
+            ..Self::from_node(info, use_tls)
+        }
+    }
+
+    #[must_use]
+    pub fn to_peer_address(&self) -> zenith_core::PeerAddress {
+        zenith_core::PeerAddress {
+            node_id: self.node_id,
+            addr: self.comm_addr,
+        }
+    }
+}
+
+/// Converts raw bytes into a `ChunkPush` message.
+impl WireMessage {
+    #[must_use]
+    pub fn chunk_push(key: ChunkKey, data: Bytes) -> Self {
+        Self::ChunkPush {
+            size: data.len() as u64,
+            key,
+            data: data.to_vec(),
+        }
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "zenith-api"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zenith-core = { path = "../zenith-core" }
+zenith-system = { path = "../zenith-system" }
+zenith-storage = { path = "../zenith-storage" }
+tokio = { workspace = true, features = ["net", "macros", "rt", "sync"] }
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors"] }
+jsonwebtoken = "9"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+zenith-system = { path = "../zenith-system" }

@@ -1,0 +1,21 @@
+[package]
+name = "zenith-security"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zenith-core = { path = "../zenith-core" }
+tokio = { workspace = true, features = ["io-util", "net", "rt"] }
+serde = { workspace = true, features = ["derive"] }
+async-trait.workspace = true
+tracing.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+rcgen = "0.13"
+thiserror.workspace = true
+getrandom = "0.2"
+ring = "0.17"
+
+[dev-dependencies]
+toml = "0.8"

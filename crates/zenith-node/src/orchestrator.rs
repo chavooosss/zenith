@@ -1,0 +1,525 @@
+//! Node lifecycle: start, run loop, graceful shutdown.
+
+use std::sync::Arc;
+
+use tokio::select;
+use tokio::sync::{mpsc, watch};
+use tracing::{debug, info, warn};
+use zenith_api::{ApiConfig, ApiServer, ApiState};
+use zenith_consensus::{ConsensusEvent, RaftMessage, RaftNode};
+use zenith_core::{
+    now_epoch_millis, NodeEvent, NodeId, NodeState, ResourceLimits, Result, ZenithError,
+    ZenithEvent,
+};
+use zenith_net::{NetworkConfig, NetworkService, WireTransport};
+use zenith_security::{try_build, GridKeyStore, KeyDistributor};
+use zenith_storage::{local_manager, StorageConfig};
+use zenith_system::{
+    detect_capability, ClusterRegistry, MonitorConfig, ReputationStore, SystemRuntime, TaskQueue,
+    TaskScheduler, TaskTracker,
+};
+
+use crate::cluster_watcher::watch_cluster_events;
+use crate::heartbeat_monitor::run_heartbeat_monitor;
+use crate::load_broadcaster::run_load_broadcaster;
+use crate::seed_connector::spawn_seed_connector;
+use crate::state_gossip::run_state_gossip;
+use crate::task_dispatcher::run_task_dispatcher;
+use crate::task_registry::{register_builtins, TaskRegistry};
+
+use crate::consensus_transport::run_raft_sender;
+use crate::context::{NodeContext, ShutdownReason};
+use crate::key_transport::{request_grid_key, ComposedKeyHandler};
+use crate::replicator::{ReplicationPolicy, Replicator};
+
+/// Drives the node from initialization through shutdown.
+#[derive(Debug)]
+pub struct NodeOrchestrator {
+    ctx: Arc<NodeContext>,
+}
+
+impl NodeOrchestrator {
+    #[must_use]
+    pub fn new(ctx: Arc<NodeContext>) -> Self {
+        Self { ctx }
+    }
+
+    #[must_use]
+    pub fn context(&self) -> Arc<NodeContext> {
+        Arc::clone(&self.ctx)
+    }
+
+    /// Runs the node until shutdown (Ctrl+C or explicit request).
+    pub async fn run(self) -> Result<()> {
+        let node_id = self.ctx.node_id();
+        let listen = self.ctx.config().listen_addr().to_string();
+
+        self.ctx.publish_node_event(NodeEvent::Starting {
+            node_id,
+            at: now_epoch_millis(),
+        })?;
+        info!(%node_id, %listen, "zenith node starting");
+
+        let limits = ResourceLimits::default();
+
+        let (sys_shutdown_tx, sys_shutdown_rx) = watch::channel(false);
+        let system = SystemRuntime::new(
+            MonitorConfig {
+                limits: limits.clone(),
+                ..MonitorConfig::default()
+            },
+            node_id,
+            self.ctx.subscribe_state(),
+            self.ctx.started_at(),
+        );
+        let metrics = Arc::clone(&system.metrics);
+
+        let storage = local_manager(
+            StorageConfig::new("data/storage", limits.max_chunk_bytes),
+            self.ctx.events().clone(),
+            node_id,
+            Some(Arc::clone(&metrics)),
+        )
+        .await?;
+
+        let security = try_build(self.ctx.config().tls.clone())?.map(Arc::new);
+        if let Some(ctx) = &security {
+            info!(mode = ?ctx.config().mode, "tls enabled for peer transport");
+        }
+
+        let transport = WireTransport::from_security(security.clone());
+
+        // --- Raft kurulumu ---
+        // Outbound mesaj kanalı: RaftNode → run_raft_sender → TCP.
+        let (raft_msg_tx, raft_msg_rx) = mpsc::channel::<(NodeId, RaftMessage)>(256);
+        // Consensus event kanalı: BecameLeader, EntryCommitted, vb.
+        let (raft_event_tx, raft_event_rx) = mpsc::channel::<ConsensusEvent>(64);
+        // Raft alt görevleri için ortak shutdown sinyali.
+        let (raft_shutdown_tx, raft_shutdown_rx) = watch::channel(false);
+
+        // --- Grid key kurulumu ---
+        let key_store = GridKeyStore::new();
+        let key_distributor = Arc::new(KeyDistributor::new(node_id, Arc::clone(&key_store)));
+
+        let (raft_node, raft_handle, raft_cmd_rx) =
+            RaftNode::new(node_id, vec![], raft_msg_tx, raft_event_tx);
+
+        // Gelen TCP mesajlarını Raft + Key + Task + Load handler'larına yönlendir.
+        let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
+
+        // SQLite persistent storage — /data/raft-state/tasks.db
+        let task_store =
+            match zenith_system::TaskStore::open(std::path::Path::new("/data/raft-state/tasks.db"))
+            {
+                Ok(store) => {
+                    let store = Arc::new(store);
+                    info!(count = store.count(), "SQLite task store yüklendi");
+                    Some(store)
+                }
+                Err(e) => {
+                    warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
+                    None
+                }
+            };
+
+        let task_tracker = if let Some(store) = task_store {
+            TaskTracker::with_store(store)
+        } else {
+            TaskTracker::new()
+        };
+        let task_queue = TaskQueue::new();
+        let cluster_registry = ClusterRegistry::new();
+        let task_registry = TaskRegistry::new();
+        let task_state_view = zenith_system::TaskStateView::new();
+        register_builtins(&task_registry).await;
+        let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
+            node_id,
+            self.ctx.node_info(),
+            Arc::clone(&key_distributor),
+            Arc::clone(&key_store),
+            Arc::clone(&shared_peers),
+            transport.clone(),
+            raft_handle.clone(),
+            Some(Arc::clone(&task_tracker)),
+            Some(Arc::clone(&cluster_registry)),
+            Some(Arc::clone(&task_registry)),
+            Some(Arc::clone(&task_state_view)),
+        );
+
+        // Node capability'sini tespit et — discovery announce'a eklenecek.
+        let capability = detect_capability();
+        info!(
+            cpu_cores = capability.cpu_cores,
+            ram_mb = capability.ram_mb,
+            disk_mb = capability.disk_mb,
+            os = %capability.os,
+            arch = %capability.arch,
+            "node capability tespit edildi"
+        );
+
+        // NetworkConfig: message_handler'ı ayrı ayarla (alan pub).
+        let mut net_config = NetworkConfig::new(
+            self.ctx.config().listen_addr(),
+            self.ctx.config().discovery_port,
+            self.ctx.node_info(),
+            self.ctx.events().clone(),
+            Some(Arc::clone(&metrics)),
+            security,
+        );
+        net_config.message_handler = Some(Arc::clone(&combined_handler));
+        net_config.capability = Some(capability.clone());
+
+        let net = NetworkService::new(net_config).with_peers(Arc::clone(&shared_peers));
+        let net_handle = net.spawn();
+        let peers = net_handle.service().peers();
+
+        // Kendimizi ClusterRegistry'ye kaydet — capability bilgisiyle.
+        cluster_registry
+            .node_discovered(node_id, Some(capability))
+            .await;
+
+        // Seed peer'lara bağlan (Docker/NAT ortamları için) — retry ile.
+        spawn_seed_connector(
+            self.ctx.config().seed_peers.clone(),
+            self.ctx.node_info(),
+            net_handle.service().peers(),
+            raft_shutdown_rx.clone(),
+        );
+
+        // Raft outbound sender: (NodeId, RaftMessage) → TCP WireMessage::RaftConsensus.
+        tokio::spawn(run_raft_sender(
+            node_id,
+            raft_msg_rx,
+            Arc::clone(&peers),
+            self.ctx.node_info(),
+            transport.clone(),
+            raft_shutdown_rx.clone(),
+        ));
+
+        // Ana Raft döngüsü — election, heartbeat, log replication.
+        tokio::spawn(raft_node.run(raft_cmd_rx, raft_shutdown_rx.clone()));
+
+        // Consensus event watcher: BecameLeader → key üret / istek gönder.
+        {
+            let key_dist = Arc::clone(&key_distributor);
+            let key_st = Arc::clone(&key_store);
+            let peers_clone = Arc::clone(&peers);
+            let node_info = self.ctx.node_info();
+            let transport_clone = transport.clone();
+            let mut event_rx = raft_event_rx;
+            let mut consensus_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = consensus_shutdown.changed() => {
+                            if changed.is_ok() && *consensus_shutdown.borrow() { break; }
+                        }
+                        event = event_rx.recv() => {
+                            match event {
+                                Some(ConsensusEvent::BecameLeader { term }) => {
+                                    info!(term, "lider olundu — grid key üretiliyor");
+                                    key_dist.on_became_leader().await;
+                                }
+                                Some(ConsensusEvent::LostLeadership { term }) => {
+                                    debug!(term, "liderlik kaybedildi");
+                                }
+                                Some(ConsensusEvent::LeaderElected { leader_id, term }) => {
+                                    if leader_id != node_id && !key_st.has_key().await {
+                                        info!(%leader_id, term, "lider bulundu — key isteği gönderiliyor");
+                                        let st = Arc::clone(&key_st);
+                                        let pc = Arc::clone(&peers_clone);
+                                        let ni = node_info.clone();
+                                        let tc = transport_clone.clone();
+                                        tokio::spawn(async move {
+                                            request_grid_key(node_id, leader_id, ni, pc, st, tc).await;
+                                        });
+                                    }
+                                }
+                                Some(_) | None => {}
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Discovery olaylarını dinle → Raft peer listesini dinamik güncelle.
+        {
+            let raft_handle_peers = raft_handle.clone();
+            let mut event_rx = self.ctx.events().subscribe();
+            let mut peer_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(async move {
+                let mut known_peers: Vec<NodeId> = vec![];
+                loop {
+                    tokio::select! {
+                        biased;
+
+                        changed = peer_shutdown.changed() => {
+                            if changed.is_ok() && *peer_shutdown.borrow() {
+                                debug!("raft peer watcher shutting down");
+                                break;
+                            }
+                        }
+
+                        result = event_rx.recv() => {
+                            match result {
+                                Ok(ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. })) => {
+                                    let pid = peer.node_id;
+                                    if !known_peers.contains(&pid) {
+                                        known_peers.push(pid);
+                                        if let Err(e) =
+                                            raft_handle_peers.update_peers(known_peers.clone()).await
+                                        {
+                                            warn!(%pid, error = %e, "raft update_peers başarısız");
+                                        } else {
+                                            debug!(%pid, peers = known_peers.len(), "raft peer eklendi");
+                                        }
+                                    }
+                                }
+                                Ok(ZenithEvent::Node(NodeEvent::PeerLost { node_id: pid, .. })) => {
+                                    known_peers.retain(|id| *id != pid);
+                                    if let Err(e) =
+                                        raft_handle_peers.update_peers(known_peers.clone()).await
+                                    {
+                                        warn!(%pid, error = %e, "raft update_peers başarısız");
+                                    } else {
+                                        debug!(%pid, peers = known_peers.len(), "raft peer çıkarıldı");
+                                    }
+                                }
+                                // Diğer event tipleri — ilgilenmiyoruz.
+                                Ok(_) => {}
+                                // Broadcast lag veya kanal kapandı.
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // ClusterRegistry event watcher — PeerDiscovered/PeerLost dinler + task retry.
+        {
+            let reg = Arc::clone(&cluster_registry);
+            let peers_for_cluster = net_handle.service().peers();
+            let cluster_sub = self.ctx.events().subscribe();
+            let cluster_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(watch_cluster_events(
+                reg,
+                peers_for_cluster,
+                Some(Arc::clone(&task_tracker)),
+                Some(Arc::clone(&task_queue)),
+                zenith_core::EventSubscriber::new(cluster_sub),
+                cluster_shutdown,
+            ));
+        }
+
+        // Heartbeat Monitor — ölü peer'ları tespit edip PeerLost event'i yayar.
+        {
+            let hb_peers = net_handle.service().peers();
+            let hb_events = self.ctx.events().clone();
+            let hb_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(run_heartbeat_monitor(hb_peers, hb_events, hb_shutdown));
+        }
+
+        // Load Broadcaster — her 5 saniyede yük bilgisi yayınlar.
+        {
+            let lb_peers = net_handle.service().peers();
+            let lb_info = self.ctx.node_info();
+            let lb_transport = transport.clone();
+            let lb_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(run_load_broadcaster(
+                node_id,
+                lb_info,
+                Arc::clone(&metrics),
+                lb_peers,
+                Arc::clone(&cluster_registry),
+                lb_transport,
+                lb_shutdown,
+            ));
+        }
+
+        // Replicator — chunk'ları peer'lara push eder.
+        // ReputationStore: replication + task scheduling ikisi de kullanır.
+        let reputation_store = ReputationStore::new();
+
+        // Reactive State Gossip — task state değiştiğinde anında peer'lara push.
+        {
+            let sg_peers = net_handle.service().peers();
+            let sg_info = self.ctx.node_info();
+            let sg_transport = transport.clone();
+            let sg_shutdown = raft_shutdown_rx.clone();
+            let sg_rx = task_tracker.subscribe_changes();
+            tokio::spawn(run_state_gossip(
+                node_id,
+                sg_info,
+                sg_peers,
+                sg_transport,
+                Arc::clone(&task_state_view),
+                sg_rx,
+                sg_shutdown,
+            ));
+        }
+
+        // TaskScheduler — capability-aware dağıtık görev kuyruğu.
+        let task_scheduler = Arc::new(TaskScheduler::new(
+            Arc::clone(&cluster_registry),
+            Arc::clone(&reputation_store),
+            node_id,
+        ));
+        info!(%node_id, "task scheduler hazır");
+
+        // Task dispatcher — kuyruğu periyodik yoklayıp task'ları node'lara atar.
+        {
+            let disp_queue = Arc::clone(&task_queue);
+            let disp_scheduler = Arc::clone(&task_scheduler);
+            let disp_tracker = Arc::clone(&task_tracker);
+            let disp_peers = net_handle.service().peers();
+            let disp_handler = Arc::clone(&combined_handler);
+            let disp_info = self.ctx.node_info();
+            let disp_transport = transport.clone();
+            let disp_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(run_task_dispatcher(
+                disp_queue,
+                disp_scheduler,
+                disp_tracker,
+                disp_peers,
+                disp_handler,
+                disp_info,
+                disp_transport,
+                disp_shutdown,
+            ));
+        }
+
+        let (repl_shutdown_tx, repl_shutdown_rx) = watch::channel(false);
+        let replicator = Replicator::new(
+            node_id,
+            ReplicationPolicy::default(),
+            Arc::clone(&storage),
+            net_handle.service().peers(),
+            self.ctx.events().clone(),
+            transport,
+            self.ctx.node_info(),
+        );
+        tokio::spawn(replicator.run(repl_shutdown_rx));
+
+        let sys_task = system.spawn(sys_shutdown_rx);
+
+        let (api_shutdown_tx, api_shutdown_rx) = watch::channel(false);
+        let ctx_shutdown = Arc::clone(&self.ctx);
+        let api_addr = self.ctx.config().api_addr();
+        let api_state = ApiState::new(
+            self.ctx.node_info(),
+            self.ctx.subscribe_state(),
+            self.ctx.started_at(),
+            metrics,
+            limits,
+            Some(storage),
+            Arc::new(move || {
+                ctx_shutdown.request_shutdown(ShutdownReason::Requested);
+            }),
+        );
+
+        // JWT secret config'de tanımlıysa auth'u aktif et.
+        let api_state = if let Some(secret) = self.ctx.config().jwt_secret.clone() {
+            api_state.with_jwt_secret(secret)
+        } else {
+            api_state
+        };
+        // Task queue ve tracker'ı API'ye bağla.
+        let api_state = api_state.with_tasks(task_queue, task_tracker);
+        // Cluster registry'yi API'ye bağla.
+        let api_state = api_state.with_cluster(Arc::clone(&cluster_registry));
+        let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
+        // Fonksiyon listesini API'ye bağla.
+        let functions = task_registry.list_functions().await;
+        let api_state = api_state.with_functions(functions);
+        let api = ApiServer::new(ApiConfig::new(api_addr), api_state);
+        let api_task = api.spawn(api_shutdown_rx);
+
+        self.ctx.set_state(NodeState::Running);
+        self.ctx.publish_node_event(NodeEvent::Started {
+            node_id,
+            listen_addr: listen.clone(),
+            at: now_epoch_millis(),
+        })?;
+        info!(%node_id, %listen, %api_addr, "zenith node running");
+
+        let reason = self.wait_shutdown().await;
+
+        // Raft alt görevlerini durdur (sender, loop, peer watcher).
+        let _ = raft_shutdown_tx.send(true);
+
+        // Replicator'ı durdur.
+        let _ = repl_shutdown_tx.send(true);
+
+        let _ = api_shutdown_tx.send(true);
+        match api_task.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!(error = %e, "api task exited with error"),
+            Err(e) => {
+                return Err(ZenithError::Internal(format!("api task panicked: {e}")));
+            }
+        }
+
+        let _ = sys_shutdown_tx.send(true);
+        if let Err(e) = sys_task.await {
+            return Err(ZenithError::Internal(format!("system task panicked: {e}")));
+        }
+
+        net_handle.stop();
+        net_handle.wait().await?;
+
+        self.shutdown(reason).await
+    }
+
+    async fn wait_shutdown(&self) -> ShutdownReason {
+        let mut shutdown_rx = self.ctx.subscribe_shutdown();
+
+        select! {
+            res = tokio::signal::ctrl_c() => {
+                match res {
+                    Ok(()) => ShutdownReason::CtrlC,
+                    Err(e) => {
+                        warn!(error = %e, "failed to listen for ctrl-c");
+                        ShutdownReason::CtrlC
+                    }
+                }
+            }
+            () = async {
+                loop {
+                    if shutdown_rx.changed().await.is_err() {
+                        break;
+                    }
+                    if shutdown_rx.borrow().is_some() {
+                        break;
+                    }
+                }
+            } => {
+                shutdown_rx.borrow().unwrap_or(ShutdownReason::Requested)
+            }
+        }
+    }
+
+    async fn shutdown(self, reason: ShutdownReason) -> Result<()> {
+        let node_id = self.ctx.node_id();
+        let drain_ms = self.ctx.config().drain_timeout_ms;
+        info!(%node_id, ?reason, drain_ms, "zenith node shutting down");
+
+        self.ctx.set_state(NodeState::Draining);
+        self.ctx.publish_node_event(NodeEvent::Stopping {
+            node_id,
+            at: now_epoch_millis(),
+        })?;
+
+        tokio::time::sleep(std::time::Duration::from_millis(drain_ms)).await;
+
+        self.ctx.set_state(NodeState::Stopped);
+        self.ctx.publish_node_event(NodeEvent::Stopped {
+            node_id,
+            at: now_epoch_millis(),
+        })?;
+        info!(%node_id, "zenith node stopped");
+        Ok(())
+    }
+}

@@ -1,0 +1,11 @@
+node_name = "node-2"
+api_port = 8081
+comm_port = 7001
+discovery_port = 5006
+
+# Graceful shutdown sırasında bekleme süresi (ms)
+drain_timeout_ms = 500
+
+# Peer transport TLS: disabled | dev | files
+[tls]
+mode = "disabled"

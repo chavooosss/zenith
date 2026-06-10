@@ -1,0 +1,16 @@
+[package]
+name = "zenith-system"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zenith-core = { path = "../zenith-core" }
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
+serde.workspace = true
+serde_json = { workspace = true }
+tracing.workspace = true
+thiserror.workspace = true
+rusqlite = { version = "0.34", features = ["bundled"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

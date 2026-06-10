@@ -1,0 +1,10 @@
+node_name = "zenith-node-1"
+api_port  = 8080
+comm_port = 7000
+discovery_port = 5005
+bind_addr = "0.0.0.0"
+drain_timeout_ms = 3000
+seed_peers = ["172.20.0.11:7000", "172.20.0.12:7000"]
+
+[tls]
+mode = "disabled"

@@ -1,0 +1,101 @@
+services:
+
+  node1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zenith-node-1
+    hostname: zenith-node-1
+    volumes:
+      - ./config/docker-node1.toml:/config/node.toml:ro
+      - node1-chunks:/data/chunks
+      - node1-raft:/data/raft-state
+    ports:
+      - "9081:8080"
+      - "7001:7000"
+    networks:
+      zenith-cluster:
+        ipv4_address: 172.20.0.10
+    environment:
+      - RUST_LOG=zenith_node=info,zenith_consensus=info,zenith_net=info
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  node2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zenith-node-2
+    hostname: zenith-node-2
+    volumes:
+      - ./config/docker-node2.toml:/config/node.toml:ro
+      - node2-chunks:/data/chunks
+      - node2-raft:/data/raft-state
+    ports:
+      - "9082:8080"
+      - "7002:7000"
+    networks:
+      zenith-cluster:
+        ipv4_address: 172.20.0.11
+    environment:
+      - RUST_LOG=zenith_node=info,zenith_consensus=info,zenith_net=info
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      node1:
+        condition: service_healthy
+
+  node3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zenith-node-3
+    hostname: zenith-node-3
+    volumes:
+      - ./config/docker-node3.toml:/config/node.toml:ro
+      - node3-chunks:/data/chunks
+      - node3-raft:/data/raft-state
+    ports:
+      - "9083:8080"
+      - "7003:7000"
+    networks:
+      zenith-cluster:
+        ipv4_address: 172.20.0.12
+    environment:
+      - RUST_LOG=zenith_node=info,zenith_consensus=info,zenith_net=info
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      node1:
+        condition: service_healthy
+
+networks:
+  zenith-cluster:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+          gateway: 172.20.0.1
+
+volumes:
+  node1-chunks:
+  node1-raft:
+  node2-chunks:
+  node2-raft:
+  node3-chunks:
+  node3-raft:

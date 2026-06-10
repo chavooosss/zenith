@@ -1,0 +1,32 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Cargo lock for libraries (keep for binary)
+# Cargo.lock — KEEP for reproducible builds
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker volumes (local dev)
+docker-data/
+
+# SQLite databases (runtime)
+*.db
+*.db-wal
+*.db-shm
+
+# Node persistent state (runtime)
+node-id
+
+# Environment
+.env
+.env.local

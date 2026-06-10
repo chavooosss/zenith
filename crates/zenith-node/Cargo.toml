@@ -1,0 +1,26 @@
+[package]
+name = "zenith-node"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+zenith-core = { path = "../zenith-core" }
+zenith-infra = { path = "../zenith-infra" }
+zenith-net = { path = "../zenith-net" }
+zenith-security = { path = "../zenith-security" }
+zenith-system = { path = "../zenith-system" }
+zenith-storage = { path = "../zenith-storage" }
+zenith-api = { path = "../zenith-api" }
+zenith-consensus = { path = "../zenith-consensus" }
+async-trait.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+bytes.workspace = true
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

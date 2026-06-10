@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Run tests
+        run: cargo test --workspace
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-clippy-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-clippy-
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace -- -D warnings
+
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  docker:
+    name: Docker Build
+    runs-on: ubuntu-latest
+    needs: [test, clippy]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Start cluster
+        run: |
+          docker compose up -d
+          sleep 20
+
+      - name: Health check
+        run: |
+          curl -sf http://localhost:9081/health
+          curl -sf http://localhost:9082/health
+          curl -sf http://localhost:9083/health
+
+      - name: Cluster check (3 nodes alive)
+        run: |
+          ALIVE=$(curl -s http://localhost:9081/v1/cluster | python3 -c "import sys,json; print(json.load(sys.stdin)['alive_nodes'])")
+          echo "Alive nodes: $ALIVE"
+          [ "$ALIVE" = "3" ] || exit 1
+
+      - name: Submit and verify task
+        run: |
+          TASK_ID=$(curl -s -X POST http://localhost:9081/v1/tasks \
+            -H "Content-Type: application/json" \
+            -d '{"command": "sha256 ci test"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")
+          sleep 3
+          STATUS=$(curl -s http://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
+          import sys,json; t=json.load(sys.stdin)
+          s=list(t['status'].keys())[0] if isinstance(t['status'],dict) else t['status']
+          print(s)")
+          echo "Task status: $STATUS"
+          [ "$STATUS" = "completed" ] || exit 1
+
+      - name: CRDT cluster-wide check
+        run: |
+          for port in 9081 9082 9083; do
+            TOTAL=$(curl -s http://localhost:$port/v1/cluster/tasks | python3 -c "import sys,json; print(json.load(sys.stdin)['total'])")
+            echo "Node :$port cluster tasks: $TOTAL"
+            [ "$TOTAL" -ge "1" ] || exit 1
+          done
+
+      - name: Cleanup
+        if: always()
+        run: docker compose down

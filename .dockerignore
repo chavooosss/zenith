@@ -1,0 +1,10 @@
+target/
+.git/
+.github/
+*.md
+docker-compose*.yml
+Dockerfile*
+config/
+!config/docker-node*.toml
+**/*.log
+**/.DS_Store
