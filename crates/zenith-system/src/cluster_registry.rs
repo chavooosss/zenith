@@ -85,9 +85,7 @@ impl ClusterRegistry {
     /// Node keşfedildi — registry'ye ekle veya alive olarak işaretle.
     pub async fn node_discovered(&self, node_id: NodeId, capability: Option<NodeCapability>) {
         let mut nodes = self.nodes.write().await;
-        let entry = nodes
-            .entry(node_id)
-            .or_insert_with(|| ClusterNodeState::new(node_id));
+        let entry = nodes.entry(node_id).or_insert_with(|| ClusterNodeState::new(node_id));
         entry.alive = true;
         entry.last_updated = zenith_core::now_epoch_millis();
         if let Some(cap) = capability {
@@ -109,9 +107,7 @@ impl ClusterRegistry {
     /// Node'un yük bilgisini güncelle.
     pub async fn update_load(&self, node_id: NodeId, load: NodeLoad) {
         let mut nodes = self.nodes.write().await;
-        let entry = nodes
-            .entry(node_id)
-            .or_insert_with(|| ClusterNodeState::new(node_id));
+        let entry = nodes.entry(node_id).or_insert_with(|| ClusterNodeState::new(node_id));
         debug!(%node_id, cpu = load.cpu_percent, ram_mb = load.ram_used_mb, "cluster: load güncellendi");
         entry.load = load;
         entry.last_updated = zenith_core::now_epoch_millis();
@@ -135,7 +131,10 @@ impl ClusterRegistry {
 
     /// Verilen gereksinimi karşılayan, müsait node'ları döner.
     /// Task scheduler için temel sorgu.
-    pub async fn find_capable(&self, req: &CapabilityRequirement) -> Vec<ClusterNodeState> {
+    pub async fn find_capable(
+        &self,
+        req: &CapabilityRequirement,
+    ) -> Vec<ClusterNodeState> {
         self.nodes
             .read()
             .await
@@ -168,6 +167,13 @@ impl ClusterRegistry {
     pub async fn total_count(&self) -> usize {
         self.nodes.read().await.len()
     }
+
+    /// Alive ve total node sayısını döner — metrics için.
+    pub async fn node_counts(&self) -> (usize, usize) {
+        let nodes = self.nodes.read().await;
+        let alive = nodes.values().filter(|n| n.alive).count();
+        (alive, nodes.len())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -179,9 +185,7 @@ mod tests {
     use super::*;
     use zenith_core::{CapabilityRequirement, NodeCapability};
 
-    fn new_id() -> NodeId {
-        NodeId::new()
-    }
+    fn new_id() -> NodeId { NodeId::new() }
 
     #[tokio::test]
     async fn node_discovered_makes_alive() {
@@ -227,24 +231,13 @@ mod tests {
         let id1 = new_id();
         let id2 = new_id();
 
-        let cap1 = NodeCapability {
-            cpu_cores: 8,
-            ram_mb: 16384,
-            ..NodeCapability::minimal()
-        };
-        let cap2 = NodeCapability {
-            cpu_cores: 2,
-            ram_mb: 2048,
-            ..NodeCapability::minimal()
-        };
+        let cap1 = NodeCapability { cpu_cores: 8, ram_mb: 16384, ..NodeCapability::minimal() };
+        let cap2 = NodeCapability { cpu_cores: 2, ram_mb: 2048, ..NodeCapability::minimal() };
 
         reg.node_discovered(id1, Some(cap1)).await;
         reg.node_discovered(id2, Some(cap2)).await;
 
-        let req = CapabilityRequirement {
-            min_cpu_cores: 4,
-            ..Default::default()
-        };
+        let req = CapabilityRequirement { min_cpu_cores: 4, ..Default::default() };
         let capable = reg.find_capable(&req).await;
 
         assert_eq!(capable.len(), 1);
@@ -261,22 +254,8 @@ mod tests {
         reg.node_discovered(id1, None).await;
         reg.node_discovered(id2, None).await;
 
-        reg.update_load(
-            id1,
-            NodeLoad {
-                cpu_percent: 80.0,
-                ..NodeLoad::zero()
-            },
-        )
-        .await;
-        reg.update_load(
-            id2,
-            NodeLoad {
-                cpu_percent: 20.0,
-                ..NodeLoad::zero()
-            },
-        )
-        .await;
+        reg.update_load(id1, NodeLoad { cpu_percent: 80.0, ..NodeLoad::zero() }).await;
+        reg.update_load(id2, NodeLoad { cpu_percent: 20.0, ..NodeLoad::zero() }).await;
 
         let best = reg.least_loaded(&CapabilityRequirement::any()).await;
         assert_eq!(best, Some(id2));
@@ -288,14 +267,7 @@ mod tests {
         let id = new_id();
         reg.node_discovered(id, None).await;
 
-        reg.update_load(
-            id,
-            NodeLoad {
-                cpu_percent: 95.0,
-                ..NodeLoad::zero()
-            },
-        )
-        .await;
+        reg.update_load(id, NodeLoad { cpu_percent: 95.0, ..NodeLoad::zero() }).await;
 
         let snap = reg.snapshot().await;
         assert!(!snap[0].is_available(), "aşırı yüklü node müsait olmamalı");

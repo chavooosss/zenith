@@ -8,9 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
-use zenith_core::{
-    ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError,
-};
+use zenith_core::{ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError};
 use zenith_system::HealthReport;
 
 use crate::error::json_error;
@@ -78,8 +76,9 @@ pub async fn status(State(state): State<ApiState>) -> impl IntoResponse {
 pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
     let snap = state.metrics_snapshot();
     let node_id = state.node_id();
+    let uptime = state.uptime_secs();
 
-    let body = format!(
+    let mut body = format!(
         "# HELP zenith_active_connections Current number of active peer connections\n\
          # TYPE zenith_active_connections gauge\n\
          zenith_active_connections{{node_id=\"{node_id}\"}} {}\n\
@@ -107,8 +106,39 @@ pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
         snap.bytes_stored,
         snap.discovery_peers,
         snap.transfer_in_flight,
-        state.uptime_secs(),
+        uptime,
     );
+
+    // Cluster metrics.
+    if let Some(reg) = state.cluster_registry() {
+        let (alive, total) = reg.node_counts().await;
+        body.push_str(&format!(
+            "# HELP zenith_cluster_nodes_alive Number of alive nodes\n\
+             # TYPE zenith_cluster_nodes_alive gauge\n\
+             zenith_cluster_nodes_alive{{node_id=\"{node_id}\"}} {alive}\n\
+             # HELP zenith_cluster_nodes_total Total known nodes\n\
+             # TYPE zenith_cluster_nodes_total gauge\n\
+             zenith_cluster_nodes_total{{node_id=\"{node_id}\"}} {total}\n"
+        ));
+    }
+
+    // CRDT task state metrics.
+    if let Some(view) = state.task_state_view() {
+        let total = view.count().await;
+        let completed = view.count_by_phase(3).await;
+        let failed = view.count_by_phase(4).await;
+        body.push_str(&format!(
+            "# HELP zenith_crdt_tasks_total Total tasks tracked via CRDT gossip\n\
+             # TYPE zenith_crdt_tasks_total gauge\n\
+             zenith_crdt_tasks_total{{node_id=\"{node_id}\"}} {total}\n\
+             # HELP zenith_crdt_tasks_completed Tasks completed cluster-wide\n\
+             # TYPE zenith_crdt_tasks_completed gauge\n\
+             zenith_crdt_tasks_completed{{node_id=\"{node_id}\"}} {completed}\n\
+             # HELP zenith_crdt_tasks_failed Tasks failed cluster-wide\n\
+             # TYPE zenith_crdt_tasks_failed gauge\n\
+             zenith_crdt_tasks_failed{{node_id=\"{node_id}\"}} {failed}\n"
+        ));
+    }
 
     (
         StatusCode::OK,
