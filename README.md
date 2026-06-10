@@ -1,5 +1,11 @@
 # Zenith Grid OS
 
+[![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-214%20passing-brightgreen.svg)]()
+[![Lines](https://img.shields.io/badge/lines-15.7K%20Rust-informational.svg)]()
+
 A distributed computing platform written in Rust that merges CPU, RAM, and storage across multiple machines into a unified compute grid. Zenith discovers peers, elects leaders, distributes tasks based on node capability and reputation, replicates data with erasure coding, and synchronizes cluster state with a CRDT-based gossip protocol — all over a custom TCP wire protocol.
 
 > **Status:** Working prototype with verified distributed execution, fault tolerance, and persistence. Not production-ready — see [Limitations](#limitations) for details.
