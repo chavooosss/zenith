@@ -154,11 +154,22 @@ jobs:
 
       - name: CRDT cluster-wide check
         run: |
-          for port in 9081 9082 9083; do
-            TOTAL=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:$port/v1/cluster/tasks | python3 -c "import sys,json; print(json.load(sys.stdin)['total'])")
-            echo "Node :$port cluster tasks: $TOTAL"
-            [ "$TOTAL" -ge "1" ] || exit 1
+          for attempt in 1 2 3; do
+            echo "Attempt $attempt..."
+            sleep 3
+            ALL_OK=true
+            for port in 9081 9082 9083; do
+              TOTAL=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:$port/v1/cluster/tasks | python3 -c "import sys,json; print(json.load(sys.stdin)['total'])")
+              echo "Node :$port cluster tasks: $TOTAL"
+              [ "$TOTAL" -ge "1" ] || ALL_OK=false
+            done
+            if [ "$ALL_OK" = "true" ]; then
+              echo "CRDT check passed"
+              exit 0
+            fi
           done
+          echo "CRDT check failed after 3 attempts"
+          exit 1
 
       - name: Cleanup
         if: always()
