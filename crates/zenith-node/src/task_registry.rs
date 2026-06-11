@@ -25,7 +25,9 @@ use tracing::{debug, warn};
 /// Task handler fonksiyonu tipi.
 /// Input bytes alır, output bytes veya hata döner.
 pub type TaskHandler = Arc<
-    dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>> + Send + Sync,
+    dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>
+        + Send
+        + Sync,
 >;
 
 /// Fonksiyon adına göre task dispatch eden registry.
@@ -102,7 +104,9 @@ pub async fn register_builtins(registry: &TaskRegistry) {
         .await;
 
     // echo → input'u olduğu gibi döner
-    registry.register("echo", |input| async { Ok(input) }).await;
+    registry
+        .register("echo", |input| async { Ok(input) })
+        .await;
 
     // version → zenith versiyonu
     registry
@@ -151,6 +155,62 @@ pub async fn register_builtins(registry: &TaskRegistry) {
             let secs = secs.min(30); // max 30 saniye
             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
             Ok(format!("slept {secs}s").into_bytes())
+        })
+        .await;
+
+    // exec → shell komutu çalıştır, stdout döndür
+    // Güvenlik: trusted ortam için. Untrusted kod WASM sandbox gerektirir.
+    registry
+        .register("exec", |input| async move {
+            let cmd_str = String::from_utf8(input)
+                .map_err(|_| "input UTF-8 değil".to_string())?;
+            let cmd_str = cmd_str.trim();
+            if cmd_str.is_empty() {
+                return Err("boş komut".to_string());
+            }
+
+            // Shell komutu çalıştır — timeout execution lease tarafından kontrol edilir.
+            let output = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(cmd_str)
+                .output()
+                .await
+                .map_err(|e| format!("exec error: {e}"))?;
+
+            if output.status.success() {
+                // stdout + stderr birleştir (max 1MB).
+                let mut result = output.stdout;
+                if !output.stderr.is_empty() {
+                    result.extend_from_slice(b"\n--- stderr ---\n");
+                    result.extend_from_slice(&output.stderr);
+                }
+                result.truncate(1_048_576); // 1MB limit
+                Ok(result)
+            } else {
+                let code = output.status.code().unwrap_or(-1);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                Err(format!("exit code {code}: {stderr}"))
+            }
+        })
+        .await;
+
+    // base64 → input'u base64 encode et
+    registry
+        .register("base64", |input| async move {
+            use base64::Engine;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&input);
+            Ok(encoded.into_bytes())
+        })
+        .await;
+
+    // wordcount → kelime, satır, byte sayısı
+    registry
+        .register("wordcount", |input| async move {
+            let text = String::from_utf8_lossy(&input);
+            let lines = text.lines().count();
+            let words = text.split_whitespace().count();
+            let bytes = input.len();
+            Ok(format!("{lines} lines, {words} words, {bytes} bytes").into_bytes())
         })
         .await;
 
@@ -216,10 +276,7 @@ mod tests {
     async fn builtin_upcase() {
         let reg = TaskRegistry::new();
         register_builtins(&reg).await;
-        let result = reg
-            .execute("upcase", b"hello zenith".to_vec())
-            .await
-            .unwrap();
+        let result = reg.execute("upcase", b"hello zenith".to_vec()).await.unwrap();
         assert_eq!(result, b"HELLO ZENITH");
     }
 
