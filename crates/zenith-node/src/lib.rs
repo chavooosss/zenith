@@ -16,6 +16,7 @@ pub mod state_gossip;
 pub mod task_dispatcher;
 pub mod task_executor;
 pub mod task_registry;
+pub mod wasm_sandbox;
 
 pub use context::{NodeContext, ShutdownReason};
 pub use orchestrator::NodeOrchestrator;

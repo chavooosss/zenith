@@ -209,6 +209,49 @@ pub async fn register_builtins(registry: &TaskRegistry) {
         })
         .await;
 
+    // wasm → WASM modülünü sandbox içinde çalıştır
+    // Input format: base64 encoded wasm module
+    // stdin: pipeline'dan gelen önceki çıktı (varsa)
+    registry
+        .register("wasm", |input| async move {
+            use base64::Engine;
+
+            let text = String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
+            let text = text.trim();
+
+            if text.is_empty() {
+                return Err("wasm: base64 encoded module gerekli".to_string());
+            }
+
+            // İlk satır/boşluktan öncesi: base64 wasm module
+            // Sonrası: stdin input (opsiyonel)
+            let (wasm_b64, stdin_text) = match text.split_once('\n') {
+                Some((module, rest)) => (module.trim(), rest.as_bytes().to_vec()),
+                None => (text, Vec::new()),
+            };
+
+            // Base64 decode → wasm bytes.
+            let wasm_bytes = base64::engine::general_purpose::STANDARD
+                .decode(wasm_b64)
+                .map_err(|e| format!("wasm base64 decode error: {e}"))?;
+
+            // Sandbox oluştur ve çalıştır.
+            let sandbox = crate::wasm_sandbox::WasmSandbox::new()
+                .map_err(|e| format!("wasm sandbox init error: {e}"))?;
+
+            let output = sandbox
+                .execute(
+                    &wasm_bytes,
+                    &stdin_text,
+                    std::time::Duration::from_secs(10), // 10s timeout
+                    64,                                 // 64MB memory limit
+                )
+                .await?;
+
+            Ok(output)
+        })
+        .await;
+
     debug!("built-in task fonksiyonları kaydedildi");
 }
 

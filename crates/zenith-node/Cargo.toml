@@ -21,6 +21,8 @@ bytes.workspace = true
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 base64 = "0.22"
+wasmtime = "29"
+wasmtime-wasi = "29"
 
 [dev-dependencies]
 tempfile = "3"
