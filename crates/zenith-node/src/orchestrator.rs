@@ -420,12 +420,27 @@ impl NodeOrchestrator {
             }),
         );
 
-        // JWT secret config'de tanımlıysa auth'u aktif et.
-        let api_state = if let Some(secret) = self.ctx.config().jwt_secret.clone() {
-            api_state.with_jwt_secret(secret)
+        // JWT secret: config'de varsa kullan, yoksa otomatik üret.
+        let jwt_secret = if let Some(secret) = self.ctx.config().jwt_secret.clone() {
+            secret
         } else {
-            api_state
+            // İki UUID birleştirerek 64 karakter secret üret.
+            let secret = format!("{}{}", zenith_core::NodeId::new(), zenith_core::NodeId::new())
+                .replace('-', "");
+            info!("JWT secret otomatik üretildi (config'de jwt_secret tanımlayarak sabitleyebilirsiniz)");
+            secret
         };
+        let api_state = api_state.with_jwt_secret(jwt_secret.clone());
+
+        // Başlangıç token'ı üret ve logla.
+        match zenith_api::generate_token("admin", vec!["admin".into()], 86400, &jwt_secret) {
+            Ok(token) => {
+                info!(token = %token, "başlangıç JWT token (24h geçerli)");
+            }
+            Err(e) => {
+                warn!(error = %e, "başlangıç token'ı üretilemedi");
+            }
+        }
         // Task queue ve tracker'ı API'ye bağla.
         let api_state = api_state.with_tasks(task_queue, task_tracker);
         // Cluster registry'yi API'ye bağla.

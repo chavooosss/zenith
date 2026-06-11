@@ -21,6 +21,10 @@ struct Cli {
     #[arg(short, long, default_value = "http://localhost:9081", global = true)]
     node: String,
 
+    /// JWT auth token (Bearer)
+    #[arg(long, global = true, env = "ZENITH_TOKEN")]
+    token: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -80,21 +84,22 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
     let node = cli.node.trim_end_matches('/');
+    let token = cli.token.as_deref();
 
     let result = match cli.command {
         Commands::Submit { command, priority, timeout, wait } => {
-            cmd_submit(node, &command, &priority, timeout, wait)
+            cmd_submit(node, &command, &priority, timeout, wait, token)
         }
-        Commands::Status { task_id } => cmd_status(node, &task_id),
-        Commands::Tasks => cmd_tasks(node),
-        Commands::Grid => cmd_grid(node),
-        Commands::Cluster => cmd_cluster(node),
-        Commands::Functions => cmd_functions(node),
+        Commands::Status { task_id } => cmd_status(node, &task_id, token),
+        Commands::Tasks => cmd_tasks(node, token),
+        Commands::Grid => cmd_grid(node, token),
+        Commands::Cluster => cmd_cluster(node, token),
+        Commands::Functions => cmd_functions(node, token),
         Commands::Metrics => cmd_metrics(node),
         Commands::Health => cmd_health(node),
-        Commands::Pipeline { steps } => cmd_pipeline(node, &steps),
-        Commands::Upload { file } => cmd_upload(node, &file),
-        Commands::Download { key, output } => cmd_download(node, &key, output.as_deref()),
+        Commands::Pipeline { steps } => cmd_pipeline(node, &steps, token),
+        Commands::Upload { file } => cmd_upload(node, &file, token),
+        Commands::Download { key, output } => cmd_download(node, &key, output.as_deref(), token),
     };
 
     if let Err(e) = result {
@@ -107,7 +112,7 @@ fn main() {
 // Submit
 // ---------------------------------------------------------------------------
 
-fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: bool) -> Result<(), String> {
+fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: bool, token: Option<&str>) -> Result<(), String> {
     let mut body = serde_json::json!({
         "command": command,
         "priority": priority,
@@ -116,12 +121,7 @@ fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: boo
         body["timeout_ms"] = serde_json::json!(timeout);
     }
 
-    let resp: serde_json::Value = ureq::post(&format!("{node}/v1/tasks"))
-        .set("Content-Type", "application/json")
-        .send_json(&body)
-        .map_err(|e| format!("request failed: {e}"))?
-        .into_json()
-        .map_err(|e| format!("parse error: {e}"))?;
+    let resp: serde_json::Value = post_json(&format!("{node}/v1/tasks"), &body, token)?;
 
     let task_id = resp["task_id"].as_str().unwrap_or("unknown");
     println!("  submitted  {task_id}");
@@ -134,7 +134,7 @@ fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: boo
     println!("  waiting...");
     for _ in 0..60 {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let status: serde_json::Value = fetch_json(&format!("{node}/v1/tasks/{task_id}"))?;
+        let status: serde_json::Value = fetch_json(&format!("{node}/v1/tasks/{task_id}"), token)?;
         let phase = extract_status(&status["status"]);
         if phase == "completed" || phase == "failed" || phase == "timed_out" {
             print_task_detail(&status);
@@ -148,8 +148,8 @@ fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: boo
 // Status
 // ---------------------------------------------------------------------------
 
-fn cmd_status(node: &str, task_id: &str) -> Result<(), String> {
-    let task = fetch_json(&format!("{node}/v1/tasks/{task_id}"))?;
+fn cmd_status(node: &str, task_id: &str, token: Option<&str>) -> Result<(), String> {
+    let task = fetch_json(&format!("{node}/v1/tasks/{task_id}"), token)?;
     print_task_detail(&task);
     Ok(())
 }
@@ -187,8 +187,8 @@ fn print_task_detail(task: &serde_json::Value) {
 // Tasks
 // ---------------------------------------------------------------------------
 
-fn cmd_tasks(node: &str) -> Result<(), String> {
-    let tasks: Vec<serde_json::Value> = fetch_json(&format!("{node}/v1/tasks"))?;
+fn cmd_tasks(node: &str, token: Option<&str>) -> Result<(), String> {
+    let tasks: Vec<serde_json::Value> = fetch_json(&format!("{node}/v1/tasks"), token)?;
     if tasks.is_empty() {
         println!("  no tasks");
         return Ok(());
@@ -219,8 +219,8 @@ fn cmd_tasks(node: &str) -> Result<(), String> {
 // Grid (cluster-wide CRDT tasks)
 // ---------------------------------------------------------------------------
 
-fn cmd_grid(node: &str) -> Result<(), String> {
-    let data: serde_json::Value = fetch_json(&format!("{node}/v1/cluster/tasks"))?;
+fn cmd_grid(node: &str, token: Option<&str>) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/v1/cluster/tasks"), token)?;
     let total = data["total"].as_u64().unwrap_or(0);
     let completed = data["completed"].as_u64().unwrap_or(0);
     let active = data["active"].as_u64().unwrap_or(0);
@@ -256,8 +256,8 @@ fn cmd_grid(node: &str) -> Result<(), String> {
 // Cluster
 // ---------------------------------------------------------------------------
 
-fn cmd_cluster(node: &str) -> Result<(), String> {
-    let data: serde_json::Value = fetch_json(&format!("{node}/v1/cluster"))?;
+fn cmd_cluster(node: &str, token: Option<&str>) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/v1/cluster"), token)?;
     let alive = data["alive_nodes"].as_u64().unwrap_or(0);
     let total = data["total_nodes"].as_u64().unwrap_or(0);
     let local = data["local_node"].as_str().unwrap_or("?");
@@ -290,8 +290,8 @@ fn cmd_cluster(node: &str) -> Result<(), String> {
 // Functions
 // ---------------------------------------------------------------------------
 
-fn cmd_functions(node: &str) -> Result<(), String> {
-    let data: serde_json::Value = fetch_json(&format!("{node}/v1/functions"))?;
+fn cmd_functions(node: &str, token: Option<&str>) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/v1/functions"), token)?;
     let count = data["count"].as_u64().unwrap_or(0);
 
     println!("  {count} registered functions:\n");
@@ -341,7 +341,7 @@ fn cmd_metrics(node: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn cmd_health(node: &str) -> Result<(), String> {
-    let data: serde_json::Value = fetch_json(&format!("{node}/health"))?;
+    let data: serde_json::Value = fetch_json(&format!("{node}/health"), None)?;
     let h = &data["health"];
     let ready = h["ready"].as_bool().unwrap_or(false);
     let state = h["state"].as_str().unwrap_or("unknown");
@@ -358,7 +358,7 @@ fn cmd_health(node: &str) -> Result<(), String> {
 // Upload
 // ---------------------------------------------------------------------------
 
-fn cmd_upload(node: &str, file_path: &str) -> Result<(), String> {
+fn cmd_upload(node: &str, file_path: &str, token: Option<&str>) -> Result<(), String> {
     let data = std::fs::read(file_path)
         .map_err(|e| format!("dosya okunamadı: {e}"))?;
 
@@ -368,9 +368,12 @@ fn cmd_upload(node: &str, file_path: &str) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .unwrap_or("unknown");
 
-    let resp = ureq::post(&format!("{node}/v1/chunks"))
-        .set("Content-Type", "application/octet-stream")
-        .send_bytes(&data)
+    let mut req = ureq::post(&format!("{node}/v1/chunks"))
+        .set("Content-Type", "application/octet-stream");
+    if let Some(t) = token {
+        req = req.set("Authorization", &format!("Bearer {t}"));
+    }
+    let resp = req.send_bytes(&data)
         .map_err(|e| format!("upload failed: {e}"))?;
 
     let meta: serde_json::Value = resp.into_json()
@@ -391,9 +394,12 @@ fn cmd_upload(node: &str, file_path: &str) -> Result<(), String> {
 // Download
 // ---------------------------------------------------------------------------
 
-fn cmd_download(node: &str, key: &str, output: Option<&str>) -> Result<(), String> {
-    let resp = ureq::get(&format!("{node}/v1/chunks/{key}/data"))
-        .call()
+fn cmd_download(node: &str, key: &str, output: Option<&str>, token: Option<&str>) -> Result<(), String> {
+    let mut req = ureq::get(&format!("{node}/v1/chunks/{key}/data"));
+    if let Some(t) = token {
+        req = req.set("Authorization", &format!("Bearer {t}"));
+    }
+    let resp = req.call()
         .map_err(|e| format!("download failed: {e}"))?;
 
     let mut data: Vec<u8> = Vec::new();
@@ -422,19 +428,14 @@ fn cmd_download(node: &str, key: &str, output: Option<&str>) -> Result<(), Strin
 // Pipeline
 // ---------------------------------------------------------------------------
 
-fn cmd_pipeline(node: &str, steps: &[String]) -> Result<(), String> {
+fn cmd_pipeline(node: &str, steps: &[String], token: Option<&str>) -> Result<(), String> {
     if steps.is_empty() {
         return Err("en az 1 adım gerekli".into());
     }
 
     let body = serde_json::json!({ "steps": steps });
 
-    let resp: serde_json::Value = ureq::post(&format!("{node}/v1/pipelines"))
-        .set("Content-Type", "application/json")
-        .send_json(&body)
-        .map_err(|e| format!("request failed: {e}"))?
-        .into_json()
-        .map_err(|e| format!("parse error: {e}"))?;
+    let resp: serde_json::Value = post_json(&format!("{node}/v1/pipelines"), &body, token)?;
 
     let status = resp["status"].as_str().unwrap_or("unknown");
     let duration = resp["duration_ms"].as_u64().unwrap_or(0);
@@ -470,11 +471,26 @@ fn cmd_pipeline(node: &str, steps: &[String]) -> Result<(), String> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn fetch_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
-    ureq::get(url)
-        .call()
+fn fetch_json<T: serde::de::DeserializeOwned>(url: &str, token: Option<&str>) -> Result<T, String> {
+    let mut req = ureq::get(url);
+    if let Some(t) = token {
+        req = req.set("Authorization", &format!("Bearer {t}"));
+    }
+    req.call()
         .map_err(|e| format!("request failed: {e}"))?
         .into_json::<T>()
+        .map_err(|e| format!("parse error: {e}"))
+}
+
+fn post_json(url: &str, body: &serde_json::Value, token: Option<&str>) -> Result<serde_json::Value, String> {
+    let mut req = ureq::post(url)
+        .set("Content-Type", "application/json");
+    if let Some(t) = token {
+        req = req.set("Authorization", &format!("Bearer {t}"));
+    }
+    req.send_json(body)
+        .map_err(|e| format!("request failed: {e}"))?
+        .into_json()
         .map_err(|e| format!("parse error: {e}"))
 }
 
