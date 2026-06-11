@@ -29,4 +29,4 @@ node-id
 
 # Environment
 .env
-.env.local
+.env.local*.zip
