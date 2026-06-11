@@ -149,7 +149,7 @@ pub fn measure_cpu_percent() -> f32 {
     };
 
     let prev = PREV.get_or_init(|| Mutex::new((idle, total)));
-    let mut lock = prev.lock().unwrap();
+    let mut lock = prev.lock().unwrap_or_else(|e| e.into_inner());
     let (prev_idle, prev_total) = *lock;
     *lock = (idle, total);
 

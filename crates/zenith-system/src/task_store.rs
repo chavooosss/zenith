@@ -63,7 +63,7 @@ impl TaskStore {
         let store = Self {
             conn: Mutex::new(Connection::open_in_memory()?),
         };
-        let conn = store.conn.lock().unwrap();
+        let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute_batch(
             "CREATE TABLE tasks (
                 id              TEXT PRIMARY KEY,
@@ -86,13 +86,12 @@ impl TaskStore {
 
     /// Task kaydet veya güncelle (upsert).
     pub fn upsert(&self, task: &TrackedTask) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let status_str = status_to_string(&task.status);
         let assigned = task.assigned_to.map(|n| n.to_string());
-        let result_json = task
-            .result
-            .as_ref()
-            .map(|r| serde_json::to_string(r).unwrap_or_default());
+        let result_json = task.result.as_ref().map(|r| {
+            serde_json::to_string(r).unwrap_or_default()
+        });
 
         if let Err(e) = conn.execute(
             "INSERT INTO tasks (id, description, priority, status, origin, assigned_to,
@@ -128,7 +127,7 @@ impl TaskStore {
 
     /// Tüm task'ları yükle.
     pub fn load_all(&self) -> Vec<StoredTask> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = match conn.prepare(
             "SELECT id, description, status, origin, assigned_to, output_text,
                     generation, created_at, result_json
@@ -165,11 +164,9 @@ impl TaskStore {
 
     /// Task sayısı.
     pub fn count(&self) -> usize {
-        let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT COUNT(*) FROM tasks", [], |row| {
-            row.get::<_, usize>(0)
-        })
-        .unwrap_or(0)
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get::<_, usize>(0))
+            .unwrap_or(0)
     }
 }
 
@@ -225,9 +222,7 @@ fn string_to_status(s: &str) -> TaskStatus {
         }
     }
     if let Some(rest) = s.strip_prefix("failed:") {
-        return TaskStatus::Failed {
-            reason: rest.to_string(),
-        };
+        return TaskStatus::Failed { reason: rest.to_string() };
     }
     TaskStatus::Pending
 }
@@ -240,10 +235,9 @@ impl StoredTask {
         let assigned_to = self.assigned_to.as_ref().and_then(|s| s.parse().ok());
         let status = string_to_status(&self.status);
         let priority = zenith_core::TaskPriority::Normal;
-        let result = self
-            .result_json
-            .as_ref()
-            .and_then(|j| serde_json::from_str(j).ok());
+        let result = self.result_json.as_ref().and_then(|j| {
+            serde_json::from_str(j).ok()
+        });
 
         Some(TrackedTask {
             id,

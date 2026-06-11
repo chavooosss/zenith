@@ -420,8 +420,8 @@ where
 {
     let local_info = NodeInfo {
         id: node_id,
-        name: "ping".parse().unwrap(),
-        listen_addr: "0.0.0.0:0".parse().unwrap(),
+        name: "ping".parse().expect("static node name"),
+        listen_addr: "0.0.0.0:0".parse().expect("static addr"),
         api_port: 0,
         protocol_version: 1,
     };

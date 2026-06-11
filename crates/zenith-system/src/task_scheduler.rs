@@ -9,9 +9,9 @@
 //! 3. En az yüklü node'u seç (CPU% bazlı)
 //! 4. Task'ı o node'a ata
 
-use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+use std::cmp::Ordering;
 
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
@@ -46,8 +46,7 @@ impl PartialOrd for PrioritizedTask {
 impl Ord for PrioritizedTask {
     fn cmp(&self, other: &Self) -> Ordering {
         // Yüksek öncelik önce gelir; eşitlikte eski task önce.
-        self.task
-            .priority
+        self.task.priority
             .cmp(&other.task.priority)
             .then_with(|| other.task.created_at.cmp(&self.task.created_at))
     }
@@ -160,11 +159,7 @@ impl TaskScheduler {
         reputation: Arc<ReputationStore>,
         local_id: NodeId,
     ) -> Self {
-        Self {
-            cluster,
-            reputation,
-            local_id,
-        }
+        Self { cluster, reputation, local_id }
     }
 
     /// Task için en uygun node'u seç.
@@ -217,7 +212,7 @@ impl TaskScheduler {
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .map(|n| n.node_id)
-                .unwrap();
+                .expect("eligible is non-empty (checked above)");
             (AssignmentReason::LeastLoaded, best)
         };
 
@@ -257,8 +252,8 @@ impl TaskScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reputation::ReputationStore;
     use zenith_core::{NodeCapability, Task, TaskPriority};
+    use crate::reputation::ReputationStore;
 
     fn make_task(priority: TaskPriority) -> Task {
         Task::new(NodeId::new(), b"test".to_vec(), "test", priority)
@@ -306,34 +301,18 @@ mod tests {
         let n1 = NodeId::new();
         let n2 = NodeId::new();
 
-        let cap = NodeCapability {
-            cpu_cores: 4,
-            ram_mb: 4096,
-            ..NodeCapability::minimal()
-        };
+        let cap = NodeCapability { cpu_cores: 4, ram_mb: 4096, ..NodeCapability::minimal() };
         cluster.node_discovered(n1, Some(cap.clone())).await;
         cluster.node_discovered(n2, Some(cap)).await;
 
-        cluster
-            .update_load(
-                n1,
-                zenith_core::NodeLoad {
-                    cpu_percent: 80.0,
-                    ..zenith_core::NodeLoad::zero()
-                },
-            )
-            .await;
-        cluster
-            .update_load(
-                n2,
-                zenith_core::NodeLoad {
-                    cpu_percent: 20.0,
-                    ..zenith_core::NodeLoad::zero()
-                },
-            )
-            .await;
+        cluster.update_load(n1, zenith_core::NodeLoad { cpu_percent: 80.0, ..zenith_core::NodeLoad::zero() }).await;
+        cluster.update_load(n2, zenith_core::NodeLoad { cpu_percent: 20.0, ..zenith_core::NodeLoad::zero() }).await;
 
-        let scheduler = TaskScheduler::new(Arc::clone(&cluster), Arc::clone(&reputation), local_id);
+        let scheduler = TaskScheduler::new(
+            Arc::clone(&cluster),
+            Arc::clone(&reputation),
+            local_id,
+        );
 
         let task = make_task(TaskPriority::Normal);
         let decision = scheduler.schedule(&task).await.expect("karar verilmeli");

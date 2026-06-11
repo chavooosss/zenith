@@ -88,7 +88,7 @@ async fn dispatch_pending(
                 from: node_info.id,
                 task,
             };
-            let local_addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+            let local_addr: std::net::SocketAddr = "127.0.0.1:0".parse().expect("static addr");
             if let Some(h) = &handler {
                 if let Err(e) = h.handle(local_addr, msg).await {
                     warn!(task_id = %task_id, error = %e, "local task çalıştırma hatası");
@@ -136,14 +136,14 @@ async fn dispatch_pending(
                         "task gönderilemedi"
                     );
                     // Başarısızlığı tracker'a yaz.
-                    tracker_clone
-                        .record_result(zenith_core::TaskResult::failure(
+                    tracker_clone.record_result(
+                        zenith_core::TaskResult::failure(
                             task_id,
                             assigned_node,
                             format!("dispatch failed: {e}"),
                             0,
-                        ))
-                        .await;
+                        ),
+                    ).await;
                 }
             }
         });
