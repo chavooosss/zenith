@@ -110,7 +110,7 @@ pub async fn run_raft_sender(
                 // PeerRegistry'den hedef adresini bul.
                 let target_addr = peers.get_addr(target_id).await;
                 let Some(addr) = target_addr else {
-                    warn!(id = %local_id, target = %target_id, "raft target peer not in registry");
+                    debug!(id = %local_id, target = %target_id, "raft target peer not in registry (startup)");
                     continue;
                 };
 

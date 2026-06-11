@@ -174,11 +174,28 @@ pub async fn serve(
                             }
 
                             if let Err(e) = result {
-                                warn!(
-                                    %peer,
-                                    error = %e,
-                                    "connection handler failed"
-                                );
+                                let msg = format!("{e}");
+                                // Fire-and-forget bağlantılar (gossip, load broadcast, seed connect)
+                                // mesaj gönderdikten sonra bağlantıyı kapatır. Alıcı tarafta
+                                // frame okuma EOF alır — bu normal davranış, WARN değil.
+                                if msg.contains("connection closed")
+                                    || msg.contains("Connection reset")
+                                    || msg.contains("broken pipe")
+                                    || msg.contains("eof")
+                                    || msg.contains("EOF")
+                                    || msg.contains("framing error")
+                                {
+                                    debug!(
+                                        %peer,
+                                        "connection closed (fire-and-forget)"
+                                    );
+                                } else {
+                                    warn!(
+                                        %peer,
+                                        error = %e,
+                                        "connection handler failed"
+                                    );
+                                }
                             }
                         });
                     }

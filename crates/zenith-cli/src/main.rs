@@ -1,0 +1,356 @@
+//! Zenith Grid OS — command-line client.
+//!
+//! ```
+//! zenith submit "sha256 hello world" --priority high
+//! zenith status <task-id>
+//! zenith tasks
+//! zenith cluster
+//! zenith functions
+//! zenith metrics
+//! ```
+
+use clap::{Parser, Subcommand};
+use std::process;
+
+/// Zenith Grid OS — distributed computing CLI
+#[derive(Parser)]
+#[command(name = "zenith", version, about = "Zenith Grid OS command-line client")]
+struct Cli {
+    /// Node API address
+    #[arg(short, long, default_value = "http://localhost:9081", global = true)]
+    node: String,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Submit a task to the cluster
+    Submit {
+        /// Task command (e.g. "sha256 hello world")
+        command: String,
+        /// Priority: low, normal, high, critical
+        #[arg(short, long, default_value = "normal")]
+        priority: String,
+        /// Timeout in milliseconds (0 = default 30s)
+        #[arg(short, long, default_value = "0")]
+        timeout: u64,
+        /// Wait for completion and show result
+        #[arg(short, long)]
+        wait: bool,
+    },
+    /// Check status of a task
+    Status {
+        /// Task ID
+        task_id: String,
+    },
+    /// List all local tasks
+    Tasks,
+    /// Show cluster-wide task state (CRDT view)
+    Grid,
+    /// Show cluster node status
+    Cluster,
+    /// List available compute functions
+    Functions,
+    /// Show Prometheus metrics
+    Metrics,
+    /// Check node health
+    Health,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let node = cli.node.trim_end_matches('/');
+
+    let result = match cli.command {
+        Commands::Submit { command, priority, timeout, wait } => {
+            cmd_submit(node, &command, &priority, timeout, wait)
+        }
+        Commands::Status { task_id } => cmd_status(node, &task_id),
+        Commands::Tasks => cmd_tasks(node),
+        Commands::Grid => cmd_grid(node),
+        Commands::Cluster => cmd_cluster(node),
+        Commands::Functions => cmd_functions(node),
+        Commands::Metrics => cmd_metrics(node),
+        Commands::Health => cmd_health(node),
+    };
+
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        process::exit(1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Submit
+// ---------------------------------------------------------------------------
+
+fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: bool) -> Result<(), String> {
+    let mut body = serde_json::json!({
+        "command": command,
+        "priority": priority,
+    });
+    if timeout > 0 {
+        body["timeout_ms"] = serde_json::json!(timeout);
+    }
+
+    let resp: serde_json::Value = ureq::post(&format!("{node}/v1/tasks"))
+        .set("Content-Type", "application/json")
+        .send_json(&body)
+        .map_err(|e| format!("request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("parse error: {e}"))?;
+
+    let task_id = resp["task_id"].as_str().unwrap_or("unknown");
+    println!("  submitted  {task_id}");
+
+    if !wait {
+        return Ok(());
+    }
+
+    // Poll until done.
+    println!("  waiting...");
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let status: serde_json::Value = fetch_json(&format!("{node}/v1/tasks/{task_id}"))?;
+        let phase = extract_status(&status["status"]);
+        if phase == "completed" || phase == "failed" || phase == "timed_out" {
+            print_task_detail(&status);
+            return Ok(());
+        }
+    }
+    Err("timeout waiting for task completion".into())
+}
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+fn cmd_status(node: &str, task_id: &str) -> Result<(), String> {
+    let task = fetch_json(&format!("{node}/v1/tasks/{task_id}"))?;
+    print_task_detail(&task);
+    Ok(())
+}
+
+fn print_task_detail(task: &serde_json::Value) {
+    let id = task["id"].as_str().or(task["task_id"].as_str()).unwrap_or("?");
+    let phase = extract_status(&task["status"]);
+    let output = task["output_text"].as_str().unwrap_or("");
+    let desc = task["description"].as_str().unwrap_or("");
+
+    let icon = match phase.as_str() {
+        "completed" => "\x1b[32m●\x1b[0m",
+        "failed" | "timed_out" => "\x1b[31m●\x1b[0m",
+        "assigned" | "running" => "\x1b[33m●\x1b[0m",
+        _ => "\x1b[90m●\x1b[0m",
+    };
+
+    println!("  {icon} {id}");
+    println!("    status:  {phase}");
+    if !desc.is_empty() {
+        println!("    desc:    {desc}");
+    }
+    if !output.is_empty() {
+        println!("    output:  {output}");
+    }
+    if let Some(dur) = task.get("result").and_then(|r| r["duration_ms"].as_u64()) {
+        println!("    time:    {dur}ms");
+    }
+    if let Some(err) = task.get("result").and_then(|r| r["error"].as_str()) {
+        println!("    error:   {err}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+fn cmd_tasks(node: &str) -> Result<(), String> {
+    let tasks: Vec<serde_json::Value> = fetch_json(&format!("{node}/v1/tasks"))?;
+    if tasks.is_empty() {
+        println!("  no tasks");
+        return Ok(());
+    }
+
+    println!("  {:>8}  {:>10}  OUTPUT", "ID", "STATUS");
+    println!("  {}", "-".repeat(60));
+    for t in &tasks {
+        let id = t["id"].as_str().unwrap_or("?");
+        let phase = extract_status(&t["status"]);
+        let output = t["output_text"].as_str().unwrap_or("—");
+        let short_id = &id[..8.min(id.len())];
+        let short_out = if output.len() > 40 { &output[..40] } else { output };
+
+        let color = match phase.as_str() {
+            "completed" => "\x1b[32m",
+            "failed" | "timed_out" => "\x1b[31m",
+            "assigned" | "running" => "\x1b[33m",
+            _ => "\x1b[90m",
+        };
+        println!("  {short_id}  {color}{phase:>10}\x1b[0m  {short_out}");
+    }
+    println!("\n  total: {}", tasks.len());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Grid (cluster-wide CRDT tasks)
+// ---------------------------------------------------------------------------
+
+fn cmd_grid(node: &str) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/v1/cluster/tasks"))?;
+    let total = data["total"].as_u64().unwrap_or(0);
+    let completed = data["completed"].as_u64().unwrap_or(0);
+    let active = data["active"].as_u64().unwrap_or(0);
+
+    println!("  cluster tasks: {total} total, \x1b[32m{completed} completed\x1b[0m, \x1b[33m{active} active\x1b[0m\n");
+
+    if let Some(tasks) = data["tasks"].as_array() {
+        if tasks.is_empty() {
+            println!("  no tasks");
+            return Ok(());
+        }
+        println!("  {:>8}  {:>10}  {:>8}  {:>3}  {:>8}", "ID", "STATUS", "NODE", "GEN", "ORIGIN");
+        println!("  {}", "-".repeat(52));
+        for t in tasks {
+            let id = t["task_id"].as_str().unwrap_or("?");
+            let phase = extract_status(&t["status"]);
+            let assigned = t["assigned_to"].as_str().map(|s| &s[..8.min(s.len())]).unwrap_or("—");
+            let gen = t["generation"].as_u64().unwrap_or(0);
+            let origin = t["updated_by"].as_str().map(|s| &s[..8.min(s.len())]).unwrap_or("—");
+
+            let color = match phase.as_str() {
+                "completed" => "\x1b[32m",
+                "failed" => "\x1b[31m",
+                _ => "\x1b[33m",
+            };
+            println!("  {}  {color}{:>10}\x1b[0m  {assigned}  {gen:>3}  {origin}", &id[..8.min(id.len())], phase);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Cluster
+// ---------------------------------------------------------------------------
+
+fn cmd_cluster(node: &str) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/v1/cluster"))?;
+    let alive = data["alive_nodes"].as_u64().unwrap_or(0);
+    let total = data["total_nodes"].as_u64().unwrap_or(0);
+    let local = data["local_node"].as_str().unwrap_or("?");
+
+    let color = if alive == total { "\x1b[32m" } else { "\x1b[33m" };
+    println!("  cluster: {color}{alive}/{total}\x1b[0m nodes alive  (local: {})\n", &local[..8.min(local.len())]);
+
+    if let Some(nodes) = data["nodes"].as_array() {
+        println!("  {:>8}  {:>5}  {:>6}  {:>10}  {:>6}", "NODE", "ALIVE", "CPU%", "RAM", "CORES");
+        println!("  {}", "-".repeat(46));
+        for n in nodes {
+            let nid = n["node_id"].as_str().unwrap_or("?");
+            let alive = n["alive"].as_bool().unwrap_or(false);
+            let cpu = n["load"]["cpu_percent"].as_f64().unwrap_or(0.0);
+            let ram = n["load"]["ram_used_mb"].as_u64().unwrap_or(0);
+            let ram_total = n["capability"]["ram_mb"].as_u64().unwrap_or(0);
+            let cores = n["capability"]["cpu_cores"].as_u64().unwrap_or(0);
+
+            let dot = if alive { "\x1b[32m●\x1b[0m" } else { "\x1b[31m●\x1b[0m" };
+            let is_local = nid == local;
+            let suffix = if is_local { " *" } else { "" };
+            println!("  {} {}  {:>5.1}  {:>4}/{:<4}  {:>4}{suffix}",
+                dot, &nid[..8.min(nid.len())], cpu, ram, ram_total, cores);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Functions
+// ---------------------------------------------------------------------------
+
+fn cmd_functions(node: &str) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/v1/functions"))?;
+    let count = data["count"].as_u64().unwrap_or(0);
+
+    println!("  {count} registered functions:\n");
+    if let Some(fns) = data["functions"].as_array() {
+        for f in fns {
+            let name = f.as_str().unwrap_or("?");
+            println!("    {name}()");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Metrics
+// ---------------------------------------------------------------------------
+
+fn cmd_metrics(node: &str) -> Result<(), String> {
+    let body = ureq::get(&format!("{node}/metrics"))
+        .call()
+        .map_err(|e| format!("request failed: {e}"))?
+        .into_string()
+        .map_err(|e| format!("read error: {e}"))?;
+
+    // Parse Prometheus format and display nicely.
+    let mut current_help = String::new();
+    for line in body.lines() {
+        if line.starts_with("# HELP") {
+            current_help = line.strip_prefix("# HELP ").unwrap_or("").to_string();
+            // Remove metric name prefix from help.
+            if let Some(pos) = current_help.find(' ') {
+                current_help = current_help[pos + 1..].to_string();
+            }
+        } else if line.starts_with('#') {
+            continue;
+        } else if !line.is_empty() {
+            // Extract metric name and value.
+            let metric_line = line.split('{').next().unwrap_or(line);
+            let value = line.split(' ').next_back().unwrap_or("?");
+            println!("  {metric_line:<40} {value:>8}  \x1b[90m{current_help}\x1b[0m");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Health
+// ---------------------------------------------------------------------------
+
+fn cmd_health(node: &str) -> Result<(), String> {
+    let data: serde_json::Value = fetch_json(&format!("{node}/health"))?;
+    let h = &data["health"];
+    let ready = h["ready"].as_bool().unwrap_or(false);
+    let state = h["state"].as_str().unwrap_or("unknown");
+    let uptime = h["uptime_secs"].as_u64().unwrap_or(0);
+    let node_id = h["node_id"].as_str().unwrap_or("?");
+
+    let icon = if ready { "\x1b[32m●\x1b[0m" } else { "\x1b[33m●\x1b[0m" };
+    let short_id = &node_id[..8.min(node_id.len())];
+    println!("  {icon} {state}  node={short_id}  uptime={uptime}s  ready={ready}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn fetch_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
+    ureq::get(url)
+        .call()
+        .map_err(|e| format!("request failed: {e}"))?
+        .into_json::<T>()
+        .map_err(|e| format!("parse error: {e}"))
+}
+
+fn extract_status(status: &serde_json::Value) -> String {
+    if let Some(obj) = status.as_object() {
+        obj.keys().next().cloned().unwrap_or_else(|| "unknown".into())
+    } else if let Some(s) = status.as_str() {
+        s.to_string()
+    } else {
+        "unknown".into()
+    }
+}
