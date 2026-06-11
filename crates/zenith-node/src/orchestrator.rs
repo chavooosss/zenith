@@ -15,8 +15,8 @@ use zenith_net::{NetworkConfig, NetworkService, WireTransport};
 use zenith_security::{try_build, GridKeyStore, KeyDistributor};
 use zenith_storage::{local_manager, StorageConfig};
 use zenith_system::{
-    detect_capability, ClusterRegistry, MonitorConfig, ReputationStore, SystemRuntime, TaskQueue,
-    TaskScheduler, TaskTracker,
+    detect_capability, ClusterRegistry, MonitorConfig, ReputationStore, SystemRuntime,
+    TaskQueue, TaskScheduler, TaskTracker,
 };
 
 use crate::cluster_watcher::watch_cluster_events;
@@ -108,19 +108,19 @@ impl NodeOrchestrator {
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
 
         // SQLite persistent storage — /data/raft-state/tasks.db
-        let task_store =
-            match zenith_system::TaskStore::open(std::path::Path::new("/data/raft-state/tasks.db"))
-            {
-                Ok(store) => {
-                    let store = Arc::new(store);
-                    info!(count = store.count(), "SQLite task store yüklendi");
-                    Some(store)
-                }
-                Err(e) => {
-                    warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
-                    None
-                }
-            };
+        let task_store = match zenith_system::TaskStore::open(
+            std::path::Path::new("/data/raft-state/tasks.db"),
+        ) {
+            Ok(store) => {
+                let store = Arc::new(store);
+                info!(count = store.count(), "SQLite task store yüklendi");
+                Some(store)
+            }
+            Err(e) => {
+                warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
+                None
+            }
+        };
 
         let task_tracker = if let Some(store) = task_store {
             TaskTracker::with_store(store)
@@ -434,6 +434,17 @@ impl NodeOrchestrator {
         // Fonksiyon listesini API'ye bağla.
         let functions = task_registry.list_functions().await;
         let api_state = api_state.with_functions(functions);
+
+        // Pipeline executor callback'i — TaskRegistry'ye doğrudan erişim.
+        let reg = Arc::clone(&task_registry);
+        let pipeline_exec: zenith_api::PipelineExecutor = Arc::new(move |name: String, input: Vec<u8>| {
+            let reg = Arc::clone(&reg);
+            Box::pin(async move {
+                reg.execute(&name, input).await
+            })
+        });
+        let api_state = api_state.with_pipeline_executor(pipeline_exec);
+
         let api = ApiServer::new(ApiConfig::new(api_addr), api_state);
         let api_task = api.spawn(api_shutdown_rx);
 

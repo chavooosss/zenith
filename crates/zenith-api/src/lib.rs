@@ -12,4 +12,4 @@ mod state;
 pub use auth::{generate_token, validate_token, Claims};
 pub use config::ApiConfig;
 pub use server::ApiServer;
-pub use state::{ApiState, ShutdownHook};
+pub use state::{ApiState, PipelineExecutor, ShutdownHook};

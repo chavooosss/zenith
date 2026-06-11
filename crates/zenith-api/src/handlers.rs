@@ -471,6 +471,130 @@ pub async fn cluster_tasks(State(state): State<ApiState>) -> impl IntoResponse {
     .into_response()
 }
 
+// ---------------------------------------------------------------------------
+// Pipelines
+// ---------------------------------------------------------------------------
+
+/// Pipeline request: sıralı fonksiyon zincirleme.
+/// Her adımın çıktısı sonraki adımın girdisi olur.
+pub async fn submit_pipeline(
+    State(state): State<ApiState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(executor) = state.pipeline_executor() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "pipeline executor not configured"})),
+        )
+            .into_response();
+    };
+    let executor = executor.clone();
+
+    // steps: ["sha256 hello", "base64", "len"]
+    let steps: Vec<String> = match body.get("steps") {
+        Some(serde_json::Value::Array(arr)) => {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "missing 'steps' array"})),
+            )
+                .into_response();
+        }
+    };
+
+    if steps.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "empty pipeline"})),
+        )
+            .into_response();
+    }
+
+    if steps.len() > 10 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "max 10 steps per pipeline"})),
+        )
+            .into_response();
+    }
+
+    let start = std::time::Instant::now();
+    let mut current_input: Vec<u8> = Vec::new();
+    let mut results: Vec<serde_json::Value> = Vec::new();
+
+    for (i, step) in steps.iter().enumerate() {
+        // Parse: "function_name arg1 arg2" → (name, input)
+        let (func_name, explicit_input) = match step.split_once(' ') {
+            Some((name, rest)) => (name.to_string(), rest.as_bytes().to_vec()),
+            None => (step.clone(), Vec::new()),
+        };
+
+        // İlk adım: explicit input kullan.
+        // Sonraki adımlar: önceki adımın çıktısını input olarak al.
+        // Eğer explicit input varsa, önceki output'un sonuna ekle.
+        let input = if i == 0 {
+            explicit_input
+        } else if explicit_input.is_empty() {
+            current_input.clone()
+        } else {
+            // Önceki çıktı + explicit input birleştir.
+            let mut combined = current_input.clone();
+            if !combined.is_empty() {
+                combined.push(b' ');
+            }
+            combined.extend_from_slice(&explicit_input);
+            combined
+        };
+
+        match executor(func_name.clone(), input).await {
+            Ok(output) => {
+                let output_text = String::from_utf8_lossy(&output).trim().to_string();
+                results.push(serde_json::json!({
+                    "step": i,
+                    "function": func_name,
+                    "status": "ok",
+                    "output": output_text,
+                }));
+                current_input = output_text.into_bytes();
+            }
+            Err(e) => {
+                results.push(serde_json::json!({
+                    "step": i,
+                    "function": func_name,
+                    "status": "error",
+                    "error": e,
+                }));
+                let elapsed = start.elapsed().as_millis();
+                return Json(serde_json::json!({
+                    "status": "failed",
+                    "failed_at_step": i,
+                    "duration_ms": elapsed,
+                    "steps": results,
+                }))
+                .into_response();
+            }
+        }
+    }
+
+    let elapsed = start.elapsed().as_millis();
+    let final_output = results.last()
+        .and_then(|r| r["output"].as_str())
+        .unwrap_or("")
+        .to_string();
+
+    Json(serde_json::json!({
+        "status": "completed",
+        "final_output": final_output,
+        "duration_ms": elapsed,
+        "steps": results,
+    }))
+    .into_response()
+}
+
 pub fn router(state: ApiState) -> Router {
     let body_limit = state.max_chunk_bytes() as usize;
 
@@ -492,6 +616,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/cluster", get(cluster_status))
         .route("/v1/cluster/tasks", get(cluster_tasks))
         .route("/v1/functions", get(list_functions))
+        .route("/v1/pipelines", post(submit_pipeline))
         .route("/v1/shutdown", post(shutdown_node))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

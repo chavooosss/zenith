@@ -57,6 +57,11 @@ enum Commands {
     Metrics,
     /// Check node health
     Health,
+    /// Run a multi-step pipeline (output chains to next input)
+    Pipeline {
+        /// Steps: "sha256 hello" "base64" "len"
+        steps: Vec<String>,
+    },
 }
 
 fn main() {
@@ -74,6 +79,7 @@ fn main() {
         Commands::Functions => cmd_functions(node),
         Commands::Metrics => cmd_metrics(node),
         Commands::Health => cmd_health(node),
+        Commands::Pipeline { steps } => cmd_pipeline(node, &steps),
     };
 
     if let Err(e) = result {
@@ -330,6 +336,54 @@ fn cmd_health(node: &str) -> Result<(), String> {
     let icon = if ready { "\x1b[32m●\x1b[0m" } else { "\x1b[33m●\x1b[0m" };
     let short_id = &node_id[..8.min(node_id.len())];
     println!("  {icon} {state}  node={short_id}  uptime={uptime}s  ready={ready}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline
+// ---------------------------------------------------------------------------
+
+fn cmd_pipeline(node: &str, steps: &[String]) -> Result<(), String> {
+    if steps.is_empty() {
+        return Err("en az 1 adım gerekli".into());
+    }
+
+    let body = serde_json::json!({ "steps": steps });
+
+    let resp: serde_json::Value = ureq::post(&format!("{node}/v1/pipelines"))
+        .set("Content-Type", "application/json")
+        .send_json(&body)
+        .map_err(|e| format!("request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("parse error: {e}"))?;
+
+    let status = resp["status"].as_str().unwrap_or("unknown");
+    let duration = resp["duration_ms"].as_u64().unwrap_or(0);
+
+    let icon = if status == "completed" { "\x1b[32m●\x1b[0m" } else { "\x1b[31m●\x1b[0m" };
+    println!("  {icon} pipeline {status}  ({duration}ms)\n");
+
+    if let Some(steps_arr) = resp["steps"].as_array() {
+        for step in steps_arr {
+            let i = step["step"].as_u64().unwrap_or(0);
+            let func = step["function"].as_str().unwrap_or("?");
+            let step_status = step["status"].as_str().unwrap_or("?");
+
+            if step_status == "ok" {
+                let output = step["output"].as_str().unwrap_or("");
+                let short = if output.len() > 60 { &output[..60] } else { output };
+                println!("  step {i}: \x1b[32m{func}()\x1b[0m → {short}");
+            } else {
+                let err = step["error"].as_str().unwrap_or("?");
+                println!("  step {i}: \x1b[31m{func}()\x1b[0m → ERROR: {err}");
+            }
+        }
+    }
+
+    if let Some(final_out) = resp["final_output"].as_str() {
+        println!("\n  \x1b[1mfinal:\x1b[0m {final_out}");
+    }
+
     Ok(())
 }
 

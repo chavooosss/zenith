@@ -6,10 +6,15 @@ use std::time::Instant;
 use tokio::sync::watch;
 use zenith_core::{HealthStatus, NodeId, NodeInfo, NodeState, ResourceLimits};
 use zenith_storage::ChunkManager;
-use zenith_system::{
-    ClusterRegistry, HealthEvaluator, HealthReport, SystemMetrics, TaskQueue, TaskStateView,
-    TaskTracker,
-};
+use zenith_system::{HealthEvaluator, HealthReport, SystemMetrics, TaskQueue, TaskTracker, TaskStateView, ClusterRegistry};
+
+/// Pipeline step executor callback type.
+/// (function_name, input_bytes) → Result<output_bytes>
+pub type PipelineExecutor = Arc<
+    dyn Fn(String, Vec<u8>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Callback invoked for graceful shutdown requests.
 pub type ShutdownHook = Arc<dyn Fn() + Send + Sync>;
@@ -32,6 +37,7 @@ pub struct ApiState {
     task_tracker: Option<Arc<TaskTracker>>,
     /// Cluster durumu — tüm node'ların anlık görünümü.
     cluster_registry: Option<Arc<ClusterRegistry>>,
+    pipeline_executor: Option<PipelineExecutor>,
     /// Kayıtlı task fonksiyon isimleri.
     functions: Vec<String>,
     /// Cluster-wide CRDT task state görünümü.
@@ -61,6 +67,7 @@ impl ApiState {
             task_queue: None,
             task_tracker: None,
             cluster_registry: None,
+            pipeline_executor: None,
             functions: vec![],
             task_state_view: None,
         }
@@ -85,6 +92,13 @@ impl ApiState {
     #[must_use]
     pub fn with_cluster(mut self, registry: Arc<ClusterRegistry>) -> Self {
         self.cluster_registry = Some(registry);
+        self
+    }
+
+    /// Pipeline executor callback'ini ayarlar.
+    #[must_use]
+    pub fn with_pipeline_executor(mut self, executor: PipelineExecutor) -> Self {
+        self.pipeline_executor = Some(executor);
         self
     }
 
@@ -170,6 +184,10 @@ impl ApiState {
     #[must_use]
     pub fn cluster_registry(&self) -> Option<Arc<ClusterRegistry>> {
         self.cluster_registry.clone()
+    }
+
+    pub fn pipeline_executor(&self) -> Option<&PipelineExecutor> {
+        self.pipeline_executor.as_ref()
     }
 
     #[must_use]
