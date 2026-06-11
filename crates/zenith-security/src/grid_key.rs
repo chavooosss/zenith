@@ -92,6 +92,21 @@ impl GridKey {
         okm.fill(&mut out).expect("HKDF fill başarısız olmamalı");
         out
     }
+
+    /// Task+generation çifti için kriptografik fence token türet.
+    /// `HKDF(grid_key, "fence:" || task_id || ":" || generation)`
+    #[must_use]
+    pub fn derive_fence_token(&self, task_id: &str, generation: u32) -> Vec<u8> {
+        let info = format!("fence:{task_id}:{generation}");
+        self.derive_subkey(info.as_bytes()).to_vec()
+    }
+
+    /// Fence token doğrula — beklenen ile eşleşiyor mu?
+    #[must_use]
+    pub fn verify_fence_token(&self, task_id: &str, generation: u32, token: &[u8]) -> bool {
+        let expected = self.derive_fence_token(task_id, generation);
+        expected == token
+    }
 }
 
 // Debug kasıtlı olarak key içeriğini gizler.

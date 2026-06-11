@@ -219,6 +219,9 @@ pub struct TaskResult {
     /// Task generation — retry sayacı. Eski generation sonuçları reddedilir.
     #[serde(default)]
     pub generation: u32,
+    /// Kriptografik fence token — execution yetkilendirme kanıtı.
+    #[serde(default)]
+    pub fence_token: Option<Vec<u8>>,
 }
 
 impl TaskResult {
@@ -233,6 +236,7 @@ impl TaskResult {
             duration_ms,
             completed_at: crate::now_epoch_millis(),
             generation: 0,
+            fence_token: None,
         }
     }
 
@@ -249,6 +253,7 @@ impl TaskResult {
             duration_ms,
             completed_at: crate::now_epoch_millis(),
             generation: 0,
+            fence_token: None,
         }
     }
 
@@ -256,6 +261,13 @@ impl TaskResult {
     #[must_use]
     pub fn with_generation(mut self, generation: u32) -> Self {
         self.generation = generation;
+        self
+    }
+
+    /// Kriptografik fence token ekler.
+    #[must_use]
+    pub fn with_fence_token(mut self, token: Option<Vec<u8>>) -> Self {
+        self.fence_token = token;
         self
     }
 }

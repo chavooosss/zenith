@@ -15,8 +15,8 @@ use zenith_net::{NetworkConfig, NetworkService, WireTransport};
 use zenith_security::{try_build, GridKeyStore, KeyDistributor};
 use zenith_storage::{local_manager, StorageConfig};
 use zenith_system::{
-    detect_capability, ClusterRegistry, MonitorConfig, ReputationStore, SystemRuntime,
-    TaskQueue, TaskScheduler, TaskTracker,
+    detect_capability, ClusterRegistry, MonitorConfig, ReputationStore, SystemRuntime, TaskQueue,
+    TaskScheduler, TaskTracker,
 };
 
 use crate::cluster_watcher::watch_cluster_events;
@@ -108,19 +108,19 @@ impl NodeOrchestrator {
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
 
         // SQLite persistent storage — /data/raft-state/tasks.db
-        let task_store = match zenith_system::TaskStore::open(
-            std::path::Path::new("/data/raft-state/tasks.db"),
-        ) {
-            Ok(store) => {
-                let store = Arc::new(store);
-                info!(count = store.count(), "SQLite task store yüklendi");
-                Some(store)
-            }
-            Err(e) => {
-                warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
-                None
-            }
-        };
+        let task_store =
+            match zenith_system::TaskStore::open(std::path::Path::new("/data/raft-state/tasks.db"))
+            {
+                Ok(store) => {
+                    let store = Arc::new(store);
+                    info!(count = store.count(), "SQLite task store yüklendi");
+                    Some(store)
+                }
+                Err(e) => {
+                    warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
+                    None
+                }
+            };
 
         let task_tracker = if let Some(store) = task_store {
             TaskTracker::with_store(store)
@@ -387,6 +387,7 @@ impl NodeOrchestrator {
                 disp_handler,
                 disp_info,
                 disp_transport,
+                Arc::clone(&key_store),
                 disp_shutdown,
             ));
         }
@@ -425,8 +426,12 @@ impl NodeOrchestrator {
             secret
         } else {
             // İki UUID birleştirerek 64 karakter secret üret.
-            let secret = format!("{}{}", zenith_core::NodeId::new(), zenith_core::NodeId::new())
-                .replace('-', "");
+            let secret = format!(
+                "{}{}",
+                zenith_core::NodeId::new(),
+                zenith_core::NodeId::new()
+            )
+            .replace('-', "");
             info!("JWT secret otomatik üretildi (config'de jwt_secret tanımlayarak sabitleyebilirsiniz)");
             secret
         };
@@ -452,12 +457,11 @@ impl NodeOrchestrator {
 
         // Pipeline executor callback'i — TaskRegistry'ye doğrudan erişim.
         let reg = Arc::clone(&task_registry);
-        let pipeline_exec: zenith_api::PipelineExecutor = Arc::new(move |name: String, input: Vec<u8>| {
-            let reg = Arc::clone(&reg);
-            Box::pin(async move {
-                reg.execute(&name, input).await
-            })
-        });
+        let pipeline_exec: zenith_api::PipelineExecutor =
+            Arc::new(move |name: String, input: Vec<u8>| {
+                let reg = Arc::clone(&reg);
+                Box::pin(async move { reg.execute(&name, input).await })
+            });
         let api_state = api_state.with_pipeline_executor(pipeline_exec);
 
         let api = ApiServer::new(ApiConfig::new(api_addr), api_state);

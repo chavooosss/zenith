@@ -87,9 +87,12 @@ fn main() {
     let token = cli.token.as_deref();
 
     let result = match cli.command {
-        Commands::Submit { command, priority, timeout, wait } => {
-            cmd_submit(node, &command, &priority, timeout, wait, token)
-        }
+        Commands::Submit {
+            command,
+            priority,
+            timeout,
+            wait,
+        } => cmd_submit(node, &command, &priority, timeout, wait, token),
         Commands::Status { task_id } => cmd_status(node, &task_id, token),
         Commands::Tasks => cmd_tasks(node, token),
         Commands::Grid => cmd_grid(node, token),
@@ -112,7 +115,14 @@ fn main() {
 // Submit
 // ---------------------------------------------------------------------------
 
-fn cmd_submit(node: &str, command: &str, priority: &str, timeout: u64, wait: bool, token: Option<&str>) -> Result<(), String> {
+fn cmd_submit(
+    node: &str,
+    command: &str,
+    priority: &str,
+    timeout: u64,
+    wait: bool,
+    token: Option<&str>,
+) -> Result<(), String> {
     let mut body = serde_json::json!({
         "command": command,
         "priority": priority,
@@ -155,7 +165,10 @@ fn cmd_status(node: &str, task_id: &str, token: Option<&str>) -> Result<(), Stri
 }
 
 fn print_task_detail(task: &serde_json::Value) {
-    let id = task["id"].as_str().or(task["task_id"].as_str()).unwrap_or("?");
+    let id = task["id"]
+        .as_str()
+        .or(task["task_id"].as_str())
+        .unwrap_or("?");
     let phase = extract_status(&task["status"]);
     let output = task["output_text"].as_str().unwrap_or("");
     let desc = task["description"].as_str().unwrap_or("");
@@ -201,7 +214,11 @@ fn cmd_tasks(node: &str, token: Option<&str>) -> Result<(), String> {
         let phase = extract_status(&t["status"]);
         let output = t["output_text"].as_str().unwrap_or("—");
         let short_id = &id[..8.min(id.len())];
-        let short_out = if output.len() > 40 { &output[..40] } else { output };
+        let short_out = if output.len() > 40 {
+            &output[..40]
+        } else {
+            output
+        };
 
         let color = match phase.as_str() {
             "completed" => "\x1b[32m",
@@ -232,21 +249,34 @@ fn cmd_grid(node: &str, token: Option<&str>) -> Result<(), String> {
             println!("  no tasks");
             return Ok(());
         }
-        println!("  {:>8}  {:>10}  {:>8}  {:>3}  {:>8}", "ID", "STATUS", "NODE", "GEN", "ORIGIN");
+        println!(
+            "  {:>8}  {:>10}  {:>8}  {:>3}  {:>8}",
+            "ID", "STATUS", "NODE", "GEN", "ORIGIN"
+        );
         println!("  {}", "-".repeat(52));
         for t in tasks {
             let id = t["task_id"].as_str().unwrap_or("?");
             let phase = extract_status(&t["status"]);
-            let assigned = t["assigned_to"].as_str().map(|s| &s[..8.min(s.len())]).unwrap_or("—");
+            let assigned = t["assigned_to"]
+                .as_str()
+                .map(|s| &s[..8.min(s.len())])
+                .unwrap_or("—");
             let gen = t["generation"].as_u64().unwrap_or(0);
-            let origin = t["updated_by"].as_str().map(|s| &s[..8.min(s.len())]).unwrap_or("—");
+            let origin = t["updated_by"]
+                .as_str()
+                .map(|s| &s[..8.min(s.len())])
+                .unwrap_or("—");
 
             let color = match phase.as_str() {
                 "completed" => "\x1b[32m",
                 "failed" => "\x1b[31m",
                 _ => "\x1b[33m",
             };
-            println!("  {}  {color}{:>10}\x1b[0m  {assigned}  {gen:>3}  {origin}", &id[..8.min(id.len())], phase);
+            println!(
+                "  {}  {color}{:>10}\x1b[0m  {assigned}  {gen:>3}  {origin}",
+                &id[..8.min(id.len())],
+                phase
+            );
         }
     }
     Ok(())
@@ -262,11 +292,21 @@ fn cmd_cluster(node: &str, token: Option<&str>) -> Result<(), String> {
     let total = data["total_nodes"].as_u64().unwrap_or(0);
     let local = data["local_node"].as_str().unwrap_or("?");
 
-    let color = if alive == total { "\x1b[32m" } else { "\x1b[33m" };
-    println!("  cluster: {color}{alive}/{total}\x1b[0m nodes alive  (local: {})\n", &local[..8.min(local.len())]);
+    let color = if alive == total {
+        "\x1b[32m"
+    } else {
+        "\x1b[33m"
+    };
+    println!(
+        "  cluster: {color}{alive}/{total}\x1b[0m nodes alive  (local: {})\n",
+        &local[..8.min(local.len())]
+    );
 
     if let Some(nodes) = data["nodes"].as_array() {
-        println!("  {:>8}  {:>5}  {:>6}  {:>10}  {:>6}", "NODE", "ALIVE", "CPU%", "RAM", "CORES");
+        println!(
+            "  {:>8}  {:>5}  {:>6}  {:>10}  {:>6}",
+            "NODE", "ALIVE", "CPU%", "RAM", "CORES"
+        );
         println!("  {}", "-".repeat(46));
         for n in nodes {
             let nid = n["node_id"].as_str().unwrap_or("?");
@@ -276,11 +316,22 @@ fn cmd_cluster(node: &str, token: Option<&str>) -> Result<(), String> {
             let ram_total = n["capability"]["ram_mb"].as_u64().unwrap_or(0);
             let cores = n["capability"]["cpu_cores"].as_u64().unwrap_or(0);
 
-            let dot = if alive { "\x1b[32m●\x1b[0m" } else { "\x1b[31m●\x1b[0m" };
+            let dot = if alive {
+                "\x1b[32m●\x1b[0m"
+            } else {
+                "\x1b[31m●\x1b[0m"
+            };
             let is_local = nid == local;
             let suffix = if is_local { " *" } else { "" };
-            println!("  {} {}  {:>5.1}  {:>4}/{:<4}  {:>4}{suffix}",
-                dot, &nid[..8.min(nid.len())], cpu, ram, ram_total, cores);
+            println!(
+                "  {} {}  {:>5.1}  {:>4}/{:<4}  {:>4}{suffix}",
+                dot,
+                &nid[..8.min(nid.len())],
+                cpu,
+                ram,
+                ram_total,
+                cores
+            );
         }
     }
     Ok(())
@@ -348,7 +399,11 @@ fn cmd_health(node: &str) -> Result<(), String> {
     let uptime = h["uptime_secs"].as_u64().unwrap_or(0);
     let node_id = h["node_id"].as_str().unwrap_or("?");
 
-    let icon = if ready { "\x1b[32m●\x1b[0m" } else { "\x1b[33m●\x1b[0m" };
+    let icon = if ready {
+        "\x1b[32m●\x1b[0m"
+    } else {
+        "\x1b[33m●\x1b[0m"
+    };
     let short_id = &node_id[..8.min(node_id.len())];
     println!("  {icon} {state}  node={short_id}  uptime={uptime}s  ready={ready}");
     Ok(())
@@ -359,8 +414,7 @@ fn cmd_health(node: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn cmd_upload(node: &str, file_path: &str, token: Option<&str>) -> Result<(), String> {
-    let data = std::fs::read(file_path)
-        .map_err(|e| format!("dosya okunamadı: {e}"))?;
+    let data = std::fs::read(file_path).map_err(|e| format!("dosya okunamadı: {e}"))?;
 
     let size = data.len();
     let file_name = std::path::Path::new(file_path)
@@ -368,16 +422,16 @@ fn cmd_upload(node: &str, file_path: &str, token: Option<&str>) -> Result<(), St
         .and_then(|n| n.to_str())
         .unwrap_or("unknown");
 
-    let mut req = ureq::post(&format!("{node}/v1/chunks"))
-        .set("Content-Type", "application/octet-stream");
+    let mut req =
+        ureq::post(&format!("{node}/v1/chunks")).set("Content-Type", "application/octet-stream");
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
-    let resp = req.send_bytes(&data)
+    let resp = req
+        .send_bytes(&data)
         .map_err(|e| format!("upload failed: {e}"))?;
 
-    let meta: serde_json::Value = resp.into_json()
-        .map_err(|e| format!("parse error: {e}"))?;
+    let meta: serde_json::Value = resp.into_json().map_err(|e| format!("parse error: {e}"))?;
 
     let key = meta["key"].as_str().unwrap_or("?");
     let shards = meta["shard_count"].as_u64().unwrap_or(0);
@@ -394,13 +448,17 @@ fn cmd_upload(node: &str, file_path: &str, token: Option<&str>) -> Result<(), St
 // Download
 // ---------------------------------------------------------------------------
 
-fn cmd_download(node: &str, key: &str, output: Option<&str>, token: Option<&str>) -> Result<(), String> {
+fn cmd_download(
+    node: &str,
+    key: &str,
+    output: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), String> {
     let mut req = ureq::get(&format!("{node}/v1/chunks/{key}/data"));
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
-    let resp = req.call()
-        .map_err(|e| format!("download failed: {e}"))?;
+    let resp = req.call().map_err(|e| format!("download failed: {e}"))?;
 
     let mut data: Vec<u8> = Vec::new();
     resp.into_reader()
@@ -409,8 +467,7 @@ fn cmd_download(node: &str, key: &str, output: Option<&str>, token: Option<&str>
 
     match output {
         Some(path) => {
-            std::fs::write(path, &data)
-                .map_err(|e| format!("dosya yazılamadı: {e}"))?;
+            std::fs::write(path, &data).map_err(|e| format!("dosya yazılamadı: {e}"))?;
             println!("  \x1b[32m●\x1b[0m downloaded {key}");
             println!("    saved:  {path} ({} bytes)", data.len());
         }
@@ -440,7 +497,11 @@ fn cmd_pipeline(node: &str, steps: &[String], token: Option<&str>) -> Result<(),
     let status = resp["status"].as_str().unwrap_or("unknown");
     let duration = resp["duration_ms"].as_u64().unwrap_or(0);
 
-    let icon = if status == "completed" { "\x1b[32m●\x1b[0m" } else { "\x1b[31m●\x1b[0m" };
+    let icon = if status == "completed" {
+        "\x1b[32m●\x1b[0m"
+    } else {
+        "\x1b[31m●\x1b[0m"
+    };
     println!("  {icon} pipeline {status}  ({duration}ms)\n");
 
     if let Some(steps_arr) = resp["steps"].as_array() {
@@ -451,7 +512,11 @@ fn cmd_pipeline(node: &str, steps: &[String], token: Option<&str>) -> Result<(),
 
             if step_status == "ok" {
                 let output = step["output"].as_str().unwrap_or("");
-                let short = if output.len() > 60 { &output[..60] } else { output };
+                let short = if output.len() > 60 {
+                    &output[..60]
+                } else {
+                    output
+                };
                 println!("  step {i}: \x1b[32m{func}()\x1b[0m → {short}");
             } else {
                 let err = step["error"].as_str().unwrap_or("?");
@@ -482,9 +547,12 @@ fn fetch_json<T: serde::de::DeserializeOwned>(url: &str, token: Option<&str>) ->
         .map_err(|e| format!("parse error: {e}"))
 }
 
-fn post_json(url: &str, body: &serde_json::Value, token: Option<&str>) -> Result<serde_json::Value, String> {
-    let mut req = ureq::post(url)
-        .set("Content-Type", "application/json");
+fn post_json(
+    url: &str,
+    body: &serde_json::Value,
+    token: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut req = ureq::post(url).set("Content-Type", "application/json");
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
@@ -496,7 +564,10 @@ fn post_json(url: &str, body: &serde_json::Value, token: Option<&str>) -> Result
 
 fn extract_status(status: &serde_json::Value) -> String {
     if let Some(obj) = status.as_object() {
-        obj.keys().next().cloned().unwrap_or_else(|| "unknown".into())
+        obj.keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "unknown".into())
     } else if let Some(s) = status.as_str() {
         s.to_string()
     } else {

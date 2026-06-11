@@ -86,15 +86,21 @@ jobs:
           docker compose up -d
           sleep 20
 
-      - name: Health check
+      - name: Health check (public — no token needed)
         run: |
           curl -sf http://localhost:9081/health
           curl -sf http://localhost:9082/health
           curl -sf http://localhost:9083/health
 
+      - name: Extract JWT token from logs
+        run: |
+          TOKEN=$(docker compose logs node1 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep "token=eyJ" | sed 's/.*token=//' | tr -d '[:space:]' | tail -1)
+          echo "TOKEN=$TOKEN" >> $GITHUB_ENV
+          echo "Token extracted: ${TOKEN:0:20}..."
+
       - name: Cluster check (3 nodes alive)
         run: |
-          ALIVE=$(curl -s http://localhost:9081/v1/cluster | python3 -c "import sys,json; print(json.load(sys.stdin)['alive_nodes'])")
+          ALIVE=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9081/v1/cluster | python3 -c "import sys,json; print(json.load(sys.stdin)['alive_nodes'])")
           echo "Alive nodes: $ALIVE"
           [ "$ALIVE" = "3" ] || exit 1
 
@@ -102,9 +108,10 @@ jobs:
         run: |
           TASK_ID=$(curl -s -X POST http://localhost:9081/v1/tasks \
             -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $TOKEN" \
             -d '{"command": "sha256 ci test"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")
           sleep 3
-          STATUS=$(curl -s http://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
+          STATUS=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
           import sys,json; t=json.load(sys.stdin)
           s=list(t['status'].keys())[0] if isinstance(t['status'],dict) else t['status']
           print(s)")
@@ -114,7 +121,7 @@ jobs:
       - name: CRDT cluster-wide check
         run: |
           for port in 9081 9082 9083; do
-            TOTAL=$(curl -s http://localhost:$port/v1/cluster/tasks | python3 -c "import sys,json; print(json.load(sys.stdin)['total'])")
+            TOTAL=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:$port/v1/cluster/tasks | python3 -c "import sys,json; print(json.load(sys.stdin)['total'])")
             echo "Node :$port cluster tasks: $TOTAL"
             [ "$TOTAL" -ge "1" ] || exit 1
           done

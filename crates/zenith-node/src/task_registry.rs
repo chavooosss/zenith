@@ -25,9 +25,7 @@ use tracing::{debug, warn};
 /// Task handler fonksiyonu tipi.
 /// Input bytes alır, output bytes veya hata döner.
 pub type TaskHandler = Arc<
-    dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>> + Send + Sync,
 >;
 
 /// Fonksiyon adına göre task dispatch eden registry.
@@ -104,9 +102,7 @@ pub async fn register_builtins(registry: &TaskRegistry) {
         .await;
 
     // echo → input'u olduğu gibi döner
-    registry
-        .register("echo", |input| async { Ok(input) })
-        .await;
+    registry.register("echo", |input| async { Ok(input) }).await;
 
     // version → zenith versiyonu
     registry
@@ -162,8 +158,7 @@ pub async fn register_builtins(registry: &TaskRegistry) {
     // Güvenlik: trusted ortam için. Untrusted kod WASM sandbox gerektirir.
     registry
         .register("exec", |input| async move {
-            let cmd_str = String::from_utf8(input)
-                .map_err(|_| "input UTF-8 değil".to_string())?;
+            let cmd_str = String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
             let cmd_str = cmd_str.trim();
             if cmd_str.is_empty() {
                 return Err("boş komut".to_string());
@@ -276,7 +271,10 @@ mod tests {
     async fn builtin_upcase() {
         let reg = TaskRegistry::new();
         register_builtins(&reg).await;
-        let result = reg.execute("upcase", b"hello zenith".to_vec()).await.unwrap();
+        let result = reg
+            .execute("upcase", b"hello zenith".to_vec())
+            .await
+            .unwrap();
         assert_eq!(result, b"HELLO ZENITH");
     }
 

@@ -6,12 +6,19 @@ use std::time::Instant;
 use tokio::sync::watch;
 use zenith_core::{HealthStatus, NodeId, NodeInfo, NodeState, ResourceLimits};
 use zenith_storage::ChunkManager;
-use zenith_system::{HealthEvaluator, HealthReport, SystemMetrics, TaskQueue, TaskTracker, TaskStateView, ClusterRegistry};
+use zenith_system::{
+    ClusterRegistry, HealthEvaluator, HealthReport, SystemMetrics, TaskQueue, TaskStateView,
+    TaskTracker,
+};
 
 /// Pipeline step executor callback type.
 /// (function_name, input_bytes) → Result<output_bytes>
 pub type PipelineExecutor = Arc<
-    dyn Fn(String, Vec<u8>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send>>
+    dyn Fn(
+            String,
+            Vec<u8>,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send>>
         + Send
         + Sync,
 >;

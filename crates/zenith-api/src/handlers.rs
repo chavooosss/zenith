@@ -8,7 +8,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
-use zenith_core::{ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError};
+use zenith_core::{
+    ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError,
+};
 use zenith_system::HealthReport;
 
 use crate::error::json_error;
@@ -492,11 +494,10 @@ pub async fn submit_pipeline(
 
     // steps: ["sha256 hello", "base64", "len"]
     let steps: Vec<String> = match body.get("steps") {
-        Some(serde_json::Value::Array(arr)) => {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        }
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -581,7 +582,8 @@ pub async fn submit_pipeline(
     }
 
     let elapsed = start.elapsed().as_millis();
-    let final_output = results.last()
+    let final_output = results
+        .last()
         .and_then(|r| r["output"].as_str())
         .unwrap_or("")
         .to_string();

@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use zenith_core::NodeInfo;
 use zenith_net::{send_wire_message, MessageHandler, PeerRegistry, WireMessage, WireTransport};
+use zenith_security::GridKeyStore;
 use zenith_system::{TaskQueue, TaskScheduler, TaskTracker};
 
 use crate::consensus_transport::PeerRegistryExt;
@@ -30,6 +31,7 @@ pub async fn run_task_dispatcher(
     handler: Arc<dyn MessageHandler>,
     node_info: NodeInfo,
     transport: WireTransport,
+    key_store: Arc<GridKeyStore>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     info!("task dispatcher başlatıldı");
@@ -44,7 +46,7 @@ pub async fn run_task_dispatcher(
                 }
             }
             _ = tokio::time::sleep(POLL_INTERVAL) => {
-                dispatch_pending(&queue, &scheduler, &tracker, &peers, Some(&handler), &node_info, &transport).await;
+                dispatch_pending(&queue, &scheduler, &tracker, &peers, Some(&handler), &node_info, &transport, &key_store).await;
             }
         }
     }
@@ -58,6 +60,7 @@ async fn dispatch_pending(
     handler: Option<&Arc<dyn MessageHandler>>,
     node_info: &NodeInfo,
     transport: &WireTransport,
+    key_store: &GridKeyStore,
 ) {
     // Kuyruktan tüm bekleyen task'ları işle.
     while let Some(task) = queue.pop().await {
@@ -84,9 +87,15 @@ async fn dispatch_pending(
         // Local node'a atandıysa TCP atla — doğrudan handler'a ver.
         if assigned_node == node_info.id {
             info!(task_id = %task_id, "task local node'a atandı — doğrudan çalıştırılıyor");
+            let fence_token = key_store
+                .get()
+                .await
+                .ok()
+                .map(|k| k.derive_fence_token(&task_id.to_string(), task.generation));
             let msg = WireMessage::TaskAssign {
                 from: node_info.id,
                 task,
+                fence_token,
             };
             let local_addr: std::net::SocketAddr = "127.0.0.1:0".parse().expect("static addr");
             if let Some(h) = &handler {
@@ -110,9 +119,15 @@ async fn dispatch_pending(
         // Eğer task bu node'a atandıysa (local), yine wire message gönder
         // çünkü ComposedKeyHandler::TaskAssign handler'ı yakalar.
 
+        let fence_token = key_store
+            .get()
+            .await
+            .ok()
+            .map(|k| k.derive_fence_token(&task_id.to_string(), task.generation));
         let msg = WireMessage::TaskAssign {
             from: node_info.id,
             task,
+            fence_token,
         };
 
         let ni = node_info.clone();
@@ -136,14 +151,14 @@ async fn dispatch_pending(
                         "task gönderilemedi"
                     );
                     // Başarısızlığı tracker'a yaz.
-                    tracker_clone.record_result(
-                        zenith_core::TaskResult::failure(
+                    tracker_clone
+                        .record_result(zenith_core::TaskResult::failure(
                             task_id,
                             assigned_node,
                             format!("dispatch failed: {e}"),
                             0,
-                        ),
-                    ).await;
+                        ))
+                        .await;
                 }
             }
         });

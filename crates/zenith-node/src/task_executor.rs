@@ -81,13 +81,18 @@ impl TaskExecutor {
 impl MessageHandler for TaskExecutor {
     async fn handle(&self, peer: SocketAddr, message: WireMessage) -> zenith_core::Result<()> {
         match message {
-            WireMessage::TaskAssign { from, task } => {
+            WireMessage::TaskAssign {
+                from,
+                task,
+                fence_token,
+            } => {
                 info!(
                     %peer,
                     %from,
                     task_id = %task.id,
                     priority = %task.priority,
                     desc = %task.description,
+                    has_fence = fence_token.is_some(),
                     "task alındı — çalıştırılıyor"
                 );
 
@@ -101,7 +106,15 @@ impl MessageHandler for TaskExecutor {
 
                 tokio::spawn(async move {
                     execute_task(
-                        local_id, task, origin, node_info, peers, transport, tracker, registry,
+                        local_id,
+                        task,
+                        origin,
+                        node_info,
+                        peers,
+                        transport,
+                        tracker,
+                        registry,
+                        fence_token,
                     )
                     .await;
                 });
@@ -146,6 +159,7 @@ async fn execute_task(
     transport: WireTransport,
     tracker: Option<Arc<TaskTracker>>,
     registry: Option<Arc<crate::task_registry::TaskRegistry>>,
+    fence_token: Option<Vec<u8>>,
 ) {
     let task_id = task.id;
     let generation = task.generation;
@@ -193,13 +207,14 @@ async fn execute_task(
 
     let duration_ms = started.elapsed().as_millis() as u64;
 
-    let result =
-        match error {
-            None => TaskResult::success(task_id, local_id, output, duration_ms)
-                .with_generation(generation),
-            Some(reason) => TaskResult::failure(task_id, local_id, reason, duration_ms)
-                .with_generation(generation),
-        };
+    let result = match error {
+        None => TaskResult::success(task_id, local_id, output, duration_ms)
+            .with_generation(generation)
+            .with_fence_token(fence_token),
+        Some(reason) => TaskResult::failure(task_id, local_id, reason, duration_ms)
+            .with_generation(generation)
+            .with_fence_token(fence_token),
+    };
 
     info!(
         task_id = %task_id,

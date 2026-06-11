@@ -94,6 +94,9 @@ pub enum WireMessage {
     TaskAssign {
         from: NodeId,
         task: zenith_core::Task,
+        /// Kriptografik fence token — GridKey'den türetilmiş, generation'a bağlı.
+        #[serde(default)]
+        fence_token: Option<Vec<u8>>,
     },
 
     /// Executor → Scheduler: task sonucu.
