@@ -10,6 +10,7 @@
 //! ```
 
 use clap::{Parser, Subcommand};
+use std::io::Read;
 use std::process;
 
 /// Zenith Grid OS — distributed computing CLI
@@ -62,6 +63,18 @@ enum Commands {
         /// Steps: "sha256 hello" "base64" "len"
         steps: Vec<String>,
     },
+    /// Upload a file to the grid (erasure-coded + replicated)
+    Upload {
+        /// File path to upload
+        file: String,
+    },
+    /// Download a file from the grid by chunk key
+    Download {
+        /// Chunk key (content hash)
+        key: String,
+        /// Output file path (default: stdout)
+        output: Option<String>,
+    },
 }
 
 fn main() {
@@ -80,6 +93,8 @@ fn main() {
         Commands::Metrics => cmd_metrics(node),
         Commands::Health => cmd_health(node),
         Commands::Pipeline { steps } => cmd_pipeline(node, &steps),
+        Commands::Upload { file } => cmd_upload(node, &file),
+        Commands::Download { key, output } => cmd_download(node, &key, output.as_deref()),
     };
 
     if let Err(e) = result {
@@ -336,6 +351,70 @@ fn cmd_health(node: &str) -> Result<(), String> {
     let icon = if ready { "\x1b[32m●\x1b[0m" } else { "\x1b[33m●\x1b[0m" };
     let short_id = &node_id[..8.min(node_id.len())];
     println!("  {icon} {state}  node={short_id}  uptime={uptime}s  ready={ready}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Upload
+// ---------------------------------------------------------------------------
+
+fn cmd_upload(node: &str, file_path: &str) -> Result<(), String> {
+    let data = std::fs::read(file_path)
+        .map_err(|e| format!("dosya okunamadı: {e}"))?;
+
+    let size = data.len();
+    let file_name = std::path::Path::new(file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown");
+
+    let resp = ureq::post(&format!("{node}/v1/chunks"))
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(&data)
+        .map_err(|e| format!("upload failed: {e}"))?;
+
+    let meta: serde_json::Value = resp.into_json()
+        .map_err(|e| format!("parse error: {e}"))?;
+
+    let key = meta["key"].as_str().unwrap_or("?");
+    let shards = meta["shard_count"].as_u64().unwrap_or(0);
+
+    println!("  \x1b[32m●\x1b[0m uploaded \x1b[1m{file_name}\x1b[0m ({size} bytes)");
+    println!("    key:     {key}");
+    println!("    shards:  {shards}");
+    println!("\n  download: zenith download {key} {file_name}");
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Download
+// ---------------------------------------------------------------------------
+
+fn cmd_download(node: &str, key: &str, output: Option<&str>) -> Result<(), String> {
+    let resp = ureq::get(&format!("{node}/v1/chunks/{key}/data"))
+        .call()
+        .map_err(|e| format!("download failed: {e}"))?;
+
+    let mut data: Vec<u8> = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut data)
+        .map_err(|e| format!("read error: {e}"))?;
+
+    match output {
+        Some(path) => {
+            std::fs::write(path, &data)
+                .map_err(|e| format!("dosya yazılamadı: {e}"))?;
+            println!("  \x1b[32m●\x1b[0m downloaded {key}");
+            println!("    saved:  {path} ({} bytes)", data.len());
+        }
+        None => {
+            // stdout'a yaz.
+            let text = String::from_utf8_lossy(&data);
+            print!("{text}");
+        }
+    }
+
     Ok(())
 }
 
