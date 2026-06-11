@@ -142,6 +142,14 @@ pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
         ));
     }
 
+    // TLS durumu.
+    let tls_val = if state.tls_enabled() { 1 } else { 0 };
+    body.push_str(&format!(
+        "# HELP zenith_tls_enabled Whether TLS is enabled for peer transport\n\
+         # TYPE zenith_tls_enabled gauge\n\
+         zenith_tls_enabled{{node_id=\"{node_id}\"}} {tls_val}\n"
+    ));
+
     (
         StatusCode::OK,
         [(

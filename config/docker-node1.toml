@@ -8,4 +8,4 @@ drain_timeout_ms = 3000
 seed_peers = ["172.20.0.11:7000", "172.20.0.12:7000"]
 
 [tls]
-mode = "disabled"
+mode = "dev"

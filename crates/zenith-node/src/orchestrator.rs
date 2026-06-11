@@ -83,6 +83,7 @@ impl NodeOrchestrator {
         .await?;
 
         let security = try_build(self.ctx.config().tls.clone())?.map(Arc::new);
+        let tls_active = security.is_some();
         if let Some(ctx) = &security {
             info!(mode = ?ctx.config().mode, "tls enabled for peer transport");
         }
@@ -463,6 +464,7 @@ impl NodeOrchestrator {
                 Box::pin(async move { reg.execute(&name, input).await })
             });
         let api_state = api_state.with_pipeline_executor(pipeline_exec);
+        let api_state = api_state.with_tls(tls_active);
 
         let api = ApiServer::new(ApiConfig::new(api_addr), api_state);
         let api_task = api.spawn(api_shutdown_rx);

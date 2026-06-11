@@ -45,6 +45,7 @@ pub struct ApiState {
     /// Cluster durumu — tüm node'ların anlık görünümü.
     cluster_registry: Option<Arc<ClusterRegistry>>,
     pipeline_executor: Option<PipelineExecutor>,
+    tls_enabled: bool,
     /// Kayıtlı task fonksiyon isimleri.
     functions: Vec<String>,
     /// Cluster-wide CRDT task state görünümü.
@@ -75,6 +76,7 @@ impl ApiState {
             task_tracker: None,
             cluster_registry: None,
             pipeline_executor: None,
+            tls_enabled: false,
             functions: vec![],
             task_state_view: None,
         }
@@ -106,6 +108,13 @@ impl ApiState {
     #[must_use]
     pub fn with_pipeline_executor(mut self, executor: PipelineExecutor) -> Self {
         self.pipeline_executor = Some(executor);
+        self
+    }
+
+    /// TLS durumunu ayarlar.
+    #[must_use]
+    pub fn with_tls(mut self, enabled: bool) -> Self {
+        self.tls_enabled = enabled;
         self
     }
 
@@ -195,6 +204,10 @@ impl ApiState {
 
     pub fn pipeline_executor(&self) -> Option<&PipelineExecutor> {
         self.pipeline_executor.as_ref()
+    }
+
+    pub fn tls_enabled(&self) -> bool {
+        self.tls_enabled
     }
 
     #[must_use]
