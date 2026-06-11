@@ -448,6 +448,8 @@ impl NodeOrchestrator {
             }
         }
         // Task queue ve tracker'ı API'ye bağla.
+        let recovery_queue = Arc::clone(&task_queue);
+        let recovery_tracker = Arc::clone(&task_tracker);
         let api_state = api_state.with_tasks(task_queue, task_tracker);
         // Cluster registry'yi API'ye bağla.
         let api_state = api_state.with_cluster(Arc::clone(&cluster_registry));
@@ -476,6 +478,21 @@ impl NodeOrchestrator {
             at: now_epoch_millis(),
         })?;
         info!(%node_id, %listen, %api_addr, "zenith node running");
+
+        // Restart sonrası: SQLite'dan yüklenen pending task'ları kuyruğa geri ekle.
+        {
+            let pending = recovery_tracker.pending_for_requeue().await;
+            if !pending.is_empty() {
+                let count = pending.len();
+                for task in pending {
+                    recovery_queue.push(task).await;
+                }
+                info!(
+                    count,
+                    "pending task'lar kuyruğa geri eklendi (restart recovery)"
+                );
+            }
+        }
 
         let reason = self.wait_shutdown().await;
 

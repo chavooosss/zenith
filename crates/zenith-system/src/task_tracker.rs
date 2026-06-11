@@ -274,6 +274,27 @@ impl TaskTracker {
             .collect()
     }
 
+    /// Pending durumundaki task'ları döner — restart sonrası kuyruğa geri eklenmek için.
+    pub async fn pending_for_requeue(&self) -> Vec<zenith_core::Task> {
+        self.tasks
+            .read()
+            .await
+            .values()
+            .filter(|t| matches!(t.status, TaskStatus::Pending))
+            .map(|t| {
+                let mut task = zenith_core::Task::new(
+                    t.origin,
+                    t.command.clone(),
+                    t.description.clone(),
+                    t.priority,
+                );
+                task.id = t.id;
+                task.generation = t.current_generation;
+                task
+            })
+            .collect()
+    }
+
     /// Toplam task sayısı.
     pub async fn count(&self) -> usize {
         self.tasks.read().await.len()
