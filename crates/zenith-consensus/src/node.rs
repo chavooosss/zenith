@@ -36,6 +36,11 @@ pub enum RaftCommand {
         command: Vec<u8>,
         response: tokio::sync::oneshot::Sender<Result<u64>>,
     },
+    /// Birden fazla komutu tek seferde öner — batch optimizasyonu.
+    ProposeBatch {
+        commands: Vec<Vec<u8>>,
+        response: tokio::sync::oneshot::Sender<Result<u64>>,
+    },
     /// Başka bir node'dan gelen RaftMessage.
     Message { from: NodeId, msg: RaftMessage },
     /// Cluster üyeliğini güncelle.
@@ -58,6 +63,20 @@ impl RaftHandle {
         self.cmd_tx
             .send(RaftCommand::Propose {
                 command,
+                response: tx,
+            })
+            .await
+            .map_err(|_| ConsensusError::ChannelClosed)?;
+        rx.await.map_err(|_| ConsensusError::ChannelClosed)?
+    }
+
+    /// Birden fazla komutu tek seferde öner — batch optimizasyonu.
+    /// Tek persist + tek heartbeat round ile N entry işlenir.
+    pub async fn propose_batch(&self, commands: Vec<Vec<u8>>) -> Result<u64> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.cmd_tx
+            .send(RaftCommand::ProposeBatch {
+                commands,
                 response: tx,
             })
             .await
@@ -228,7 +247,10 @@ impl RaftNode {
                         Some(RaftCommand::Propose { command, response }) => {
                             let result = self.propose(command).await;
                             let _ = response.send(result);
-                            // Propose lokal bir komut — timer reset etme.
+                        }
+                        Some(RaftCommand::ProposeBatch { commands, response }) => {
+                            let result = self.propose_batch(commands).await;
+                            let _ = response.send(result);
                         }
                         Some(RaftCommand::UpdatePeers { peers }) => {
                             self.peers = peers;
@@ -579,6 +601,53 @@ impl RaftNode {
         }
 
         Ok(index)
+    }
+
+    /// Birden fazla komutu tek seferde propose et — batch optimizasyonu.
+    /// Tek persist + tek heartbeat round ile N entry işlenir.
+    pub async fn propose_batch(&mut self, commands: Vec<Vec<u8>>) -> Result<u64> {
+        if self.role != Role::Leader {
+            return Err(ConsensusError::NotLeader {
+                role: self.role.to_string(),
+            });
+        }
+        if commands.is_empty() {
+            return Ok(self.log.last_index());
+        }
+
+        let term = self.persistent.current_term;
+        let (first_index, last_index, entries) = self.log.append_batch(term, commands);
+
+        debug!(
+            id = %self.id,
+            first = first_index,
+            last = last_index,
+            count = entries.len(),
+            "batch propose"
+        );
+
+        // Tüm entry'leri tek seferde persist et.
+        if let Err(e) = self.storage.append_log_entries(&entries).await {
+            warn!(id = %self.id, error = %e, "batch log persist başarısız");
+        }
+
+        if self.peers.is_empty() {
+            // Tek node — direkt commit.
+            self.log.commit(last_index);
+            let applied = self.log.drain_applied();
+            for entry in applied {
+                self.emit(ConsensusEvent::EntryCommitted {
+                    index: entry.index,
+                    command: entry.command,
+                })
+                .await;
+            }
+        } else {
+            // Multi-node: tek heartbeat round tüm batch'i gönderir.
+            self.send_heartbeats().await;
+        }
+
+        Ok(last_index)
     }
 
     async fn send(&self, to: NodeId, msg: RaftMessage) {

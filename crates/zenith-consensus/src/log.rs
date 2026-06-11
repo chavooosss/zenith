@@ -75,6 +75,25 @@ impl RaftLog {
         index
     }
 
+    /// Birden fazla komutu tek seferde ekler — batch propose için.
+    /// Döndürür: (ilk_index, son_index, eklenen LogEntry'ler).
+    pub fn append_batch(&mut self, term: u64, commands: Vec<Vec<u8>>) -> (u64, u64, Vec<LogEntry>) {
+        let first_index = self.last_index() + 1;
+        let mut entries = Vec::with_capacity(commands.len());
+        for (i, command) in commands.into_iter().enumerate() {
+            let index = first_index + i as u64;
+            let entry = LogEntry {
+                term,
+                index,
+                command,
+            };
+            self.entries.push(entry.clone());
+            entries.push(entry);
+        }
+        let last_index = self.last_index();
+        (first_index, last_index, entries)
+    }
+
     /// Verilen index'teki entry'yi döner.
     #[must_use]
     pub fn get(&self, index: u64) -> Option<&LogEntry> {
