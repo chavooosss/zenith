@@ -614,7 +614,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/metrics", get(metrics))
         .route("/dashboard", get(dashboard));
 
-    // Protected: JWT gerekli.
+    // Protected: JWT gerekli + rate limited.
     let protected = Router::new()
         .route("/v1/node", get(node_info))
         .route("/v1/status", get(status))
@@ -628,6 +628,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/functions", get(list_functions))
         .route("/v1/pipelines", post(submit_pipeline))
         .route("/v1/shutdown", post(shutdown_node))
+        .layer(axum::middleware::from_fn(
+            crate::rate_limit::rate_limit_middleware,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::require_auth,
@@ -640,10 +643,14 @@ pub fn router(state: ApiState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
+    let rate_limiter =
+        crate::rate_limit::RateLimiter::new(crate::rate_limit::RateLimitConfig::default());
+
     Router::new()
         .merge(public)
         .merge(protected)
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(cors)
+        .layer(axum::Extension(rate_limiter))
         .with_state(state)
 }

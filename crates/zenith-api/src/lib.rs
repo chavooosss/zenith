@@ -6,10 +6,12 @@ pub mod auth;
 mod config;
 mod error;
 mod handlers;
+pub mod rate_limit;
 mod server;
 mod state;
 
 pub use auth::{generate_token, validate_token, Claims};
 pub use config::ApiConfig;
+pub use rate_limit::{RateLimitConfig, RateLimiter};
 pub use server::ApiServer;
 pub use state::{ApiState, PipelineExecutor, ShutdownHook};
