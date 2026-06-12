@@ -2,6 +2,7 @@
 
 #![deny(missing_debug_implementations)]
 
+pub mod anti_entropy;
 pub mod cli;
 pub mod cluster_watcher;
 pub mod consensus_transport;

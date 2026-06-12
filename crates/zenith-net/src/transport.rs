@@ -100,6 +100,12 @@ impl MessageHandler for DefaultMessageHandler {
             WireMessage::TaskStateGossip { from, .. } => {
                 debug!(%peer, %from, "task state gossip received (no handler registered)");
             }
+            WireMessage::AntiEntropyDigest { from, .. } => {
+                debug!(%peer, %from, "anti-entropy digest received (no handler registered)");
+            }
+            WireMessage::AntiEntropySync { from, .. } => {
+                debug!(%peer, %from, "anti-entropy sync received (no handler registered)");
+            }
             WireMessage::Handshake { .. } => {
                 // Loop'a ulaşamaz.
             }
@@ -327,6 +333,10 @@ where
             }
 
             WireMessage::TaskStateGossip { .. } => {
+                // Handler'a ilet — key_transport bunu yakalar.
+            }
+
+            WireMessage::AntiEntropyDigest { .. } | WireMessage::AntiEntropySync { .. } => {
                 // Handler'a ilet — key_transport bunu yakalar.
             }
 

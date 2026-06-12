@@ -296,6 +296,8 @@ impl MessageHandler for ComposedKeyHandler {
             WireMessage::NodeLoadBroadcast { from, .. } => Some(*from),
             WireMessage::TaskAssign { from, .. } => Some(*from),
             WireMessage::TaskStateGossip { from, .. } => Some(*from),
+            WireMessage::AntiEntropyDigest { from, .. } => Some(*from),
+            WireMessage::AntiEntropySync { from, .. } => Some(*from),
             _ => None,
         };
         if let Some(node_id) = sender {
@@ -378,6 +380,77 @@ impl MessageHandler for ComposedKeyHandler {
                         *from,
                     )
                     .await;
+                }
+                Ok(())
+            }
+
+            WireMessage::AntiEntropyDigest {
+                from,
+                digest,
+                count,
+            } => {
+                if let Some(view) = &self.task_state_view {
+                    let local_digest = view.compute_digest().await;
+                    let local_count = view.count().await as u64;
+                    if local_digest != *digest {
+                        debug!(
+                            %from,
+                            remote_count = count,
+                            local_count,
+                            "anti-entropy digest mismatch — sending full sync"
+                        );
+                        // Tüm local state'leri gönder.
+                        let tasks = view.list_all().await;
+                        let sync_tasks: Vec<zenith_net::AntiEntropyTask> = tasks
+                            .iter()
+                            .map(|t| zenith_net::AntiEntropyTask {
+                                task_id: t.task_id,
+                                status: t.status.clone(),
+                                generation: t.generation,
+                                assigned_to: t.assigned_to,
+                                updated_at: t.updated_at,
+                                updated_by: t.updated_by,
+                            })
+                            .collect();
+                        let msg = WireMessage::AntiEntropySync {
+                            from: self.local_id,
+                            tasks: sync_tasks,
+                        };
+                        if let Some(peer_entry) = self.peers.get(*from).await {
+                            let _ = zenith_net::send_wire_message(
+                                peer_entry.addr,
+                                self.node_info.clone(),
+                                msg,
+                                &self.transport,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Ok(())
+            }
+
+            WireMessage::AntiEntropySync { from, tasks } => {
+                if let Some(view) = &self.task_state_view {
+                    let mut merged = 0u32;
+                    for t in tasks {
+                        let changed = view
+                            .merge_remote(
+                                t.task_id,
+                                t.generation,
+                                t.status.clone(),
+                                t.assigned_to,
+                                t.updated_at,
+                                t.updated_by,
+                            )
+                            .await;
+                        if changed {
+                            merged += 1;
+                        }
+                    }
+                    if merged > 0 {
+                        info!(%from, merged, total = tasks.len(), "anti-entropy sync tamamlandı");
+                    }
                 }
                 Ok(())
             }

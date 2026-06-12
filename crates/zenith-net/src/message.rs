@@ -114,6 +114,33 @@ pub enum WireMessage {
         assigned_to: Option<NodeId>,
         at: u64,
     },
+
+    /// Anti-entropy: state digest karşılaştırması.
+    AntiEntropyDigest {
+        from: NodeId,
+        /// SHA-256 digest of all task states.
+        digest: Vec<u8>,
+        /// Toplam task sayısı.
+        count: u64,
+    },
+
+    /// Anti-entropy: digest uyuşmazlığında tam state sync.
+    AntiEntropySync {
+        from: NodeId,
+        /// Tüm task state'leri.
+        tasks: Vec<AntiEntropyTask>,
+    },
+}
+
+/// Anti-entropy sync'te gönderilen task state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AntiEntropyTask {
+    pub task_id: zenith_core::TaskId,
+    pub status: zenith_core::TaskStatus,
+    pub generation: u32,
+    pub assigned_to: Option<NodeId>,
+    pub updated_at: u64,
+    pub updated_by: NodeId,
 }
 
 /// UDP discovery announce payload.

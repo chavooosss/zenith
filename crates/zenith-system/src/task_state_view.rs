@@ -167,6 +167,37 @@ impl TaskStateView {
             .filter(|s| s.phase_ord() == phase)
             .count()
     }
+
+    /// Tüm task state'lerinin SHA-256 digest'ini hesapla — anti-entropy karşılaştırması için.
+    /// İki node'un digest'i eşleşiyorsa state'leri senkron demektir.
+    pub async fn compute_digest(&self) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let states = self.states.read().await;
+        let mut hasher = Sha256::new();
+
+        // Deterministik sıralama — task_id'ye göre sort.
+        let mut keys: Vec<_> = states.keys().collect();
+        keys.sort_by_key(|k| k.to_string());
+
+        for key in keys {
+            if let Some(s) = states.get(key) {
+                hasher.update(key.to_string().as_bytes());
+                hasher.update(s.generation.to_be_bytes());
+                hasher.update([s.phase_ord()]);
+                hasher.update(s.updated_at.to_be_bytes());
+            }
+        }
+        hasher.finalize().to_vec()
+    }
+
+    /// Digest'i hex string olarak döndür.
+    pub async fn digest_hex(&self) -> String {
+        self.compute_digest()
+            .await
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
 }
 
 // ---------------------------------------------------------------------------

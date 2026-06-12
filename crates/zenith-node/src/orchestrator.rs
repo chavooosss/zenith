@@ -370,6 +370,22 @@ impl NodeOrchestrator {
         ));
         info!(%node_id, "task scheduler hazır");
 
+        // Anti-entropy — periyodik digest karşılaştırma ile consistency.
+        {
+            let ae_peers = Arc::clone(&peers);
+            let ae_info = self.ctx.node_info();
+            let ae_transport = transport.clone();
+            let ae_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(crate::anti_entropy::run_anti_entropy(
+                node_id,
+                ae_info,
+                ae_peers,
+                ae_transport,
+                Arc::clone(&task_state_view),
+                ae_shutdown,
+            ));
+        }
+
         // Task dispatcher — kuyruğu periyodik yoklayıp task'ları node'lara atar.
         {
             let disp_queue = Arc::clone(&task_queue);
