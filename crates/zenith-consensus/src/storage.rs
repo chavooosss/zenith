@@ -74,6 +74,15 @@ pub trait RaftStorage: Send + Sync + 'static {
 
     /// Snapshot meta'sını kaydet.
     async fn save_snapshot_meta(&mut self, meta: &SnapshotMeta) -> Result<()>;
+
+    /// Snapshot verisini diske yaz.
+    async fn save_snapshot_data(&mut self, data: &[u8]) -> Result<()>;
+
+    /// Snapshot verisini diskten oku (yoksa boş Vec).
+    async fn load_snapshot_data(&self) -> Result<Vec<u8>>;
+
+    /// Snapshot'tan önceki log entry'lerini sil (compaction).
+    async fn compact_log(&mut self, through_index: u64) -> Result<()>;
 }
 
 // ---------------------------------------------------------------------------
@@ -84,6 +93,7 @@ pub trait RaftStorage: Send + Sync + 'static {
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
     state: PersistedRaftState,
+    snapshot_data: Vec<u8>,
 }
 
 impl MemoryStorage {
@@ -126,6 +136,20 @@ impl RaftStorage for MemoryStorage {
 
     async fn save_snapshot_meta(&mut self, meta: &SnapshotMeta) -> Result<()> {
         self.state.snapshot_meta = meta.clone();
+        Ok(())
+    }
+
+    async fn save_snapshot_data(&mut self, data: &[u8]) -> Result<()> {
+        self.snapshot_data = data.to_vec();
+        Ok(())
+    }
+
+    async fn load_snapshot_data(&self) -> Result<Vec<u8>> {
+        Ok(self.snapshot_data.clone())
+    }
+
+    async fn compact_log(&mut self, through_index: u64) -> Result<()> {
+        self.state.log.retain(|e| e.index > through_index);
         Ok(())
     }
 }
@@ -232,6 +256,34 @@ impl RaftStorage for FileRaftStorage {
     async fn save_snapshot_meta(&mut self, meta: &SnapshotMeta) -> Result<()> {
         self.cached.snapshot_meta = meta.clone();
         self.flush().await
+    }
+
+    async fn save_snapshot_data(&mut self, data: &[u8]) -> Result<()> {
+        let snap_path = self.path.with_extension("snapshot");
+        tokio::fs::write(&snap_path, data)
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("snapshot write failed: {e}")))?;
+        Ok(())
+    }
+
+    async fn load_snapshot_data(&self) -> Result<Vec<u8>> {
+        let snap_path = self.path.with_extension("snapshot");
+        match tokio::fs::read(&snap_path).await {
+            Ok(data) => Ok(data),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(ConsensusError::Storage(format!(
+                "snapshot read failed: {e}"
+            )))?,
+        }
+    }
+
+    async fn compact_log(&mut self, through_index: u64) -> Result<()> {
+        let before = self.cached.log.len();
+        self.cached.log.retain(|e| e.index > through_index);
+        if self.cached.log.len() != before {
+            self.flush().await?;
+        }
+        Ok(())
     }
 }
 

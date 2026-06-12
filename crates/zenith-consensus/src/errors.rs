@@ -25,6 +25,9 @@ pub enum ConsensusError {
     #[error("consensus channel closed")]
     ChannelClosed,
 
+    #[error("storage error: {0}")]
+    Storage(String),
+
     #[error("internal consensus error: {0}")]
     Internal(String),
 }

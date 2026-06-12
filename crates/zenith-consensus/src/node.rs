@@ -439,6 +439,7 @@ impl RaftNode {
                 })
                 .await;
             }
+            self.maybe_compact().await;
         }
 
         let reply = RaftMessage::AppendEntriesReply {
@@ -474,6 +475,7 @@ impl RaftNode {
                     })
                     .await;
                 }
+                self.maybe_compact().await;
             }
         } else {
             if let Some(ls) = &mut self.leader_state {
@@ -648,6 +650,47 @@ impl RaftNode {
         }
 
         Ok(last_index)
+    }
+
+    /// Log çok büyüdüyse otomatik compact et.
+    /// Her COMPACT_THRESHOLD committed entry'den sonra tetiklenir.
+    async fn maybe_compact(&mut self) {
+        const COMPACT_THRESHOLD: u64 = 1000;
+
+        let applied = self.log.last_applied();
+        let snapshot_idx = self.log.snapshot_index();
+
+        if applied <= snapshot_idx || applied - snapshot_idx < COMPACT_THRESHOLD {
+            return;
+        }
+
+        // Snapshot meta'yı kaydet.
+        let compact_to = applied;
+        let meta = crate::storage::SnapshotMeta {
+            last_included_index: compact_to,
+            last_included_term: self.log.get(compact_to).map_or(0, |e| e.term),
+        };
+
+        if let Err(e) = self.storage.save_snapshot_meta(&meta).await {
+            warn!(id = %self.id, error = %e, "snapshot meta persist failed");
+            return;
+        }
+
+        // Storage'dan eski entry'leri sil.
+        if let Err(e) = self.storage.compact_log(compact_to).await {
+            warn!(id = %self.id, error = %e, "log compaction persist failed");
+            return;
+        }
+
+        // In-memory log'u compact et.
+        let removed = self.log.compact(compact_to);
+        info!(
+            id = %self.id,
+            compact_to,
+            removed,
+            remaining = self.log.len(),
+            "raft log compacted"
+        );
     }
 
     async fn send(&self, to: NodeId, msg: RaftMessage) {

@@ -21,6 +21,10 @@ pub struct RaftLog {
     commit_index: u64,
     /// Son uygulanan index.
     last_applied: u64,
+    /// Snapshot'ta kapsanan son log index (compact sonrası).
+    snapshot_index: u64,
+    /// Snapshot'ta kapsanan son log term.
+    snapshot_term: u64,
 }
 
 impl RaftLog {
@@ -29,16 +33,16 @@ impl RaftLog {
         Self::default()
     }
 
-    /// Son entry'nin index'ini döner (log boşsa 0).
+    /// Son entry'nin index'ini döner (log boşsa snapshot_index, o da yoksa 0).
     #[must_use]
     pub fn last_index(&self) -> u64 {
-        self.entries.last().map_or(0, |e| e.index)
+        self.entries.last().map_or(self.snapshot_index, |e| e.index)
     }
 
-    /// Son entry'nin term'ini döner (log boşsa 0).
+    /// Son entry'nin term'ini döner (log boşsa snapshot_term).
     #[must_use]
     pub fn last_term(&self) -> u64 {
-        self.entries.last().map_or(0, |e| e.term)
+        self.entries.last().map_or(self.snapshot_term, |e| e.term)
     }
 
     /// Commit index'i döner.
@@ -53,6 +57,12 @@ impl RaftLog {
         self.last_applied
     }
 
+    /// Snapshot bilgisini döner.
+    #[must_use]
+    pub fn snapshot_index(&self) -> u64 {
+        self.snapshot_index
+    }
+
     /// Entry sayısını döner.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -62,6 +72,25 @@ impl RaftLog {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Log'u belirli bir index'e kadar compact eder (dahil).
+    /// Snapshot alındıktan sonra çağrılır — eski entry'ler silinir.
+    /// Döndürür: silinen entry sayısı.
+    pub fn compact(&mut self, through_index: u64) -> usize {
+        if through_index <= self.snapshot_index {
+            return 0;
+        }
+        // through_index'teki entry'nin term'ini bul.
+        if let Some(entry) = self.get(through_index) {
+            self.snapshot_term = entry.term;
+        }
+        self.snapshot_index = through_index;
+
+        // entries vec'ten snapshot_index ve altını sil.
+        let before = self.entries.len();
+        self.entries.retain(|e| e.index > through_index);
+        before - self.entries.len()
     }
 
     /// Yeni bir entry ekler.
