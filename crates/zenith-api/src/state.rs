@@ -44,6 +44,7 @@ pub struct ApiState {
     task_tracker: Option<Arc<TaskTracker>>,
     /// Cluster durumu — tüm node'ların anlık görünümü.
     cluster_registry: Option<Arc<ClusterRegistry>>,
+    peer_registry: Option<Arc<zenith_net::PeerRegistry>>,
     pipeline_executor: Option<PipelineExecutor>,
     tls_enabled: bool,
     /// Kayıtlı task fonksiyon isimleri.
@@ -75,6 +76,7 @@ impl ApiState {
             task_queue: None,
             task_tracker: None,
             cluster_registry: None,
+            peer_registry: None,
             pipeline_executor: None,
             tls_enabled: false,
             functions: vec![],
@@ -101,6 +103,13 @@ impl ApiState {
     #[must_use]
     pub fn with_cluster(mut self, registry: Arc<ClusterRegistry>) -> Self {
         self.cluster_registry = Some(registry);
+        self
+    }
+
+    /// Peer registry'yi ayarlar (dynamic membership için).
+    #[must_use]
+    pub fn with_peers(mut self, peers: Arc<zenith_net::PeerRegistry>) -> Self {
+        self.peer_registry = Some(peers);
         self
     }
 
@@ -200,6 +209,10 @@ impl ApiState {
     #[must_use]
     pub fn cluster_registry(&self) -> Option<Arc<ClusterRegistry>> {
         self.cluster_registry.clone()
+    }
+
+    pub fn peer_registry(&self) -> Option<Arc<zenith_net::PeerRegistry>> {
+        self.peer_registry.clone()
     }
 
     pub fn pipeline_executor(&self) -> Option<&PipelineExecutor> {

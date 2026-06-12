@@ -3694,6 +3694,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "zenith-core",
+ "zenith-net",
  "zenith-storage",
  "zenith-system",
 ]

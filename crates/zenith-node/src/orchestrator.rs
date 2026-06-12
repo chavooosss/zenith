@@ -469,6 +469,7 @@ impl NodeOrchestrator {
         let api_state = api_state.with_tasks(task_queue, task_tracker);
         // Cluster registry'yi API'ye bağla.
         let api_state = api_state.with_cluster(Arc::clone(&cluster_registry));
+        let api_state = api_state.with_peers(Arc::clone(&peers));
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
         // Fonksiyon listesini API'ye bağla.
         let functions = task_registry.list_functions().await;

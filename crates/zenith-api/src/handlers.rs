@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
+use tracing::info;
 use zenith_core::{
     ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError,
 };
@@ -482,6 +483,93 @@ pub async fn cluster_tasks(State(state): State<ApiState>) -> impl IntoResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Dynamic cluster membership
+// ---------------------------------------------------------------------------
+
+/// `POST /v1/cluster/join` — Yeni node'u cluster'a ekle.
+pub async fn cluster_join(
+    State(state): State<ApiState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(node_id_str) = body.get("node_id").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "node_id required"})),
+        )
+            .into_response();
+    };
+    let Some(addr_str) = body.get("addr").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "addr required"})),
+        )
+            .into_response();
+    };
+    let Ok(node_id) = node_id_str.parse::<zenith_core::NodeId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid node_id"})),
+        )
+            .into_response();
+    };
+    let Ok(addr) = addr_str.parse::<std::net::SocketAddr>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid addr"})),
+        )
+            .into_response();
+    };
+
+    if let Some(reg) = state.cluster_registry() {
+        reg.node_discovered(node_id, None).await;
+    }
+    if let Some(peers) = state.peer_registry() {
+        let info = zenith_core::NodeInfo {
+            id: node_id,
+            name: format!("node-{}", &node_id_str[..node_id_str.len().min(8)]),
+            listen_addr: addr,
+            api_port: 8080,
+            protocol_version: 1,
+        };
+        peers.upsert(info, addr).await;
+    }
+
+    info!(%node_id, %addr, "node joined cluster via API");
+    Json(serde_json::json!({"status": "joined", "node_id": node_id_str})).into_response()
+}
+
+/// `POST /v1/cluster/leave` — Node'u cluster'dan çıkar.
+pub async fn cluster_leave(
+    State(state): State<ApiState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(node_id_str) = body.get("node_id").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "node_id required"})),
+        )
+            .into_response();
+    };
+    let Ok(node_id) = node_id_str.parse::<zenith_core::NodeId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid node_id"})),
+        )
+            .into_response();
+    };
+
+    if let Some(reg) = state.cluster_registry() {
+        reg.node_lost(node_id).await;
+    }
+    if let Some(peers) = state.peer_registry() {
+        peers.remove(node_id).await;
+    }
+
+    info!(%node_id, "node left cluster via API");
+    Json(serde_json::json!({"status": "removed", "node_id": node_id_str})).into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Pipelines
 // ---------------------------------------------------------------------------
 
@@ -625,6 +713,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/tasks/{id}", get(get_task))
         .route("/v1/cluster", get(cluster_status))
         .route("/v1/cluster/tasks", get(cluster_tasks))
+        .route("/v1/cluster/join", post(cluster_join))
+        .route("/v1/cluster/leave", post(cluster_leave))
         .route("/v1/functions", get(list_functions))
         .route("/v1/pipelines", post(submit_pipeline))
         .route("/v1/shutdown", post(shutdown_node))
