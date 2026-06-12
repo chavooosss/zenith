@@ -11,6 +11,7 @@ tokio-rustls = "0.26"
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "macros", "rt"] }
 serde.workspace = true
 serde_json.workspace = true
+rmp-serde.workspace = true
 serde_bytes = "0.11"
 bytes.workspace = true
 async-trait.workspace = true

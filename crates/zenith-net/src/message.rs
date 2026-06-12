@@ -24,7 +24,7 @@ pub fn is_version_supported(version: u8) -> bool {
 
 /// Messages sent over the framed TCP transport.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum WireMessage {
     Ping {
         node_id: NodeId,
