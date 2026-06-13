@@ -293,10 +293,7 @@ impl PredictiveScheduler {
 
     /// Node metriğini kaydet.
     pub fn record_metrics(&mut self, node_id: NodeId, sample: MetricSample) {
-        self.buffers
-            .entry(node_id)
-            .or_default()
-            .push(sample);
+        self.buffers.entry(node_id).or_default().push(sample);
     }
 
     /// Tüm node'ların gelecek yük tahminlerini döner.
