@@ -1,0 +1,16 @@
+[package]
+name = "zenith-bench"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "zenith-bench"
+path = "../../benches/bench_main.rs"
+
+[dependencies]
+zenith-core = { path = "../../crates/zenith-core" }
+zenith-consensus = { path = "../../crates/zenith-consensus" }
+zenith-storage = { path = "../../crates/zenith-storage" }
+zenith-system = { path = "../../crates/zenith-system" }
+bytes = "1"
+tokio = { version = "1", features = ["full"] }

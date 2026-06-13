@@ -3700,6 +3700,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenith-bench"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "tokio",
+ "zenith-consensus",
+ "zenith-core",
+ "zenith-storage",
+ "zenith-system",
+]
+
+[[package]]
 name = "zenith-cli"
 version = "0.1.0"
 dependencies = [
