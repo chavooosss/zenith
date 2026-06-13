@@ -10,6 +10,7 @@ mod health;
 pub mod kv_store;
 mod metrics;
 mod monitor;
+pub mod phi_detector;
 pub mod reputation;
 pub mod task_scheduler;
 pub mod task_state_view;
@@ -26,6 +27,7 @@ pub use health::{HealthEvaluator, HealthReport};
 pub use kv_store::{KvCommand, KvEntry, KvStore};
 pub use metrics::{MetricsSnapshot, SystemMetrics};
 pub use monitor::SystemMonitor;
+pub use phi_detector::{PhiDetector, SuspicionLevel};
 pub use reputation::{
     NodeReputation, ReputationMonitor, ReputationStatus, ReputationStore, PENALTY_SHARD_LOST,
     PENALTY_TIMEOUT, PENALTY_TRANSFER_FAILED, THRESHOLD_BANNED, THRESHOLD_DEGRADED,
