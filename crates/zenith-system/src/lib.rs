@@ -5,6 +5,7 @@
 pub mod capability_detect;
 pub mod cluster_registry;
 mod config;
+pub mod hash_ring;
 mod health;
 pub mod kv_store;
 mod metrics;
@@ -20,6 +21,7 @@ pub use capability_detect::{
 };
 pub use cluster_registry::{ClusterNodeState, ClusterRegistry};
 pub use config::MonitorConfig;
+pub use hash_ring::HashRing;
 pub use health::{HealthEvaluator, HealthReport};
 pub use kv_store::{KvCommand, KvEntry, KvStore};
 pub use metrics::{MetricsSnapshot, SystemMetrics};
