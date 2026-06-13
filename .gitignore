@@ -2,9 +2,6 @@
 /target/
 **/target/
 
-# Cargo lock for libraries (keep for binary)
-# Cargo.lock — KEEP for reproducible builds
-
 # IDE
 .idea/
 .vscode/
@@ -29,4 +26,14 @@ node-id
 
 # Environment
 .env
-.env.local*.zip
+.env.local
+
+# Archives
+*.zip
+*.tar.gz
+
+# Swap files
+/swapfile
+
+# Data directories (runtime)
+data/storage/
