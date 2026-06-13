@@ -2,8 +2,11 @@
 
 #![deny(missing_debug_implementations)]
 
+pub mod connection_pool;
 mod discovery;
 pub mod frame;
+
+pub use connection_pool::{ConnectionGuard, ConnectionPool, PoolStats};
 mod message;
 mod peer_registry;
 mod service;
