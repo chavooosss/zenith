@@ -471,6 +471,11 @@ impl NodeOrchestrator {
         let api_state = api_state.with_cluster(Arc::clone(&cluster_registry));
         let api_state = api_state.with_peers(Arc::clone(&peers));
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
+
+        // KV store — distributed key-value.
+        let kv_store = zenith_system::KvStore::new();
+        let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
+        info!(%node_id, "kv store hazır");
         // Fonksiyon listesini API'ye bağla.
         let functions = task_registry.list_functions().await;
         let api_state = api_state.with_functions(functions);

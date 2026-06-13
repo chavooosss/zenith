@@ -6,6 +6,7 @@ pub mod capability_detect;
 pub mod cluster_registry;
 mod config;
 mod health;
+pub mod kv_store;
 mod metrics;
 mod monitor;
 pub mod reputation;
@@ -20,6 +21,7 @@ pub use capability_detect::{
 pub use cluster_registry::{ClusterNodeState, ClusterRegistry};
 pub use config::MonitorConfig;
 pub use health::{HealthEvaluator, HealthReport};
+pub use kv_store::{KvCommand, KvEntry, KvStore};
 pub use metrics::{MetricsSnapshot, SystemMetrics};
 pub use monitor::SystemMonitor;
 pub use reputation::{

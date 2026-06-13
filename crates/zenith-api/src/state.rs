@@ -45,6 +45,7 @@ pub struct ApiState {
     /// Cluster durumu — tüm node'ların anlık görünümü.
     cluster_registry: Option<Arc<ClusterRegistry>>,
     peer_registry: Option<Arc<zenith_net::PeerRegistry>>,
+    kv_store: Option<Arc<zenith_system::KvStore>>,
     pipeline_executor: Option<PipelineExecutor>,
     tls_enabled: bool,
     /// Kayıtlı task fonksiyon isimleri.
@@ -77,6 +78,7 @@ impl ApiState {
             task_tracker: None,
             cluster_registry: None,
             peer_registry: None,
+            kv_store: None,
             pipeline_executor: None,
             tls_enabled: false,
             functions: vec![],
@@ -213,6 +215,16 @@ impl ApiState {
 
     pub fn peer_registry(&self) -> Option<Arc<zenith_net::PeerRegistry>> {
         self.peer_registry.clone()
+    }
+
+    #[must_use]
+    pub fn with_kv_store(mut self, store: Arc<zenith_system::KvStore>) -> Self {
+        self.kv_store = Some(store);
+        self
+    }
+
+    pub fn kv_store(&self) -> Option<Arc<zenith_system::KvStore>> {
+        self.kv_store.clone()
     }
 
     pub fn pipeline_executor(&self) -> Option<&PipelineExecutor> {

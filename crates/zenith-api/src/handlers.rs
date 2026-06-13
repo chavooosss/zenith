@@ -1,5 +1,7 @@
 //! HTTP route handlers.
 
+use std::collections::HashMap;
+
 use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::State;
@@ -570,6 +572,104 @@ pub async fn cluster_leave(
 }
 
 // ---------------------------------------------------------------------------
+// KV store
+// ---------------------------------------------------------------------------
+
+/// `GET /v1/kv/{key}` — Key'e göre değer oku.
+pub async fn kv_get(
+    State(state): State<ApiState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(store) = state.kv_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "kv store not configured"})),
+        )
+            .into_response();
+    };
+    match store.get(&key).await {
+        Some(entry) => Json(serde_json::json!({
+            "key": entry.key,
+            "value": String::from_utf8_lossy(&entry.value),
+            "revision": entry.revision,
+            "created_at": entry.created_at,
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "key not found"})),
+        )
+            .into_response(),
+    }
+}
+
+/// `PUT /v1/kv/{key}` — Key-value yaz (Raft-replicated).
+pub async fn kv_put(
+    State(state): State<ApiState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let Some(store) = state.kv_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "kv store not configured"})),
+        )
+            .into_response();
+    };
+    let cmd = zenith_system::KvCommand::Put {
+        key: key.clone(),
+        value: body.to_vec(),
+    };
+    // Şimdilik direkt uygula — Raft entegrasyonu sonra eklenecek.
+    store.apply(&cmd, 0).await;
+    Json(serde_json::json!({"status": "ok", "key": key})).into_response()
+}
+
+/// `DELETE /v1/kv/{key}` — Key sil.
+pub async fn kv_delete(
+    State(state): State<ApiState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(store) = state.kv_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "kv store not configured"})),
+        )
+            .into_response();
+    };
+    let cmd = zenith_system::KvCommand::Delete { key: key.clone() };
+    store.apply(&cmd, 0).await;
+    Json(serde_json::json!({"status": "deleted", "key": key})).into_response()
+}
+
+/// `GET /v1/kv` — Tüm key'leri listele (opsiyonel ?prefix= filtre).
+pub async fn kv_list(
+    State(state): State<ApiState>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let Some(store) = state.kv_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "kv store not configured"})),
+        )
+            .into_response();
+    };
+    let prefix = params.get("prefix").map(|s| s.as_str());
+    let entries = store.list(prefix).await;
+    let items: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "key": e.key,
+                "value": String::from_utf8_lossy(&e.value),
+                "revision": e.revision,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({"count": items.len(), "entries": items})).into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Pipelines
 // ---------------------------------------------------------------------------
 
@@ -717,6 +817,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/cluster/leave", post(cluster_leave))
         .route("/v1/functions", get(list_functions))
         .route("/v1/pipelines", post(submit_pipeline))
+        .route("/v1/kv", get(kv_list))
+        .route("/v1/kv/{key}", get(kv_get).put(kv_put).delete(kv_delete))
         .route("/v1/shutdown", post(shutdown_node))
         .layer(axum::middleware::from_fn(
             crate::rate_limit::rate_limit_middleware,
