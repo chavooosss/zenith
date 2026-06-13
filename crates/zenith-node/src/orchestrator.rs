@@ -536,7 +536,7 @@ impl NodeOrchestrator {
         net_handle.stop();
         net_handle.wait().await?;
 
-        self.shutdown(reason).await
+        self.shutdown(reason, recovery_tracker).await
     }
 
     async fn wait_shutdown(&self) -> ShutdownReason {
@@ -567,10 +567,10 @@ impl NodeOrchestrator {
         }
     }
 
-    async fn shutdown(self, reason: ShutdownReason) -> Result<()> {
+    async fn shutdown(self, reason: ShutdownReason, tracker: Arc<TaskTracker>) -> Result<()> {
         let node_id = self.ctx.node_id();
         let drain_ms = self.ctx.config().drain_timeout_ms;
-        info!(%node_id, ?reason, drain_ms, "zenith node shutting down");
+        info!(%node_id, ?reason, drain_ms, "zenith node shutting down — graceful drain starting");
 
         self.ctx.set_state(NodeState::Draining);
         self.ctx.publish_node_event(NodeEvent::Stopping {
@@ -578,14 +578,57 @@ impl NodeOrchestrator {
             at: now_epoch_millis(),
         })?;
 
-        tokio::time::sleep(std::time::Duration::from_millis(drain_ms)).await;
+        // 1. Aktif task'ların tamamlanmasını bekle (drain_timeout kadar).
+        let drain_deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_millis(drain_ms);
+
+        loop {
+            let active = tracker.active().await;
+            let in_flight = active.len();
+
+            if in_flight == 0 {
+                // Task kalmasa bile minimum drain süresi kadar bekle.
+                let remaining =
+                    drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+                if !remaining.is_zero() {
+                    info!(%node_id, "all tasks completed — waiting remaining drain time");
+                    tokio::time::sleep(remaining).await;
+                }
+                info!(%node_id, "drain complete — no in-flight tasks");
+                break;
+            }
+
+            if tokio::time::Instant::now() >= drain_deadline {
+                warn!(
+                    %node_id,
+                    in_flight,
+                    "drain timeout — re-queuing remaining tasks"
+                );
+
+                // 2. Tamamlanmamış task'ları pending'e çevir → diğer node'lar alacak.
+                let pending = tracker.pending_for_requeue().await;
+                if !pending.is_empty() {
+                    info!(
+                        %node_id,
+                        count = pending.len(),
+                        "tasks returned to pending for redistribution"
+                    );
+                }
+                break;
+            }
+
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+
+        // 3. Cluster'dan ayrıl.
+        info!(%node_id, "leaving cluster");
 
         self.ctx.set_state(NodeState::Stopped);
         self.ctx.publish_node_event(NodeEvent::Stopped {
             node_id,
             at: now_epoch_millis(),
         })?;
-        info!(%node_id, "zenith node stopped");
+        info!(%node_id, "zenith node stopped — graceful drain complete");
         Ok(())
     }
 }
