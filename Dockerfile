@@ -21,20 +21,26 @@ COPY crates/zenith-system/Cargo.toml      crates/zenith-system/Cargo.toml
 COPY crates/zenith-api/Cargo.toml         crates/zenith-api/Cargo.toml
 COPY crates/zenith-infra/Cargo.toml       crates/zenith-infra/Cargo.toml
 COPY crates/zenith-node/Cargo.toml        crates/zenith-node/Cargo.toml
+COPY crates/zenith-cli/Cargo.toml         crates/zenith-cli/Cargo.toml
+COPY tools/zenith-bench/Cargo.toml        tools/zenith-bench/Cargo.toml
 
 # Her crate için stub lib.rs oluştur — sadece dependency grafiğini derler.
 RUN for crate in zenith-core zenith-net zenith-consensus zenith-storage \
-        zenith-security zenith-system zenith-api zenith-infra; do \
+        zenith-security zenith-system zenith-api zenith-infra zenith-cli; do \
         mkdir -p crates/$crate/src && \
         echo "pub fn _stub() {}" > crates/$crate/src/lib.rs; \
     done && \
     mkdir -p crates/zenith-node/src && \
-    echo "fn main() {}" > crates/zenith-node/src/main.rs
+    echo "fn main() {}" > crates/zenith-node/src/main.rs && \
+    mkdir -p tools/zenith-bench/src && \
+    echo "fn main() {}" > tools/zenith-bench/src/main.rs
 
 RUN cargo build --release -p zenith-node 2>/dev/null || true
 
 # Gerçek kaynak kodunu kopyala ve derle.
 COPY crates/ crates/
+COPY tools/ tools/
+COPY benches/ benches/
 
 # Tüm kaynak dosyaları touch et — stub build cache'ini geçersiz kıl.
 RUN find crates -name "*.rs" -exec touch {} +
