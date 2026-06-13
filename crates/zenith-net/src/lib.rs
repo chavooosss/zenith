@@ -5,8 +5,13 @@
 pub mod connection_pool;
 mod discovery;
 pub mod frame;
+pub mod nat_traversal;
 
 pub use connection_pool::{ConnectionGuard, ConnectionPool, PoolStats};
+pub use nat_traversal::{
+    detect_nat_type, HolePuncher, NatType, PunchResult, RendezvousMessage, RendezvousServer,
+    StunMessage, StunProbe,
+};
 mod message;
 mod peer_registry;
 mod service;
