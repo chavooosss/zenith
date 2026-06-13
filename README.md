@@ -1,5 +1,11 @@
 # Zenith Grid OS
 
+[![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-263%20passing-brightgreen.svg)]()
+[![Lines](https://img.shields.io/badge/lines-~28K%20Rust-informational.svg)]()
+
 [🇹🇷 Türkçe README](README.tr.md)
 
 A distributed computing platform written from scratch in Rust. Zenith merges CPU, RAM, and storage across heterogeneous devices into a single unified grid — a **distributed digital organism**.
@@ -192,7 +198,30 @@ cargo clippy --workspace -- -D warnings
 
 # Format check
 cargo fmt --all -- --check
+
+# Docker 3-node cluster smoke test (12/12)
+docker compose up -d && sleep 45 && ./scripts/smoke-cluster.sh
 ```
+
+## Benchmarks
+
+Run with `cargo run --release -p zenith-bench`:
+
+| Component | Operation | Throughput | Latency |
+|---|---|---|---|
+| Hash Ring | lookup (10 nodes) | 6.13M ops/sec | 163ns |
+| Hash Ring | lookup_n(3) replicas | 3.05M ops/sec | 327ns |
+| KV Store | get (1000 keys) | 3.98M ops/sec | 251ns |
+| KV Store | put | 2.77M ops/sec | 361ns |
+| Raft Log | append | 19.49M ops/sec | p99=280ns |
+| Predictive Scheduler | forecast (10 nodes) | 42K ops/sec | 23.7µs |
+| Predictive Scheduler | record metrics | 21.69M ops/sec | 46ns |
+| Task Queue | push | 826K ops/sec | 1.2µs |
+| Task Queue | pop | 3.26M ops/sec | 307ns |
+| Erasure Coding | encode 1KB | 213K ops/sec | 4.7µs |
+| Erasure Coding | decode 64KB (2 missing) | 9K ops/sec | 117µs |
+
+*Measured on Intel i3-1005G1, 4GB RAM, Zorin OS 18.1*
 
 ---
 
