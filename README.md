@@ -3,14 +3,14 @@
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-263%20passing-brightgreen.svg)]()
-[![Lines](https://img.shields.io/badge/lines-~28K%20Rust-informational.svg)]()
-
+[![Tests](https://img.shields.io/badge/tests-277%20passing-brightgreen.svg)]()
+[![Lines](https://img.shields.io/badge/lines-~30K%20Rust-informational.svg)]()
+[![Functions](https://img.shields.io/badge/functions-19%20built--in-purple.svg)]()
 [🇹🇷 Türkçe README](README.tr.md)
 
 A distributed computing platform written from scratch in Rust. Zenith merges CPU, RAM, and storage across heterogeneous devices into a single unified grid — a **distributed digital organism**.
 
-**263 tests · 10 crates · ~28,000 lines of Rust · clippy clean**
+**277 tests · 11 crates · ~30,000 lines of Rust · 19 built-in functions · clippy clean**
 
 ---
 
@@ -85,7 +85,7 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 - Gossip v2 anti-entropy (Merkle digest sync)
 
 ### Task Execution
-- 11 built-in functions: `ping`, `echo`, `sha256`, `upcase`, `env`, `b64enc`, `b64dec`, `wordcount`, `rev`, `timestamp`, `wasm`
+- 19 built-in functions: `ping`, `echo`, `sha256`, `upcase`, `base64`, `base64dec`, `len`, `wordcount`, `reverse`, `exec`, `sleep`, `version`, `wasm`, `sysinfo`, `hostname`, `time`, `env`, `http`, `calc`
 - Custom function registration at runtime
 - Pipeline execution (chained function composition)
 - WASM sandbox via wasmtime (cranelift JIT, epoch interruption)
@@ -116,6 +116,19 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 - Holt's double exponential smoothing (α=0.3, β=0.1)
 - 5-minute load forecasting per node
 - Proactive data placement based on predicted load
+
+### Enterprise Edition
+- Web monitoring dashboard (dark/light mode, TR/EN language support)
+- Real-time cluster visualization with CPU/RAM bars and sparkline charts
+- Audit logging (14 event types, 1000-entry ring buffer, REST API)
+- RBAC: Admin / Operator / Viewer roles with endpoint-level access control
+- Node detail modal, task history, KV store browser, alert notifications
+
+### Deployment
+- Docker Compose: 3-node cluster with health checks and volume persistence
+- Kubernetes Helm chart: StatefulSet, headless service, auto seed_peers
+- AWS Free Tier guide: 3× t2.micro for $0/month
+- ARM64 cross-compilation support
 
 ---
 
@@ -247,7 +260,7 @@ GitHub Actions with 5 jobs:
 - [x] **Phase 4** — Scaling (Raft batching, MessagePack, ARM64, Gossip v2)
 - [x] **Phase 5** — Production hardening (snapshots, rate limiting, graceful drain)
 - [x] **Phase 6** — Advanced distributed (KV store, consistent hashing, phi detector)
-- [ ] **Phase 7** — Visibility + deployment (blog series, K8s operator, AWS guide)
+- [x] **Phase 7** — Visibility + deployment (blog, benchmarks, K8s Helm, AWS guide, dashboard)
 - [x] **Phase 8** — Revolutionary (NAT traversal mesh, AI predictive scheduler)
 - [ ] **Phase 9** — Cross-platform (Windows + Android support, universal mesh)
 

@@ -2,7 +2,7 @@
 
 Rust ile sıfırdan yazılmış dağıtık hesaplama platformu. Zenith, farklı cihazların CPU, RAM ve depolama kaynaklarını birleştirerek tek bir birleşik grid oluşturur — bir **dağıtık dijital organizma**.
 
-**263 test · 10 crate · ~28.000 satır Rust · clippy temiz**
+**277 test · 11 crate · ~30.000 satır Rust · 19 yerleşik fonksiyon · clippy temiz**
 
 ---
 
@@ -171,7 +171,7 @@ curl http://localhost:3001/v1/kv/merhaba
 ## Test
 
 ```bash
-# Tüm 263 testi çalıştır
+# Tüm 277 testi çalıştır
 cargo test --workspace
 
 # Clippy (sıfır uyarı)
