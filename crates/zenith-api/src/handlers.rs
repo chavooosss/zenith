@@ -270,6 +270,9 @@ pub async fn delete_chunk(
 pub struct SubmitTaskRequest {
     /// Task komutu — UTF-8 string.
     pub command: String,
+    /// Komut girdisi — command'dan sonra eklenir.
+    #[serde(default)]
+    pub input: String,
     /// İnsan okunabilir açıklama.
     #[serde(default = "default_description")]
     pub description: String,
@@ -315,9 +318,15 @@ pub async fn submit_task(
             .into_response();
     };
 
+    let full_command = if req.input.is_empty() {
+        req.command.clone()
+    } else {
+        format!("{} {}", req.command, req.input)
+    };
+
     let mut task = Task::new(
         state.node_id(),
-        req.command.into_bytes(),
+        full_command.into_bytes(),
         req.description,
         req.priority,
     );

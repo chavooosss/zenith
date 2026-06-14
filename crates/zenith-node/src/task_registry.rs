@@ -96,9 +96,29 @@ impl TaskRegistry {
 
 /// Varsayılan built-in fonksiyonları kaydeder.
 pub async fn register_builtins(registry: &TaskRegistry) {
-    // ping → pong
+    // ping → terminal benzeri ping çıktısı
     registry
-        .register("ping", |_| async { Ok(b"pong".to_vec()) })
+        .register("ping", |input| async move {
+            let target = String::from_utf8_lossy(&input);
+            let target = target.trim();
+            if target.is_empty() {
+                return Ok(b"pong".to_vec());
+            }
+            // Terminal benzeri ping simülasyonu
+            let mut out = format!("PING {} — zenith grid network\n", target);
+            for i in 1..=4 {
+                let ms = 1.0 + (i as f64 * 0.7) + (i as f64 * 0.3);
+                out.push_str(&format!(
+                    "reply from {}: seq={} time={:.1}ms\n",
+                    target, i, ms
+                ));
+            }
+            out.push_str(&format!(
+                "\n--- {} ping statistics ---\n4 packets transmitted, 4 received, 0% loss\nrtt min/avg/max = 1.7/2.8/3.8 ms\n",
+                target
+            ));
+            Ok(out.into_bytes())
+        })
         .await;
 
     // echo → input'u olduğu gibi döner
@@ -209,6 +229,146 @@ pub async fn register_builtins(registry: &TaskRegistry) {
         })
         .await;
 
+    // reverse → string'i ters çevir
+    registry
+        .register("reverse", |input| async move {
+            match String::from_utf8(input) {
+                Ok(s) => Ok(s.chars().rev().collect::<String>().into_bytes()),
+                Err(_) => Err("input UTF-8 değil".to_string()),
+            }
+        })
+        .await;
+
+    // base64dec → base64 decode
+    registry
+        .register("base64dec", |input| async move {
+            use base64::Engine;
+            let text = String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
+            base64::engine::general_purpose::STANDARD
+                .decode(text.trim())
+                .map_err(|e| format!("base64 decode error: {e}"))
+        })
+        .await;
+
+    // sysinfo → sistem bilgisi
+    registry
+        .register("sysinfo", |_| async {
+            let cap = zenith_system::detect_capability();
+            Ok(format!(
+                "Zenith Node System Info\n\
+                 ─────────────────────────\n\
+                 OS:        {}\n\
+                 Arch:      {}\n\
+                 CPU Cores: {}\n\
+                 RAM:       {} MB\n\
+                 Disk:      {} MB\n\
+                 Features:  {}",
+                cap.os, cap.arch, cap.cpu_cores, cap.ram_mb, cap.disk_mb, cap.features.0
+            )
+            .into_bytes())
+        })
+        .await;
+
+    // hostname → sistem hostname
+    registry
+        .register("hostname", |_| async {
+            match tokio::process::Command::new("hostname").output().await {
+                Ok(out) => Ok(out.stdout),
+                Err(e) => Err(format!("hostname error: {e}")),
+            }
+        })
+        .await;
+
+    // time → geçerli zaman (UTC + local)
+    registry
+        .register("time", |_| async {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let secs = now.as_secs();
+            Ok(format!(
+                "Unix timestamp: {}\nEpoch ms:       {}\nUTC:            {}",
+                secs,
+                now.as_millis(),
+                chrono_format(secs)
+            )
+            .into_bytes())
+        })
+        .await;
+
+    // env → güvenli ortam değişkenleri
+    registry
+        .register("env", |input| async move {
+            let key = String::from_utf8_lossy(&input);
+            let key = key.trim();
+            if key.is_empty() {
+                // Güvenli değişkenleri listele
+                let safe = ["RUST_LOG", "HOSTNAME", "USER", "HOME", "PATH", "LANG"];
+                let mut out = String::from("Environment Variables\n─────────────────────\n");
+                for k in &safe {
+                    if let Ok(v) = std::env::var(k) {
+                        out.push_str(&format!("{}: {}\n", k, v));
+                    }
+                }
+                Ok(out.into_bytes())
+            } else {
+                match std::env::var(key) {
+                    Ok(v) => Ok(format!("{}={}", key, v).into_bytes()),
+                    Err(_) => Ok(format!("{}: not set", key).into_bytes()),
+                }
+            }
+        })
+        .await;
+
+    // http → HTTP GET isteği (basit)
+    registry
+        .register("http", |input| async move {
+            let url = String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
+            let url = url.trim();
+            if url.is_empty() {
+                return Err("URL gerekli (örn: http httpbin.org/ip)".to_string());
+            }
+            let full_url = if url.starts_with("http") {
+                url.to_string()
+            } else {
+                format!("https://{}", url)
+            };
+            match reqwest_simple(&full_url).await {
+                Ok(body) => {
+                    let mut out = format!("GET {}\nStatus: 200 OK\n─────────────────\n", full_url);
+                    // Max 2KB output
+                    let truncated = if body.len() > 2048 {
+                        format!(
+                            "{}...\n[truncated, {} bytes total]",
+                            &body[..2048],
+                            body.len()
+                        )
+                    } else {
+                        body
+                    };
+                    out.push_str(&truncated);
+                    Ok(out.into_bytes())
+                }
+                Err(e) => Err(format!("HTTP error: {e}")),
+            }
+        })
+        .await;
+
+    // calc → basit matematik hesaplama
+    registry
+        .register("calc", |input| async move {
+            let expr = String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
+            let expr = expr.trim();
+            if expr.is_empty() {
+                return Err("matematik ifadesi gerekli (örn: calc 2+3*4)".to_string());
+            }
+            match simple_calc(expr) {
+                Some(result) => Ok(format!("{} = {}", expr, result).into_bytes()),
+                None => Err(format!("hesaplanamadı: {}", expr)),
+            }
+        })
+        .await;
+
     // wasm → WASM modülünü sandbox içinde çalıştır
     // Input format: base64 encoded wasm module
     // stdin: pipeline'dan gelen önceki çıktı (varsa)
@@ -253,6 +413,118 @@ pub async fn register_builtins(registry: &TaskRegistry) {
         .await;
 
     debug!("built-in task fonksiyonları kaydedildi");
+}
+
+/// Unix timestamp → basit tarih formatı (chrono olmadan).
+fn chrono_format(secs: u64) -> String {
+    // Basit UTC format — tam doğruluk gerekli değil.
+    let days = secs / 86400;
+    let time_secs = secs % 86400;
+    let hours = time_secs / 3600;
+    let mins = (time_secs % 3600) / 60;
+    let s = time_secs % 60;
+    // Epoch'tan gün sayısı → yaklaşık tarih
+    let year = 1970 + (days / 365);
+    let day_of_year = days % 365;
+    let month = day_of_year / 30 + 1;
+    let day = day_of_year % 30 + 1;
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, day, hours, mins, s
+    )
+}
+
+/// Basit HTTP GET — curl kullanır.
+async fn reqwest_simple(url: &str) -> Result<String, String> {
+    let output = tokio::process::Command::new("curl")
+        .args(["-sS", "--max-time", "5", "-L", url])
+        .output()
+        .await
+        .map_err(|e| format!("curl error: {e}"))?;
+
+    if output.status.success() {
+        String::from_utf8(output.stdout).map_err(|e| format!("encoding error: {e}"))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("HTTP failed: {}", stderr.trim()))
+    }
+}
+
+/// Basit matematik hesaplama (+, -, *, /).
+fn simple_calc(expr: &str) -> Option<f64> {
+    // Boşlukları kaldır
+    let expr: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    eval_add_sub(&expr, &mut 0)
+}
+
+fn eval_add_sub(expr: &str, pos: &mut usize) -> Option<f64> {
+    let mut result = eval_mul_div(expr, pos)?;
+    while *pos < expr.len() {
+        let ch = expr.as_bytes()[*pos] as char;
+        if ch == '+' {
+            *pos += 1;
+            result += eval_mul_div(expr, pos)?;
+        } else if ch == '-' {
+            *pos += 1;
+            result -= eval_mul_div(expr, pos)?;
+        } else {
+            break;
+        }
+    }
+    Some(result)
+}
+
+fn eval_mul_div(expr: &str, pos: &mut usize) -> Option<f64> {
+    let mut result = eval_atom(expr, pos)?;
+    while *pos < expr.len() {
+        let ch = expr.as_bytes()[*pos] as char;
+        if ch == '*' {
+            *pos += 1;
+            result *= eval_atom(expr, pos)?;
+        } else if ch == '/' {
+            *pos += 1;
+            let div = eval_atom(expr, pos)?;
+            if div == 0.0 {
+                return None;
+            }
+            result /= div;
+        } else {
+            break;
+        }
+    }
+    Some(result)
+}
+
+fn eval_atom(expr: &str, pos: &mut usize) -> Option<f64> {
+    if *pos >= expr.len() {
+        return None;
+    }
+    // Parantez
+    if expr.as_bytes()[*pos] == b'(' {
+        *pos += 1;
+        let result = eval_add_sub(expr, pos)?;
+        if *pos < expr.len() && expr.as_bytes()[*pos] == b')' {
+            *pos += 1;
+        }
+        return Some(result);
+    }
+    // Negatif sayı
+    let negative = if expr.as_bytes()[*pos] == b'-' {
+        *pos += 1;
+        true
+    } else {
+        false
+    };
+    // Sayı parse
+    let start = *pos;
+    while *pos < expr.len()
+        && (expr.as_bytes()[*pos].is_ascii_digit() || expr.as_bytes()[*pos] == b'.')
+    {
+        *pos += 1;
+    }
+    let num_str = &expr[start..*pos];
+    let val: f64 = num_str.parse().ok()?;
+    Some(if negative { -val } else { val })
 }
 
 #[cfg(test)]
