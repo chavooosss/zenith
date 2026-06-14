@@ -229,7 +229,11 @@ GitHub Actions ile 5 iş:
 
 ## Lisans
 
-MIT
+**Community Edition**: Apache 2.0 — ticari kullanım dahil ücretsiz.
+
+**Enterprise Edition**: Ticari lisans — ölçekli üretim için gelişmiş özellikler.
+
+Detaylar için [LICENSING.md](LICENSING.md) dosyasına bakın.
 
 ---
 

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-263%20passing-brightgreen.svg)]()
 [![Lines](https://img.shields.io/badge/lines-~28K%20Rust-informational.svg)]()
 
@@ -270,7 +270,11 @@ GitHub Actions with 5 jobs:
 
 ## License
 
-MIT
+**Community Edition**: Apache 2.0 — free for any use, including commercial.
+
+**Enterprise Edition**: Commercial license — advanced features for production at scale.
+
+See [LICENSING.md](LICENSING.md) for details.
 
 ---
 
