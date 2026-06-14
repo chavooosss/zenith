@@ -47,7 +47,7 @@ COPY benches/ benches/
 COPY enterprise/ enterprise/
 
 # Tüm kaynak dosyaları touch et — stub build cache'ini geçersiz kıl.
-RUN find crates -name "*.rs" -exec touch {} +
+RUN find crates enterprise -name "*.rs" -exec touch {} +
 
 RUN cargo build --release -p zenith-node
 
