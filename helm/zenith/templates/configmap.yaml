@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    app: zenith
+    release: {{ .Release.Name }}
+data:
+  node.toml: |
+    jwt_secret = "{{ .Values.auth.secret }}"
+    api_port = {{ .Values.node.apiPort }}
+    comm_port = {{ .Values.node.commPort }}
+    discovery_port = {{ .Values.node.discoveryPort }}
+    bind_addr = "0.0.0.0"
+    drain_timeout_ms = {{ .Values.node.drainTimeoutMs }}
+
+    {{- $name := .Release.Name }}
+    {{- $replicas := int .Values.replicaCount }}
+    seed_peers = [
+    {{- range $i := until $replicas }}
+      "{{ $name }}-{{ $i }}.{{ $name }}-headless:{{ $.Values.node.commPort }}",
+    {{- end }}
+    ]
+
+    [tls]
+    mode = "{{ .Values.tls.mode }}"

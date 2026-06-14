@@ -1,0 +1,14 @@
+apiVersion: v2
+name: zenith
+description: Zenith Grid OS — Distributed computing platform
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - distributed-systems
+  - rust
+  - raft
+  - grid-computing
+home: https://github.com/chavooosss/zenith
+maintainers:
+  - name: Velican

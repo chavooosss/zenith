@@ -1,0 +1,57 @@
+# Zenith Grid OS — Helm Values
+
+replicaCount: 3
+
+image:
+  repository: ghcr.io/chavooosss/zenith
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# JWT authentication
+auth:
+  secret: "zenith-cluster-shared-secret-key-minimum-32-chars"
+
+# Node configuration
+node:
+  apiPort: 8080
+  commPort: 7000
+  discoveryPort: 5005
+  drainTimeoutMs: 3000
+
+tls:
+  mode: "dev"
+
+# Resource limits
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# Storage
+persistence:
+  enabled: true
+  storageClass: ""
+  raftSize: 1Gi
+  chunksSize: 5Gi
+
+# Service
+service:
+  type: ClusterIP
+  apiPort: 8080
+  metricsPort: 8080
+
+# Ingress (optional)
+ingress:
+  enabled: false
+  className: nginx
+  host: zenith.example.com
+  tls: false
+
+# Monitoring
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: false

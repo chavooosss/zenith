@@ -1,0 +1,40 @@
+---
+# Headless service — pod-to-pod Raft iletişimi için.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-headless
+  labels:
+    app: zenith
+    release: {{ .Release.Name }}
+spec:
+  clusterIP: None
+  selector:
+    app: zenith
+    release: {{ .Release.Name }}
+  ports:
+    - name: comm
+      port: {{ .Values.node.commPort }}
+      targetPort: comm
+    - name: discovery
+      port: {{ .Values.node.discoveryPort }}
+      targetPort: discovery
+      protocol: UDP
+---
+# API service — dış erişim için.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-api
+  labels:
+    app: zenith
+    release: {{ .Release.Name }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app: zenith
+    release: {{ .Release.Name }}
+  ports:
+    - name: api
+      port: {{ .Values.service.apiPort }}
+      targetPort: api
