@@ -679,6 +679,42 @@ pub async fn kv_list(
 }
 
 // ---------------------------------------------------------------------------
+// Audit logging (Enterprise)
+// ---------------------------------------------------------------------------
+
+/// `GET /v1/audit` — Son audit log kayıtları.
+pub async fn audit_logs(
+    State(state): State<ApiState>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let Some(logger) = state.audit_logger() else {
+        return Json(serde_json::json!({"error": "audit logging not enabled"})).into_response();
+    };
+
+    let limit: usize = params
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(50);
+
+    let user_filter = params.get("user");
+    let action_filter = params.get("action");
+
+    let entries = if let Some(user) = user_filter {
+        logger.filter_by_user(user).await
+    } else if let Some(action) = action_filter {
+        logger.filter_by_action(action).await
+    } else {
+        logger.recent(limit).await
+    };
+
+    Json(serde_json::json!({
+        "count": entries.len(),
+        "entries": entries,
+    }))
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Pipelines
 // ---------------------------------------------------------------------------
 
@@ -828,6 +864,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/pipelines", post(submit_pipeline))
         .route("/v1/kv", get(kv_list))
         .route("/v1/kv/{key}", get(kv_get).put(kv_put).delete(kv_delete))
+        .route("/v1/audit", get(audit_logs))
         .route("/v1/shutdown", post(shutdown_node))
         .layer(axum::middleware::from_fn(
             crate::rate_limit::rate_limit_middleware,

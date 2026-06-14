@@ -3694,6 +3694,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "zenith-core",
+ "zenith-enterprise",
  "zenith-net",
  "zenith-storage",
  "zenith-system",
@@ -3749,6 +3750,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenith-enterprise"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "zenith-infra"
 version = "0.1.0"
 dependencies = [
@@ -3801,6 +3812,7 @@ dependencies = [
  "zenith-api",
  "zenith-consensus",
  "zenith-core",
+ "zenith-enterprise",
  "zenith-infra",
  "zenith-net",
  "zenith-security",

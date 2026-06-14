@@ -13,6 +13,7 @@ members = [
     "crates/zenith-consensus",
     "crates/zenith-cli",
     "tools/zenith-bench",
+    "enterprise/zenith-enterprise",
 ]
 
 [workspace.dependencies]

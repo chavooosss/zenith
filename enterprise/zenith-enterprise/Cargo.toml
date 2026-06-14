@@ -1,0 +1,12 @@
+[package]
+name = "zenith-enterprise"
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-Commercial"
+description = "Zenith Grid OS — Enterprise features (commercial license required)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+tracing = "0.1"

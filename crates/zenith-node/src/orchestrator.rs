@@ -476,6 +476,11 @@ impl NodeOrchestrator {
         let kv_store = zenith_system::KvStore::new();
         let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
         info!(%node_id, "kv store hazır");
+
+        // Audit logger — enterprise feature.
+        let audit_logger = zenith_enterprise::AuditLogger::new(node_id.to_string());
+        let api_state = api_state.with_audit_logger(Arc::clone(&audit_logger));
+        info!(%node_id, "audit logger hazır");
         // Fonksiyon listesini API'ye bağla.
         let functions = task_registry.list_functions().await;
         let api_state = api_state.with_functions(functions);
