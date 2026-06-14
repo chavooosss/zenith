@@ -234,30 +234,31 @@ function doConnect(){
 async function poll(){await Promise.all([pNodes(),pFuncs(),pKV(),pMetrics()])}
 
 async function pNodes(){
-  const base=document.getElementById('apiUrl').value.replace(/\/$/,'');
-  let u;try{u=new URL(base)}catch{return}
-  const bp=parseInt(u.port)||9081;
-  const ports=[bp,bp+1,bp+2];
-  let on=0,html='';
-  for(const p of ports){
-    try{
-      const r=await fetch(`${u.protocol}//${u.hostname}:${p}/health`,{signal:AbortSignal.timeout(2000)});
-      if(r.ok){
-        const d=await r.json();on++;
-        const isL=d.raft_state==='leader'||d.role==='leader'||d.is_leader===true;
-        const name=d.node_name||d.name||('zenith-node-'+(p-bp+1));
-        const uptime=d.uptime||'—';
-        html+=`<div class="node"><div class="node-dot on"></div><div class="node-body"><div class="node-name">${esc(name)}</div><div class="node-meta">${u.hostname}:${p} · uptime ${uptime}</div></div><span class="tag ${isL?'tag-leader':'tag-follower'}">${isL?'Leader':'Follower'}</span></div>`;
-      }else{html+=offN(u.hostname,p,bp)}
-    }catch{html+=offN(u.hostname,p,bp)}
+  const r=await af('/v1/cluster');
+  if(!r||!r.ok){
+    try{const hr=await fetch(API+'/health',{signal:AbortSignal.timeout(2000)});
+      if(hr.ok){document.getElementById('sN').textContent='1';
+        const cp=document.getElementById('connPill');
+        cp.innerHTML='<span class="conn-dot"></span>1 node';cp.className='conn-pill ok';}
+    }catch{}return;
   }
-  document.getElementById('sN').textContent=on;
-  document.getElementById('nodesBox').innerHTML=html||'<div class="empty">No nodes</div>';
+  const d=await r.json();const nodes=d.nodes||[];
+  const alive=d.alive_nodes||0;const total=d.total_nodes||0;
+  document.getElementById('sN').textContent=alive+'/'+total;
   const cp=document.getElementById('connPill');
-  cp.innerHTML=on>0?`<span class="conn-dot"></span>${on} node${on>1?'s':''} online`:`<span class="conn-dot"></span>Disconnected`;
-  cp.className=on>0?'conn-pill ok':'conn-pill err';
+  cp.innerHTML=alive>0?`<span class="conn-dot"></span>${alive} of ${total} online`:`<span class="conn-dot"></span>Disconnected`;
+  cp.className=alive>0?'conn-pill ok':'conn-pill err';
+  let html='';
+  nodes.forEach(n=>{
+    const id=n.node_id?n.node_id.slice(0,8):'?';
+    const isLocal=n.node_id===d.local_node;
+    const cap=n.capability||{};const load=n.load||{};
+    const cpu=(load.cpu_percent||0).toFixed(1);
+    const ram=load.ram_used_mb||0;const ramT=cap.ram_mb||1;
+    html+=`<div class="node"><div class="node-dot ${n.alive?'on':'off'}"></div><div class="node-body"><div class="node-name">${id}… ${isLocal?'<span style="color:var(--accent);font-size:10px;font-weight:600">LOCAL</span>':''}</div><div class="node-meta">${cap.cpu_cores||'?'} cores · ${cap.os||'?'}/${cap.arch||'?'} · ${ram}/${ramT} MB</div></div><span class="tag ${n.alive?'tag-follower':'tag-offline'}">${n.alive?'CPU '+cpu+'%':'Offline'}</span></div>`;
+  });
+  document.getElementById('nodesBox').innerHTML=html||'<div class="empty">No nodes</div>';
 }
-function offN(h,p,bp){return`<div class="node"><div class="node-dot off"></div><div class="node-body"><div class="node-name">zenith-node-${p-bp+1}</div><div class="node-meta">${h}:${p}</div></div><span class="tag tag-offline">Offline</span></div>`}
 
 async function pFuncs(){
   const r=await af('/v1/functions');if(!r||!r.ok)return;
@@ -281,28 +282,25 @@ async function pKV(){
 
 async function pMetrics(){
   try{
-    const r=await fetch(API+'/metrics',{signal:AbortSignal.timeout(2000)});
-    if(!r||!r.ok)return;
-    const t=await r.text();const m={};
-    t.split('\n').forEach(l=>{if(l.startsWith('#')||!l.trim())return;const mt=l.match(/^([a-z_]+)(?:\{[^}]*\})?\s+([\d.eE+-]+)/);if(mt)m[mt[1]]=parseFloat(mt[2])});
-    const uptime=m.zenith_uptime_seconds||0;
-    const peers=m.zenith_discovery_peers||0;
-    const tasks=m.zenith_open_tasks||0;
-    const conns=m.zenith_active_connections||0;
-    const chunks=m.zenith_chunks_stored||0;
-    const crdt=m.zenith_crdt_tasks_total||0;
-    const alive=m.zenith_cluster_nodes_alive||0;
-    const total=m.zenith_cluster_nodes_total||0;
-    document.getElementById('sT').textContent=Math.round(crdt);
+    const r=await af('/v1/status');if(!r||!r.ok)return;
+    const d=await r.json();
+    const m=d.report?.metrics||{};const h=d.health||d.report?.status||{};
+    const uptime=h.uptime_secs||0;
     const mins=Math.floor(uptime/60);const hrs=Math.floor(mins/60);
     const uptimeStr=hrs>0?hrs+'h '+mins%60+'m':mins+'m';
+    const cr=await af('/v1/cluster');let cpu=0,ram=0,ramT=4096;
+    if(cr&&cr.ok){const cd=await cr.json();
+      const local=(cd.nodes||[]).find(n=>n.node_id===cd.local_node);
+      if(local){cpu=local.load?.cpu_percent||0;ram=local.load?.ram_used_mb||0;ramT=local.capability?.ram_mb||4096;}
+    }
+    document.getElementById('sT').textContent=Math.round(m.open_tasks||0);
     document.getElementById('metricsBox').innerHTML=
+      met('CPU',cpu,100,'%')+met('Memory',ram,ramT,' / '+ramT+' MB')+
       met('Uptime',uptime,3600,'',' ('+uptimeStr+')')+
-      met('Peers',peers,10,'')+
-      met('Open tasks',tasks,50,'')+
-      met('Connections',conns,20,'')+
-      met('Chunks',chunks,100,'')+
-      met('CRDT tasks',crdt,50,'');
+      met('Peers',m.discovery_peers||0,10,'')+
+      met('Open tasks',m.open_tasks||0,50,'')+
+      met('Connections',m.active_connections||0,20,'')+
+      met('Chunks',m.chunks_stored||0,100,'');
   }catch{}
 }
 function met(l,v,mx,u,extra){const p=Math.min(v/mx*100,100);return`<div class="metric"><div class="metric-top"><span class="metric-label">${l}</span><span class="metric-val">${Math.round(v)}${u}${extra||''}</span></div><div class="bar"><div class="bar-fill ${bc(v/mx*100)}" style="width:${p}%"></div></div></div>`}
