@@ -90,7 +90,7 @@ fn bench<F: FnMut()>(name: &str, iterations: u64, mut f: F) -> BenchResult {
     result
 }
 
-fn bench_with_latencies<F: FnMut() -> ()>(name: &str, iterations: u64, mut f: F) {
+fn bench_with_latencies<F: FnMut()>(name: &str, iterations: u64, mut f: F) {
     // Warmup.
     for _ in 0..iterations.min(100) {
         f();
@@ -154,11 +154,8 @@ fn bench_erasure_coding() {
 
     // Decode (with 2 missing shards)
     let encoded = zenith_storage::erasure::encode(&data_64kb).unwrap();
-    let mut decode_shards: Vec<Option<bytes::Bytes>> = encoded
-        .shards
-        .iter()
-        .map(|s| Some(s.clone()))
-        .collect();
+    let mut decode_shards: Vec<Option<bytes::Bytes>> =
+        encoded.shards.iter().map(|s| Some(s.clone())).collect();
     decode_shards[0] = None;
     decode_shards[3] = None;
     let original_size = encoded.original_size;
@@ -239,7 +236,12 @@ fn bench_kv_store() {
         }
     });
     let total = start.elapsed();
-    (BenchResult { name: "kv put".into(), iterations, total }).print();
+    (BenchResult {
+        name: "kv put".into(),
+        iterations,
+        total,
+    })
+    .print();
 
     // Pre-populate
     rt.block_on(async {
@@ -264,7 +266,12 @@ fn bench_kv_store() {
         }
     });
     let total = start.elapsed();
-    (BenchResult { name: "kv get (1000 keys)".into(), iterations, total }).print();
+    (BenchResult {
+        name: "kv get (1000 keys)".into(),
+        iterations,
+        total,
+    })
+    .print();
 
     // LIST with prefix
     let list_iters = 1_000u64;
@@ -275,7 +282,12 @@ fn bench_kv_store() {
         }
     });
     let total = start.elapsed();
-    (BenchResult { name: "kv list (prefix, 1000 keys)".into(), iterations: list_iters, total }).print();
+    (BenchResult {
+        name: "kv list (prefix, 1000 keys)".into(),
+        iterations: list_iters,
+        total,
+    })
+    .print();
 
     println!();
 }
@@ -379,7 +391,12 @@ fn bench_task_queue() {
         }
     });
     let total = start.elapsed();
-    (BenchResult { name: "task queue push".into(), iterations, total }).print();
+    (BenchResult {
+        name: "task queue push".into(),
+        iterations,
+        total,
+    })
+    .print();
 
     // Pop
     let start = Instant::now();
@@ -389,7 +406,12 @@ fn bench_task_queue() {
         }
     });
     let total = start.elapsed();
-    (BenchResult { name: "task queue pop".into(), iterations, total }).print();
+    (BenchResult {
+        name: "task queue pop".into(),
+        iterations,
+        total,
+    })
+    .print();
 
     println!();
 }
