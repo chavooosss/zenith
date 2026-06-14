@@ -176,6 +176,7 @@ tr:hover td{background:var(--acs)}
     <div class="hdr-r">
       <div id="pill" class="pill err"><span class="pill-dot"></span>Connecting</div>
       <button class="tb" onclick="toggleTheme()" id="thI">🌙</button>
+      <button class="tb" onclick="toggleLang()" id="langBtn" style="font-size:11px;font-weight:700;width:36px">EN</button>
       <span class="clk" id="clk"></span>
     </div>
   </div>
@@ -187,24 +188,24 @@ tr:hover td{background:var(--acs)}
   </div>
 
   <div class="stats">
-    <div class="st"><div class="st-l">Nodes</div><div class="st-v c1" id="sN">—</div></div>
-    <div class="st"><div class="st-l">Total cores</div><div class="st-v c2" id="sC">—</div></div>
-    <div class="st"><div class="st-l">Total RAM</div><div class="st-v c3" id="sR">—</div></div>
-    <div class="st"><div class="st-l">Functions</div><div class="st-v c4" id="sF">—</div></div>
-    <div class="st"><div class="st-l">KV entries</div><div class="st-v c5" id="sK">—</div></div>
+    <div class="st"><div class="st-l" id="i-nodes">Nodes</div><div class="st-v c1" id="sN">—</div></div>
+    <div class="st"><div class="st-l" id="i-cores">Total cores</div><div class="st-v c2" id="sC">—</div></div>
+    <div class="st"><div class="st-l" id="i-ram">Total RAM</div><div class="st-v c3" id="sR">—</div></div>
+    <div class="st"><div class="st-l" id="i-funcs">Functions</div><div class="st-v c4" id="sF">—</div></div>
+    <div class="st"><div class="st-l" id="i-kv">KV entries</div><div class="st-v c5" id="sK">—</div></div>
   </div>
 
   <div class="g2">
-    <div class="sec"><div class="sec-t">Cluster nodes</div><div id="ndBox"><div class="empty">Waiting for connection</div></div></div>
-    <div class="sec"><div class="sec-t">Node metrics</div>
+    <div class="sec"><div class="sec-t" id="i-cluster">Cluster nodes</div><div id="ndBox"><div class="empty">Waiting for connection</div></div></div>
+    <div class="sec"><div class="sec-t" id="i-metrics">Node metrics</div>
       <div class="cd"><div class="cd-b" id="mBox"><div class="empty">Waiting for connection</div></div></div>
     </div>
   </div>
 
-  <div class="sec"><div class="sec-t">Functions</div><div id="fnBox" class="fn-g"></div></div>
+  <div class="sec"><div class="sec-t" id="i-functions">Functions</div><div id="fnBox" class="fn-g"></div></div>
 
   <div class="g2">
-    <div class="sec"><div class="sec-t">Execute task</div>
+    <div class="sec"><div class="sec-t" id="i-execute">Execute task</div>
       <div class="cd"><div class="cd-b">
         <div class="t-row">
           <select id="tF"><option value="">function</option></select>
@@ -214,7 +215,7 @@ tr:hover td{background:var(--acs)}
         <div class="t-res" id="tR">Ready</div>
       </div></div>
     </div>
-    <div class="sec"><div class="sec-t">KV store</div>
+    <div class="sec"><div class="sec-t" id="i-kvstore">KV store</div>
       <div class="cd"><div class="cd-b">
         <div style="display:flex;gap:6px;margin-bottom:10px">
           <input class="inp" id="kK" placeholder="key" style="flex:1">
@@ -226,11 +227,11 @@ tr:hover td{background:var(--acs)}
     </div>
   </div>
 
-  <div class="sec"><div class="sec-t">Task history</div>
-    <div class="cd"><div class="cd-b t-hist" id="tHist"><div class="empty">No tasks yet</div></div></div>
+  <div class="sec"><div class="sec-t" id="i-history">Task history</div>
+    <div class="cd"><div class="cd-b t-hist" id="tHist"><div class="empty" id="i-notasks">No tasks yet</div></div></div>
   </div>
 
-  <div class="footer">Zenith Grid OS — Enterprise Dashboard · v2.0</div>
+  <div class="footer" id="i-footer">Zenith Grid OS — Enterprise Dashboard · v2.0</div>
 </div>
 
 <script>
@@ -238,6 +239,75 @@ let API='',TK='',IV=null;
 const taskHistory=[];
 const cpuHistory=[];
 let prevAlive=new Set();
+let LANG=localStorage.getItem('zl')||'en';
+
+const i18n={
+  en:{
+    nodes:'Nodes',cores:'Total cores',ram:'Total RAM',funcs:'Functions',kv:'KV entries',
+    cluster:'Cluster nodes',metrics:'Node metrics',functions:'Functions',
+    execute:'Execute task',kvstore:'KV store',history:'Task history',
+    notasks:'No tasks yet',footer:'Zenith Grid OS — Enterprise Dashboard · v2.0',
+    connect:'Connect',endpoint:'Endpoint',token:'Token',
+    online:'online',offline:'Offline',connecting:'Connecting',disconnected:'Disconnected',
+    submitted:'submitted',completed:'completed',failed:'failed',pending:'pending',
+    executing:'Executing...',ready:'Ready',
+    empty_output:'(empty output)',still_processing:'Task queued — still processing',
+    time:'Time',function_col:'Function',input_col:'Input',status:'Status',output:'Output',
+    key:'key',value:'value',put:'Put',del:'Del',
+    select_fn:'function',input_data:'input data',execute_btn:'Execute',
+    cpu:'CPU',memory:'Memory',uptime:'Uptime',peers:'Peers',tasks:'Tasks',chunks:'Chunks',
+    cpu_history:'CPU history',samples:'samples',
+    node_detail:'Node Detail',node_id:'Node ID',cpu_cores:'CPU Cores',disk:'Disk',
+    os:'OS',arch:'Arch',features:'Features',cpu_usage:'CPU Usage',ram_usage:'RAM Usage',
+    alert_online:'came online',alert_offline:'went offline',
+    kv_saved:'saved',kv_deleted:'deleted',task_submitted:'submitted',task_completed:'completed'
+  },
+  tr:{
+    nodes:'Düğümler',cores:'Toplam Çekirdek',ram:'Toplam RAM',funcs:'Fonksiyonlar',kv:'KV Girişleri',
+    cluster:'Küme düğümleri',metrics:'Düğüm metrikleri',functions:'Fonksiyonlar',
+    execute:'Görev çalıştır',kvstore:'KV deposu',history:'Görev geçmişi',
+    notasks:'Henüz görev yok',footer:'Zenith Grid OS — Kurumsal Gösterge Paneli · v2.0',
+    connect:'Bağlan',endpoint:'Uç nokta',token:'Jeton',
+    online:'çevrimiçi',offline:'Çevrimdışı',connecting:'Bağlanıyor',disconnected:'Bağlantı kesildi',
+    submitted:'gönderildi',completed:'tamamlandı',failed:'başarısız',pending:'beklemede',
+    executing:'Çalıştırılıyor...',ready:'Hazır',
+    empty_output:'(boş çıktı)',still_processing:'Görev kuyrukta — hâlâ işleniyor',
+    time:'Zaman',function_col:'Fonksiyon',input_col:'Girdi',status:'Durum',output:'Çıktı',
+    key:'anahtar',value:'değer',put:'Ekle',del:'Sil',
+    select_fn:'fonksiyon',input_data:'girdi verisi',execute_btn:'Çalıştır',
+    cpu:'CPU',memory:'Bellek',uptime:'Çalışma süresi',peers:'Eşler',tasks:'Görevler',chunks:'Parçalar',
+    cpu_history:'CPU geçmişi',samples:'örnek',
+    node_detail:'Düğüm Detayı',node_id:'Düğüm ID',cpu_cores:'CPU Çekirdek',disk:'Disk',
+    os:'İşletim Sistemi',arch:'Mimari',features:'Özellikler',cpu_usage:'CPU Kullanımı',ram_usage:'RAM Kullanımı',
+    alert_online:'çevrimiçi oldu',alert_offline:'çevrimdışı oldu',
+    kv_saved:'kaydedildi',kv_deleted:'silindi',task_submitted:'gönderildi',task_completed:'tamamlandı'
+  }
+};
+
+function t(key){return i18n[LANG]?.[key]||i18n.en[key]||key}
+
+function toggleLang(){
+  LANG=LANG==='en'?'tr':'en';
+  localStorage.setItem('zl',LANG);
+  document.getElementById('langBtn').textContent=LANG.toUpperCase();
+  applyLang();
+}
+
+function applyLang(){
+  const ids=['nodes','cores','ram','funcs','kv','cluster','metrics','functions',
+    'execute','kvstore','history','footer'];
+  ids.forEach(id=>{const el=document.getElementById('i-'+id);if(el)el.textContent=t(id)});
+  const nt=document.getElementById('i-notasks');if(nt)nt.textContent=t('notasks');
+  // Inputs
+  const kk=document.getElementById('kK');if(kk)kk.placeholder=t('key');
+  const kv=document.getElementById('kV');if(kv)kv.placeholder=t('value');
+  const ti=document.getElementById('tI');if(ti)ti.placeholder=t('input_data');
+  const tr=document.getElementById('tR');if(tr&&tr.textContent==='Ready')tr.textContent=t('ready');
+  // Connect bar
+  const cb=document.querySelector('.cbtn');if(cb)cb.textContent=t('connect');
+  // Re-render history with new language
+  renderHistory();
+}
 
 function hd(){const o={'Content-Type':'application/json'};if(TK)o['Authorization']='Bearer '+TK;return o}
 async function af(p,o={}){try{return await fetch(API+p,{...o,headers:{...hd(),...(o.headers||{})}})}catch{return null}}
@@ -247,7 +317,8 @@ function bcol(p){return p>80?'var(--rd)':p>50?'var(--am)':'var(--gn)'}
 // Theme
 function toggleTheme(){const d=document.documentElement;const dk=d.getAttribute('data-theme')==='dark';
 d.setAttribute('data-theme',dk?'':'dark');document.getElementById('thI').textContent=dk?'🌙':'☀️';localStorage.setItem('zt',dk?'':'dark')}
-(function(){const t=localStorage.getItem('zt');if(t==='dark'){document.documentElement.setAttribute('data-theme','dark');document.getElementById('thI').textContent='☀️'}})();
+(function(){const th=localStorage.getItem('zt');if(th==='dark'){document.documentElement.setAttribute('data-theme','dark');document.getElementById('thI').textContent='☀️'}
+document.getElementById('langBtn').textContent=LANG.toUpperCase();applyLang()})();
 
 // Clock
 setInterval(()=>{document.getElementById('clk').textContent=new Date().toLocaleTimeString()},1000);
@@ -288,8 +359,8 @@ async function pNodes(){
   const nowAlive=new Set(nodes.filter(n=>n.alive).map(n=>n.node_id));
   if(prevAlive.size>0){
     nodes.forEach(n=>{
-      if(prevAlive.has(n.node_id)&&!nowAlive.has(n.node_id))showAlert('Node '+n.node_id.slice(0,8)+'… went offline','err');
-      if(!prevAlive.has(n.node_id)&&nowAlive.has(n.node_id))showAlert('Node '+n.node_id.slice(0,8)+'… came online','ok');
+      if(prevAlive.has(n.node_id)&&!nowAlive.has(n.node_id))showAlert('Node '+n.node_id.slice(0,8)+'… '+t('alert_offline'),'err');
+      if(!prevAlive.has(n.node_id)&&nowAlive.has(n.node_id))showAlert('Node '+n.node_id.slice(0,8)+'… '+t('alert_online'),'ok');
     })}
   prevAlive=nowAlive;
   let html='';
@@ -319,12 +390,12 @@ async function pNodes(){
 
 function nodeDetail(id,cap,cpu,ram,ramT,alive){
   const rows=[
-    ['Node ID',id],['Status',alive?'Online':'Offline'],
-    ['CPU Cores',cap.cpu_cores||'?'],['RAM',ramT+' MB'],['Disk',(cap.disk_mb/1024||0).toFixed(1)+' GB'],
-    ['OS',cap.os||'?'],['Arch',cap.arch||'?'],['Features',cap.features||'?'],
-    ['CPU Usage',cpu+'%'],['RAM Usage',ram+' MB']
+    [t('node_id'),id],[t('status'),alive?t('online'):t('offline')],
+    [t('cpu_cores'),cap.cpu_cores||'?'],[t('ram'),ramT+' MB'],[t('disk'),(cap.disk_mb/1024||0).toFixed(1)+' GB'],
+    [t('os'),cap.os||'?'],[t('arch'),cap.arch||'?'],[t('features'),cap.features||'?'],
+    [t('cpu_usage'),cpu+'%'],[t('ram_usage'),ram+' MB']
   ].map(([k,v])=>`<div class="m-row"><span>${k}</span><span>${v}</span></div>`).join('');
-  showModal('Node '+id.slice(0,8)+'…',rows);
+  showModal(t('node_detail')+' — '+id.slice(0,8)+'…',rows);
 }
 
 // Metrics
@@ -341,10 +412,10 @@ async function pMetrics(){
     cpuHistory.push(cpu);if(cpuHistory.length>30)cpuHistory.shift();
     const spark=cpuHistory.map(v=>`<div class="spark-bar" style="height:${Math.max(v/100*30,1)}px;background:${bcol(v)}"></div>`).join('');
     document.getElementById('mBox').innerHTML=
-      met('CPU',cpu,100,'%')+met('Memory',ram,ramT,' MB')+
-      `<div style="margin:4px 0 8px"><div style="font-size:10px;color:var(--tx3);margin-bottom:3px">CPU history (${cpuHistory.length} samples)</div><div class="spark">${spark}</div></div>`+
-      met('Uptime',up,3600,'',' ('+upStr+')')+
-      met('Peers',m.discovery_peers||0,10,'')+met('Tasks',m.open_tasks||0,50,'')+met('Chunks',m.chunks_stored||0,100,'');
+      met(t('cpu'),cpu,100,'%')+met(t('memory'),ram,ramT,' MB')+
+      `<div style="margin:4px 0 8px"><div style="font-size:10px;color:var(--tx3);margin-bottom:3px">${t('cpu_history')} (${cpuHistory.length} ${t('samples')})</div><div class="spark">${spark}</div></div>`+
+      met(t('uptime'),up,3600,'',' ('+upStr+')')+
+      met(t('peers'),m.discovery_peers||0,10,'')+met(t('tasks'),m.open_tasks||0,50,'')+met(t('chunks'),m.chunks_stored||0,100,'');
   }catch{}
 }
 function met(l,v,mx,u,ex){const p=Math.min(v/mx*100,100);
@@ -374,13 +445,13 @@ async function pKV(){
 async function kvP(){const k=document.getElementById('kK').value.trim(),v=document.getElementById('kV').value;
 if(!k)return;await af('/v1/kv/'+encodeURIComponent(k),{method:'PUT',body:v,headers:TK?{'Authorization':'Bearer '+TK}:{}});
 document.getElementById('kK').value='';document.getElementById('kV').value='';
-showAlert('KV: "'+k+'" saved','ok');pKV()}
-async function kvD(k){await af('/v1/kv/'+encodeURIComponent(k),{method:'DELETE'});showAlert('KV: "'+k+'" deleted','warn');pKV()}
+showAlert('KV: "'+k+'" '+t('kv_saved'),'ok');pKV()}
+async function kvD(k){await af('/v1/kv/'+encodeURIComponent(k),{method:'DELETE'});showAlert('KV: "'+k+'" '+t('kv_deleted'),'warn');pKV()}
 
 // Tasks
 async function runTask(){
   const f=document.getElementById('tF').value,inp=document.getElementById('tI').value;
-  if(!f)return;const el=document.getElementById('tR');el.textContent='Executing...';
+  if(!f)return;const el=document.getElementById('tR');el.textContent=t('executing');
   const r=await af('/v1/tasks',{method:'POST',body:JSON.stringify({command:f,input:inp})});
   if(r&&r.ok){
     const d=await r.json();const tid=d.task_id;
@@ -394,10 +465,10 @@ async function runTask(){
       if(rr&&rr.ok){const rd=await rr.json();
         const st=rd.status;const done=st?.completed||st==='completed';
         if(done){
-          const out=(rd.output_text!=null&&rd.output_text!=='')?rd.output_text:(rd.output_text===''?'(empty output)':(rd.result?.error||'completed ('+(rd.result?.duration_ms||0)+'ms)'));
+          const out=(rd.output_text!=null&&rd.output_text!=='')?rd.output_text:(rd.output_text===''?t('empty_output'):(rd.result?.error||t('completed')+' ('+(rd.result?.duration_ms||0)+'ms)'));
           el.innerHTML='<span style="color:var(--gn)">✓</span> '+esc(out);
           taskHistory[0].status='completed';taskHistory[0].output=out;
-          renderHistory();showAlert('Task "'+f+'" completed','ok');return;
+          renderHistory();showAlert(t('task_completed')+': "'+f+'"','ok');return;
         }
         if(st?.failed||st==='failed'){
           const err=rd.result?.error||'failed';
@@ -407,7 +478,7 @@ async function runTask(){
         }
       }
     }
-    el.innerHTML='<span style="color:var(--am)">⏳</span> Task queued — still processing';
+    el.innerHTML='<span style="color:var(--am)">⏳</span> '+t('still_processing');
     renderHistory();
   }else{
     const e=r?await r.text():'Connection failed';
@@ -418,13 +489,14 @@ async function runTask(){
 }
 
 function renderHistory(){
-  if(!taskHistory.length){document.getElementById('tHist').innerHTML='<div class="empty">No tasks yet</div>';return}
-  let t='<table><tr><th>Time</th><th>Function</th><th>Input</th><th>Status</th><th>Output</th></tr>';
+  if(!taskHistory.length){document.getElementById('tHist').innerHTML='<div class="empty">'+t('notasks')+'</div>';return}
+  let tb='<table><tr><th>'+t('time')+'</th><th>'+t('function_col')+'</th><th>'+t('input_col')+'</th><th>'+t('status')+'</th><th>'+t('output')+'</th></tr>';
   taskHistory.slice(0,20).forEach(h=>{
     const badge=h.status==='completed'?'badge-ok':h.status==='failed'?'badge-err':'badge-pend';
-    t+=`<tr><td>${h.time}</td><td>${esc(h.func)}</td><td>${esc((h.input||'').slice(0,20))}</td><td><span class="badge ${badge}">${h.status}</span></td><td>${esc((h.output||'').slice(0,30))}</td></tr>`;
+    const stxt=t(h.status)||h.status;
+    tb+=`<tr><td>${h.time}</td><td>${esc(h.func)}</td><td>${esc((h.input||'').slice(0,20))}</td><td><span class="badge ${badge}">${stxt}</span></td><td>${esc((h.output||'').slice(0,30))}</td></tr>`;
   });
-  document.getElementById('tHist').innerHTML=t+'</table>';
+  document.getElementById('tHist').innerHTML=tb+'</table>';
 }
 
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
