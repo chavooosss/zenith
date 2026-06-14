@@ -51,7 +51,7 @@ RUN cargo build --release -p zenith-node
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates
+    ca-certificates \
     curl \
     wget \
     && rm -rf /var/lib/apt/lists/*

@@ -394,7 +394,7 @@ async function runTask(){
       if(rr&&rr.ok){const rd=await rr.json();
         const st=rd.status;const done=st?.completed||st==='completed';
         if(done){
-          const out=(rd.output_text!=null&&rd.output_text!==''?rd.output_text:null)||rd.result?.error||'completed ('+( rd.result?.duration_ms||0)+'ms)';
+          const out=(rd.output_text!=null&&rd.output_text!=='')?rd.output_text:(rd.result?.error||'completed ('+(rd.result?.duration_ms||0)+'ms)');
           el.innerHTML='<span style="color:var(--gn)">✓</span> '+esc(out);
           taskHistory[0].status='completed';taskHistory[0].output=out;
           renderHistory();showAlert('Task "'+f+'" completed','ok');return;
