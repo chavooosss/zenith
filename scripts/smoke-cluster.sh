@@ -80,7 +80,7 @@ echo
 
 # --- 5. Task Submit ---
 echo "─── Task submission ────────────────────────────────"
-TRESP=$(acurl -X POST "$NODE1/v1/tasks" -H "Content-Type: application/json" -d '{"function":"ping","input":""}' 2>/dev/null || echo "")
+TRESP=$(acurl -X POST "$NODE1/v1/tasks" -H "Content-Type: application/json" -d '{"command":"ping","input":""}' 2>/dev/null || echo "")
 if echo "$TRESP" | grep -qE "task_id|id"; then
     ok "task submit başarılı"
 else
