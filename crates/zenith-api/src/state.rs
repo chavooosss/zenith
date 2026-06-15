@@ -47,6 +47,7 @@ pub struct ApiState {
     peer_registry: Option<Arc<zenith_net::PeerRegistry>>,
     kv_store: Option<Arc<zenith_system::KvStore>>,
     audit_logger: Option<Arc<zenith_enterprise::AuditLogger>>,
+    plugin_manager: Option<Arc<zenith_system::PluginManager>>,
     pipeline_executor: Option<PipelineExecutor>,
     tls_enabled: bool,
     /// Kayıtlı task fonksiyon isimleri.
@@ -81,6 +82,7 @@ impl ApiState {
             peer_registry: None,
             kv_store: None,
             audit_logger: None,
+            plugin_manager: None,
             pipeline_executor: None,
             tls_enabled: false,
             functions: vec![],
@@ -237,6 +239,16 @@ impl ApiState {
 
     pub fn audit_logger(&self) -> Option<Arc<zenith_enterprise::AuditLogger>> {
         self.audit_logger.clone()
+    }
+
+    #[must_use]
+    pub fn with_plugin_manager(mut self, pm: Arc<zenith_system::PluginManager>) -> Self {
+        self.plugin_manager = Some(pm);
+        self
+    }
+
+    pub fn plugin_manager(&self) -> Option<Arc<zenith_system::PluginManager>> {
+        self.plugin_manager.clone()
     }
 
     pub fn pipeline_executor(&self) -> Option<&PipelineExecutor> {

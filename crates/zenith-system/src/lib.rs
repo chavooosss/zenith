@@ -11,6 +11,7 @@ pub mod kv_store;
 mod metrics;
 mod monitor;
 pub mod phi_detector;
+pub mod plugin_manager;
 pub mod predictive_scheduler;
 pub mod reputation;
 pub mod task_scheduler;
@@ -29,6 +30,7 @@ pub use kv_store::{KvCommand, KvEntry, KvStore};
 pub use metrics::{MetricsSnapshot, SystemMetrics};
 pub use monitor::SystemMonitor;
 pub use phi_detector::{PhiDetector, SuspicionLevel};
+pub use plugin_manager::{PluginError, PluginInfo, PluginLoadResult, PluginManager};
 pub use predictive_scheduler::{
     LoadForecast, LoadPredictor, MetricSample, MetricsRingBuffer, PlacementDecision,
     PredictiveScheduler,

@@ -679,6 +679,78 @@ pub async fn kv_list(
 }
 
 // ---------------------------------------------------------------------------
+// Plugin Management
+// ---------------------------------------------------------------------------
+
+/// `POST /v1/plugins` — Yeni WASM plugin yükle.
+pub async fn upload_plugin(
+    State(state): State<ApiState>,
+    Json(req): Json<UploadPluginRequest>,
+) -> impl IntoResponse {
+    let Some(pm) = state.plugin_manager() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "plugin manager not configured"})),
+        )
+            .into_response();
+    };
+
+    match pm.load(&req.name, &req.description, &req.wasm_base64).await {
+        Ok(result) => Json(serde_json::json!(result)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /v1/plugins` — Yüklü plugin listesi.
+pub async fn list_plugins(State(state): State<ApiState>) -> impl IntoResponse {
+    let Some(pm) = state.plugin_manager() else {
+        return Json(serde_json::json!({"plugins": [], "count": 0})).into_response();
+    };
+
+    let plugins = pm.list().await;
+    Json(serde_json::json!({
+        "plugins": plugins,
+        "count": plugins.len(),
+    }))
+    .into_response()
+}
+
+/// `DELETE /v1/plugins/{name}` — Plugin sil.
+pub async fn delete_plugin(
+    State(state): State<ApiState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(pm) = state.plugin_manager() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "plugin manager not configured"})),
+        )
+            .into_response();
+    };
+
+    match pm.unload(&name).await {
+        Ok(()) => Json(serde_json::json!({"status": "ok", "removed": name})).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct UploadPluginRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub wasm_base64: String,
+}
+
+// ---------------------------------------------------------------------------
 // Audit logging (Enterprise)
 // ---------------------------------------------------------------------------
 
@@ -865,6 +937,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/kv", get(kv_list))
         .route("/v1/kv/{key}", get(kv_get).put(kv_put).delete(kv_delete))
         .route("/v1/audit", get(audit_logs))
+        .route("/v1/plugins", get(list_plugins).post(upload_plugin))
+        .route("/v1/plugins/{name}", axum::routing::delete(delete_plugin))
         .route("/v1/shutdown", post(shutdown_node))
         .layer(axum::middleware::from_fn(
             crate::rate_limit::rate_limit_middleware,

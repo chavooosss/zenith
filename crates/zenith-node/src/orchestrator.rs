@@ -481,6 +481,11 @@ impl NodeOrchestrator {
         let audit_logger = zenith_enterprise::AuditLogger::new(node_id.to_string());
         let api_state = api_state.with_audit_logger(Arc::clone(&audit_logger));
         info!(%node_id, "audit logger hazır");
+
+        // Plugin manager.
+        let plugin_manager = zenith_system::PluginManager::new();
+        let api_state = api_state.with_plugin_manager(Arc::clone(&plugin_manager));
+        info!(%node_id, "plugin manager hazır");
         // Fonksiyon listesini API'ye bağla.
         let functions = task_registry.list_functions().await;
         let api_state = api_state.with_functions(functions);

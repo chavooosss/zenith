@@ -12,6 +12,7 @@ tracing.workspace = true
 thiserror.workspace = true
 rusqlite = { version = "0.34", features = ["bundled"] }
 sha2 = "0.10"
+base64 = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
