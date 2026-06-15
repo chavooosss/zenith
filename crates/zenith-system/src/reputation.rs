@@ -437,7 +437,7 @@ mod tests {
     fn score_cannot_exceed_one() {
         let mut rep = NodeReputation::new(new_id());
         rep.score = 0.99;
-        rep.last_recovery = Instant::now() - Duration::from_secs(RECOVERY_INTERVAL_SECS * 10);
+        rep.last_recovery = Instant::now().checked_sub(Duration::from_secs(RECOVERY_INTERVAL_SECS * 10)).unwrap_or(Instant::now());
         rep.apply_recovery();
         assert!(rep.score <= 1.0);
     }
