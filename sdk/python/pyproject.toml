@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zenith-client"
+version = "0.1.0"
+description = "Python SDK for Zenith Grid OS — distributed computing platform"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.8"
+keywords = ["distributed", "grid", "computing", "zenith"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Topic :: System :: Distributed Computing",
+]
+
+# Sıfır bağımlılık! Sadece Python standart kütüphanesi.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/chavooosss/zenith"
+Documentation = "https://github.com/chavooosss/zenith/tree/main/sdk/python"
