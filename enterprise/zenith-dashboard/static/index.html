@@ -231,6 +231,16 @@ tr:hover td{background:var(--acs)}
     <div class="cd"><div class="cd-b t-hist" id="tHist"><div class="empty" id="i-notasks">No tasks yet</div></div></div>
   </div>
 
+  <div class="sec"><div class="sec-t" id="i-terminal">Terminal</div>
+    <div class="cd"><div class="cd-b" style="padding:0">
+      <div id="termOut" style="background:var(--bg);font-family:'DM Mono',monospace;font-size:12px;color:var(--tx2);padding:14px;height:240px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;border-bottom:1px solid var(--bd)"></div>
+      <div style="display:flex;align-items:center;padding:8px 14px;gap:8px">
+        <span style="color:var(--ac);font-family:'DM Mono',monospace;font-size:12px;font-weight:600">zenith&gt;</span>
+        <input id="termIn" class="inp" style="flex:1;border:none;background:transparent;padding:4px 0" placeholder="type a command (help for list)" onkeydown="if(event.key==='Enter')termExec()">
+      </div>
+    </div></div>
+  </div>
+
   <div class="footer" id="i-footer">Zenith Grid OS — Enterprise Dashboard · v2.0</div>
 </div>
 
@@ -260,7 +270,8 @@ const i18n={
     node_detail:'Node Detail',node_id:'Node ID',cpu_cores:'CPU Cores',disk:'Disk',
     os:'OS',arch:'Arch',features:'Features',cpu_usage:'CPU Usage',ram_usage:'RAM Usage',
     alert_online:'came online',alert_offline:'went offline',
-    kv_saved:'saved',kv_deleted:'deleted',task_submitted:'submitted',task_completed:'completed'
+    kv_saved:'saved',kv_deleted:'deleted',task_submitted:'submitted',task_completed:'completed',
+    terminal:'Terminal'
   },
   tr:{
     nodes:'Düğümler',cores:'Toplam Çekirdek',ram:'Toplam RAM',funcs:'Fonksiyonlar',kv:'KV Girişleri',
@@ -280,7 +291,8 @@ const i18n={
     node_detail:'Düğüm Detayı',node_id:'Düğüm ID',cpu_cores:'CPU Çekirdek',disk:'Disk',
     os:'İşletim Sistemi',arch:'Mimari',features:'Özellikler',cpu_usage:'CPU Kullanımı',ram_usage:'RAM Kullanımı',
     alert_online:'çevrimiçi oldu',alert_offline:'çevrimdışı oldu',
-    kv_saved:'kaydedildi',kv_deleted:'silindi',task_submitted:'gönderildi',task_completed:'tamamlandı'
+    kv_saved:'kaydedildi',kv_deleted:'silindi',task_submitted:'gönderildi',task_completed:'tamamlandı',
+    terminal:'Terminal'
   }
 };
 
@@ -295,7 +307,7 @@ function toggleLang(){
 
 function applyLang(){
   const ids=['nodes','cores','ram','funcs','kv','cluster','metrics','functions',
-    'execute','kvstore','history','footer'];
+    'execute','kvstore','history','footer','terminal'];
   ids.forEach(id=>{const el=document.getElementById('i-'+id);if(el)el.textContent=t(id)});
   const nt=document.getElementById('i-notasks');if(nt)nt.textContent=t('notasks');
   // Inputs
@@ -336,6 +348,16 @@ function closeModal(){document.getElementById('modalBg').classList.remove('show'
 // Connect
 function doConn(){API=document.getElementById('aUrl').value.replace(/\/$/,'');
 TK=document.getElementById('aTk').value;if(IV)clearInterval(IV);poll();IV=setInterval(poll,4000)}
+
+// Sayfa yüklenirken otomatik bağlan (API'den serve ediliyorsa)
+(function autoConnect(){
+  const loc=window.location;
+  if(loc.protocol.startsWith('http')){
+    document.getElementById('aUrl').value=loc.origin;
+    API=loc.origin;
+    setTimeout(()=>{poll();IV=setInterval(poll,4000)},500);
+  }
+})();
 
 async function poll(){await Promise.all([pNodes(),pFuncs(),pKV(),pMetrics()])}
 
@@ -497,6 +519,204 @@ function renderHistory(){
     tb+=`<tr><td>${h.time}</td><td>${esc(h.func)}</td><td>${esc((h.input||'').slice(0,20))}</td><td><span class="badge ${badge}">${stxt}</span></td><td>${esc((h.output||'').slice(0,30))}</td></tr>`;
   });
   document.getElementById('tHist').innerHTML=tb+'</table>';
+}
+
+// ═══════════════════════════════════════════════════
+// Web Terminal
+// ═══════════════════════════════════════════════════
+
+function termPrint(text,color){
+  const el=document.getElementById('termOut');
+  const span=document.createElement('span');
+  span.style.color=color||'var(--tx2)';
+  span.textContent=text+'\n';
+  el.appendChild(span);
+  el.scrollTop=el.scrollHeight;
+}
+
+async function termExec(){
+  const inp=document.getElementById('termIn');
+  const cmd=inp.value.trim();
+  inp.value='';
+  if(!cmd)return;
+
+  termPrint('zenith> '+cmd,'var(--ac)');
+
+  const parts=cmd.split(/\s+/);
+  const op=parts[0].toLowerCase();
+  const args=parts.slice(1);
+
+  try{
+    switch(op){
+      case 'help':
+        termPrint([
+          'Commands:',
+          '  run <func> [input]    — run a task and wait for result',
+          '  ping [target]         — ping shortcut',
+          '  calc <expr>           — calculator (e.g. calc 2+3*4)',
+          '  sha256 <data>         — SHA-256 hash',
+          '  sysinfo               — system information',
+          '  functions             — list available functions',
+          '  kv get <key>          — read KV value',
+          '  kv put <key> <value>  — write KV value',
+          '  kv del <key>          — delete KV entry',
+          '  kv list [prefix]      — list KV entries',
+          '  files list [prefix]   — list files',
+          '  files upload <path> <text> — upload text file',
+          '  files del <path>      — delete file',
+          '  cluster               — cluster status',
+          '  health                — node health',
+          '  plugins               — list plugins',
+          '  clear                 — clear terminal',
+          '  help                  — show this help'
+        ].join('\n'));
+        break;
+
+      case 'clear':
+        document.getElementById('termOut').innerHTML='';
+        break;
+
+      case 'run':
+        if(!args[0]){termPrint('Usage: run <function> [input]','var(--rd)');break}
+        await termRun(args[0],args.slice(1).join(' '));
+        break;
+
+      case 'ping':
+        await termRun('ping',args.join(' '));
+        break;
+
+      case 'calc':
+        await termRun('calc',args.join(' '));
+        break;
+
+      case 'sha256':
+        await termRun('sha256',args.join(' '));
+        break;
+
+      case 'sysinfo':
+        await termRun('sysinfo','');
+        break;
+
+      case 'echo':
+        await termRun('echo',args.join(' '));
+        break;
+
+      case 'functions':{
+        const r=await af('/v1/functions');
+        if(r&&r.ok){const d=await r.json();termPrint((d.functions||[]).join(', '))}
+        else termPrint('Failed to fetch functions','var(--rd)');
+        break}
+
+      case 'kv':
+        await termKV(args);
+        break;
+
+      case 'files':
+        await termFiles(args);
+        break;
+
+      case 'cluster':{
+        const r=await af('/v1/cluster');
+        if(r&&r.ok){const d=await r.json();
+          termPrint(`Nodes: ${d.alive_nodes}/${d.total_nodes} online`);
+          (d.nodes||[]).forEach(n=>{
+            const st=n.alive?'ONLINE':'OFFLINE';
+            const cpu=(n.load?.cpu_percent||0).toFixed(1);
+            termPrint(`  ${n.node_id.slice(0,8)}… ${st} cpu=${cpu}% ram=${n.load?.ram_used_mb||0}MB`);
+          });
+        }break}
+
+      case 'health':{
+        const r=await af('/v1/status');
+        if(r&&r.ok){const d=await r.json();
+          termPrint(`State: ${d.health?.state||'unknown'}`);
+          termPrint(`Uptime: ${d.health?.uptime_secs||0}s`);
+          termPrint(`Ready: ${d.health?.ready||false}`);
+        }break}
+
+      case 'plugins':{
+        const r=await af('/v1/plugins');
+        if(r&&r.ok){const d=await r.json();
+          if(!d.plugins?.length)termPrint('No plugins loaded');
+          else d.plugins.forEach(p=>termPrint(`  ${p.name} — ${p.description} (${p.size_bytes}B, ${p.call_count} calls)`));
+        }break}
+
+      default:
+        // Bilinmeyen komut — fonksiyon olarak çalıştırmayı dene
+        await termRun(op,args.join(' '));
+    }
+  }catch(e){
+    termPrint('Error: '+e.message,'var(--rd)');
+  }
+}
+
+async function termRun(func,input){
+  termPrint('Executing '+func+'...','var(--tx3)');
+  const r=await af('/v1/tasks',{method:'POST',body:JSON.stringify({command:func,input:input||''})});
+  if(!r||!r.ok){termPrint('Submit failed','var(--rd)');return}
+  const d=await r.json();const tid=d.task_id;
+  // Poll for result
+  for(let i=0;i<15;i++){
+    await new Promise(ok=>setTimeout(ok,500));
+    const rr=await af('/v1/tasks/'+tid);
+    if(rr&&rr.ok){const rd=await rr.json();
+      const st=rd.status;
+      if(st?.completed||st==='completed'){
+        const out=rd.output_text||'(empty output)';
+        termPrint(out,'var(--gn)');return;
+      }
+      if(st?.failed||st==='failed'){
+        termPrint('Failed: '+(rd.result?.error||'unknown'),'var(--rd)');return;
+      }
+    }
+  }
+  termPrint('Timeout — task still processing','var(--am)');
+}
+
+async function termKV(args){
+  const sub=args[0]?.toLowerCase();
+  if(sub==='get'&&args[1]){
+    const r=await af('/v1/kv/'+encodeURIComponent(args[1]));
+    if(r&&r.ok){const d=await r.json();termPrint(d.value||'(null)')}
+    else termPrint('Key not found','var(--rd)');
+  }else if(sub==='put'&&args[1]&&args[2]){
+    await af('/v1/kv/'+encodeURIComponent(args[1]),{method:'PUT',body:args.slice(2).join(' '),headers:TK?{'Authorization':'Bearer '+TK}:{}});
+    termPrint('OK','var(--gn)');pKV();
+  }else if((sub==='del'||sub==='delete')&&args[1]){
+    await af('/v1/kv/'+encodeURIComponent(args[1]),{method:'DELETE'});
+    termPrint('Deleted','var(--gn)');pKV();
+  }else if(sub==='list'){
+    const prefix=args[1]||'';
+    const r=await af('/v1/kv?prefix='+encodeURIComponent(prefix));
+    if(r&&r.ok){const d=await r.json();
+      if(!d.entries?.length)termPrint('No entries');
+      else d.entries.forEach(e=>termPrint(`  ${e.key} = ${e.value}`));
+    }
+  }else{
+    termPrint('Usage: kv get|put|del|list <key> [value]','var(--rd)');
+  }
+}
+
+async function termFiles(args){
+  const sub=args[0]?.toLowerCase();
+  if(sub==='list'){
+    const prefix=args[1]||'';
+    const r=await af('/v1/files?prefix='+encodeURIComponent(prefix));
+    if(r&&r.ok){const d=await r.json();
+      if(!d.files?.length)termPrint('No files');
+      else d.files.forEach(f=>termPrint(`  ${f.path}  ${f.size}B  ${f.chunk_keys?.length||0} chunks  ${f.checksum?.slice(0,12)}…`));
+    }
+  }else if(sub==='upload'&&args[1]&&args[2]){
+    const path=args[1];const content=args.slice(2).join(' ');
+    const r=await af('/v1/files/'+encodeURIComponent(path),{method:'PUT',body:content,headers:{'Content-Type':'text/plain',...(TK?{'Authorization':'Bearer '+TK}:{})}});
+    if(r&&r.ok){const d=await r.json();termPrint(`Uploaded: ${d.path} (${d.size}B, ${d.chunks} chunks)`,'var(--gn)')}
+    else termPrint('Upload failed','var(--rd)');
+  }else if((sub==='del'||sub==='delete')&&args[1]){
+    await af('/v1/files/'+encodeURIComponent(args[1]),{method:'DELETE'});
+    termPrint('Deleted','var(--gn)');
+  }else{
+    termPrint('Usage: files list|upload|del <path> [content]','var(--rd)');
+  }
 }
 
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
