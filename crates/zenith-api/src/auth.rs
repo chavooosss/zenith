@@ -127,7 +127,36 @@ pub async fn require_auth(
 
     // Token'ı doğrula.
     match validate_token(token, &secret) {
-        Ok(_claims) => next.run(request).await,
+        Ok(claims) => {
+            // RBAC kontrolü — scope'tan rol belirle, endpoint'e erişim izni kontrol et.
+            let role = zenith_enterprise::highest_role(&claims.scope);
+            let method = request.method().as_str();
+            let path = request.uri().path();
+
+            match zenith_enterprise::check_access(role, method, path) {
+                zenith_enterprise::AccessResult::Allowed => next.run(request).await,
+                zenith_enterprise::AccessResult::Denied {
+                    role,
+                    required,
+                    endpoint,
+                } => {
+                    warn!(
+                        %role, ?required, %endpoint,
+                        "RBAC erişim reddedildi"
+                    );
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error": "access denied",
+                            "role": role.as_str(),
+                            "required": format!("{:?}", required),
+                            "endpoint": endpoint
+                        })),
+                    )
+                        .into_response()
+                }
+            }
+        }
         Err(e) => {
             warn!(error = %e, "jwt validation failed");
             (

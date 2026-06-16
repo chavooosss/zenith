@@ -72,6 +72,9 @@ pub struct FileStore {
     /// Dosya metadata'ları — path → metadata eşlemesi.
     metadata: RwLock<HashMap<String, FileMetadata>>,
 
+    /// Dosya verileri — path → raw bytes (indirme için).
+    data: RwLock<HashMap<String, Vec<u8>>>,
+
     /// Maksimum dosya boyutu (varsayılan: 100MB).
     max_file_size: u64,
 }
@@ -126,6 +129,7 @@ impl FileStore {
     pub fn new(max_file_size: u64) -> Arc<Self> {
         Arc::new(Self {
             metadata: RwLock::new(HashMap::new()),
+            data: RwLock::new(HashMap::new()),
             max_file_size,
         })
     }
@@ -210,6 +214,12 @@ impl FileStore {
             .await
             .insert(path.to_string(), metadata);
 
+        // Gerçek veriyi de sakla (indirme için).
+        self.data
+            .write()
+            .await
+            .insert(path.to_string(), data.to_vec());
+
         info!(
             path,
             size = data.len(),
@@ -225,11 +235,15 @@ impl FileStore {
         })
     }
 
-    /// Dosya indir — parçaları topla ve birleştir.
-    ///
-    /// Not: Bu basitleştirilmiş versiyon metadata döner.
-    /// Gerçek implementasyonda chunk store'dan parçalar
-    /// toplanıp erasure decode yapılır.
+    /// Dosya indir — gerçek veriyi döner.
+    pub async fn download(&self, path: &str) -> Result<Vec<u8>, FileError> {
+        let data = self.data.read().await;
+        data.get(path)
+            .cloned()
+            .ok_or_else(|| FileError::NotFound(path.to_string()))
+    }
+
+    /// Dosya metadata'sını al.
     pub async fn get_metadata(&self, path: &str) -> Result<FileMetadata, FileError> {
         let meta = self.metadata.read().await;
         meta.get(path)
@@ -237,11 +251,11 @@ impl FileStore {
             .ok_or_else(|| FileError::NotFound(path.to_string()))
     }
 
-    /// Dosya sil — metadata ve chunk'ları kaldır.
+    /// Dosya sil — metadata ve veriyi kaldır.
     pub async fn delete(&self, path: &str) -> Result<FileMetadata, FileError> {
-        let mut meta = self.metadata.write().await;
-        meta.remove(path)
-            .ok_or_else(|| FileError::NotFound(path.to_string()))
+        let meta = self.metadata.write().await.remove(path);
+        self.data.write().await.remove(path);
+        meta.ok_or_else(|| FileError::NotFound(path.to_string()))
     }
 
     /// Tüm dosyaları listele.

@@ -341,6 +341,22 @@ pub async fn submit_task(
     tracker.track(&task).await;
     queue.push(task).await;
 
+    // Audit log.
+    if let Some(audit) = state.audit_logger() {
+        audit
+            .log(
+                zenith_enterprise::AuditAction::TaskSubmit {
+                    task_id: task_id.to_string(),
+                    command: req.command.clone(),
+                },
+                "api",
+                Some("token-user"),
+                "POST /v1/tasks",
+                202,
+            )
+            .await;
+    }
+
     (
         StatusCode::ACCEPTED,
         Json(SubmitTaskResponse {
@@ -631,6 +647,20 @@ pub async fn kv_put(
     };
     // Şimdilik direkt uygula — Raft entegrasyonu sonra eklenecek.
     store.apply(&cmd, 0).await;
+
+    // Audit log.
+    if let Some(audit) = state.audit_logger() {
+        audit
+            .log(
+                zenith_enterprise::AuditAction::KvPut { key: key.clone() },
+                "api",
+                Some("token-user"),
+                &format!("PUT /v1/kv/{}", key),
+                200,
+            )
+            .await;
+    }
+
     Json(serde_json::json!({"status": "ok", "key": key})).into_response()
 }
 
@@ -648,6 +678,20 @@ pub async fn kv_delete(
     };
     let cmd = zenith_system::KvCommand::Delete { key: key.clone() };
     store.apply(&cmd, 0).await;
+
+    // Audit log.
+    if let Some(audit) = state.audit_logger() {
+        audit
+            .log(
+                zenith_enterprise::AuditAction::KvDelete { key: key.clone() },
+                "api",
+                Some("token-user"),
+                &format!("DELETE /v1/kv/{}", key),
+                200,
+            )
+            .await;
+    }
+
     Json(serde_json::json!({"status": "deleted", "key": key})).into_response()
 }
 
