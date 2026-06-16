@@ -679,6 +679,112 @@ pub async fn kv_list(
 }
 
 // ---------------------------------------------------------------------------
+// Distributed File System
+// ---------------------------------------------------------------------------
+
+/// `PUT /v1/files/{path}` — Dosya yükle.
+/// Body: raw bytes (dosya içeriği).
+pub async fn upload_file(
+    State(state): State<ApiState>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let Some(fs) = state.file_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "file store not configured"})),
+        )
+            .into_response();
+    };
+
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+
+    match fs.upload(&path, &body, content_type).await {
+        Ok(result) => Json(serde_json::json!(result)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /v1/files/{path}` — Dosya metadata'sı al.
+pub async fn get_file(
+    State(state): State<ApiState>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(fs) = state.file_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "file store not configured"})),
+        )
+            .into_response();
+    };
+
+    match fs.get_metadata(&path).await {
+        Ok(meta) => Json(serde_json::json!(meta)).into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+        )
+            .into_response(),
+    }
+}
+
+/// `DELETE /v1/files/{path}` — Dosya sil.
+pub async fn delete_file(
+    State(state): State<ApiState>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(fs) = state.file_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "file store not configured"})),
+        )
+            .into_response();
+    };
+
+    match fs.delete(&path).await {
+        Ok(_) => Json(serde_json::json!({"status": "ok", "deleted": path})).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /v1/files` — Dosya listesi.
+pub async fn list_files(
+    State(state): State<ApiState>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let Some(fs) = state.file_store() else {
+        return Json(serde_json::json!({"files": [], "count": 0})).into_response();
+    };
+
+    let files = if let Some(prefix) = params.get("prefix") {
+        fs.list_prefix(prefix).await
+    } else {
+        fs.list().await
+    };
+
+    let total_size = fs.total_size().await;
+
+    Json(serde_json::json!({
+        "files": files,
+        "count": files.len(),
+        "total_size_bytes": total_size,
+    }))
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Plugin Management
 // ---------------------------------------------------------------------------
 
@@ -939,6 +1045,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/audit", get(audit_logs))
         .route("/v1/plugins", get(list_plugins).post(upload_plugin))
         .route("/v1/plugins/{name}", axum::routing::delete(delete_plugin))
+        .route("/v1/files", get(list_files))
+        .route(
+            "/v1/files/{path}",
+            get(get_file).put(upload_file).delete(delete_file),
+        )
         .route("/v1/shutdown", post(shutdown_node))
         .layer(axum::middleware::from_fn(
             crate::rate_limit::rate_limit_middleware,

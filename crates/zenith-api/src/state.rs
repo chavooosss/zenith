@@ -48,6 +48,7 @@ pub struct ApiState {
     kv_store: Option<Arc<zenith_system::KvStore>>,
     audit_logger: Option<Arc<zenith_enterprise::AuditLogger>>,
     plugin_manager: Option<Arc<zenith_system::PluginManager>>,
+    file_store: Option<Arc<zenith_system::FileStore>>,
     pipeline_executor: Option<PipelineExecutor>,
     tls_enabled: bool,
     /// Kayıtlı task fonksiyon isimleri.
@@ -83,6 +84,7 @@ impl ApiState {
             kv_store: None,
             audit_logger: None,
             plugin_manager: None,
+            file_store: None,
             pipeline_executor: None,
             tls_enabled: false,
             functions: vec![],
@@ -249,6 +251,16 @@ impl ApiState {
 
     pub fn plugin_manager(&self) -> Option<Arc<zenith_system::PluginManager>> {
         self.plugin_manager.clone()
+    }
+
+    #[must_use]
+    pub fn with_file_store(mut self, fs: Arc<zenith_system::FileStore>) -> Self {
+        self.file_store = Some(fs);
+        self
+    }
+
+    pub fn file_store(&self) -> Option<Arc<zenith_system::FileStore>> {
+        self.file_store.clone()
     }
 
     pub fn pipeline_executor(&self) -> Option<&PipelineExecutor> {

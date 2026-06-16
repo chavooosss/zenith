@@ -486,6 +486,11 @@ impl NodeOrchestrator {
         let plugin_manager = zenith_system::PluginManager::new();
         let api_state = api_state.with_plugin_manager(Arc::clone(&plugin_manager));
         info!(%node_id, "plugin manager hazır");
+
+        // Distributed file store (100MB limit per file).
+        let file_store = zenith_system::FileStore::new(100 * 1024 * 1024);
+        let api_state = api_state.with_file_store(Arc::clone(&file_store));
+        info!(%node_id, "file store hazır");
         // Fonksiyon listesini API'ye bağla.
         let functions = task_registry.list_functions().await;
         let api_state = api_state.with_functions(functions);
