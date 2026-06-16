@@ -645,6 +645,15 @@ pub async fn kv_put(
         key: key.clone(),
         value: body.to_vec(),
     };
+    // Validasyon — key ve value kontrol et.
+    if let Err(e) = zenith_system::KvStore::validate(&key, &body) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response();
+    }
+
     // Şimdilik direkt uygula — Raft entegrasyonu sonra eklenecek.
     store.apply(&cmd, 0).await;
 

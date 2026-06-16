@@ -80,6 +80,27 @@ impl KvStore {
         })
     }
 
+    /// Key ve value validasyonu.
+    ///
+    /// Kurallar:
+    /// - Key: max 256 byte, boş olamaz, kontrol karakteri içeremez
+    /// - Value: max 1MB (1_048_576 byte)
+    pub fn validate(key: &str, value: &[u8]) -> Result<(), String> {
+        if key.is_empty() {
+            return Err("key cannot be empty".to_string());
+        }
+        if key.len() > 256 {
+            return Err(format!("key too long ({} bytes, max 256)", key.len()));
+        }
+        if key.chars().any(|c| c.is_control()) {
+            return Err("key contains control characters".to_string());
+        }
+        if value.len() > 1_048_576 {
+            return Err(format!("value too large ({} bytes, max 1MB)", value.len()));
+        }
+        Ok(())
+    }
+
     /// Raft commit sonrası komutu uygula.
     pub async fn apply(&self, cmd: &KvCommand, revision: u64) {
         match cmd {
