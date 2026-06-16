@@ -63,28 +63,105 @@ pub enum KvEvent {
 }
 
 /// Distributed key-value store.
+///
+/// İki modda çalışır:
+/// - In-memory: `new()` — test ve geçici kullanım
+/// - Persistent: `open(path)` — SQLite ile diske yazar
 #[derive(Debug)]
 pub struct KvStore {
     data: RwLock<HashMap<String, KvEntry>>,
     event_tx: broadcast::Sender<KvEvent>,
+    /// SQLite bağlantısı (persistent mod).
+    db: Option<std::sync::Mutex<rusqlite::Connection>>,
 }
 
 impl KvStore {
-    /// Yeni boş KV store oluştur.
+    /// Yeni boş KV store oluştur (in-memory — restart'ta kaybolur).
     #[must_use]
     pub fn new() -> Arc<Self> {
         let (event_tx, _) = broadcast::channel(256);
         Arc::new(Self {
             data: RwLock::new(HashMap::new()),
             event_tx,
+            db: None,
         })
     }
 
-    /// Key ve value validasyonu.
+    /// Persistent KV store aç — SQLite ile diske yazar.
     ///
-    /// Kurallar:
-    /// - Key: max 256 byte, boş olamaz, kontrol karakteri içeremez
-    /// - Value: max 1MB (1_048_576 byte)
+    /// Mevcut veriler disk'ten yüklenir.
+    /// Her put/delete otomatik olarak disk'e yazılır.
+    pub fn open(path: &std::path::Path) -> Result<Arc<Self>, String> {
+        let conn =
+            rusqlite::Connection::open(path).map_err(|e| format!("kv sqlite open error: {e}"))?;
+
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("kv pragma error: {e}"))?;
+
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS kv (
+                key       TEXT PRIMARY KEY,
+                value     BLOB NOT NULL,
+                revision  INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .map_err(|e| format!("kv table create error: {e}"))?;
+
+        // Mevcut verileri yükle.
+        let mut data = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT key, value, revision, created_at FROM kv")
+                .map_err(|e| format!("kv prepare error: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(KvEntry {
+                        key: row.get(0)?,
+                        value: row.get(1)?,
+                        revision: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })
+                .map_err(|e| format!("kv query error: {e}"))?;
+            for entry in rows.flatten() {
+                data.insert(entry.key.clone(), entry);
+            }
+        }
+
+        let count = data.len();
+        tracing::info!(path = %path.display(), count, "kv store açıldı (persistent)");
+
+        let (event_tx, _) = broadcast::channel(256);
+        Ok(Arc::new(Self {
+            data: RwLock::new(data),
+            event_tx,
+            db: Some(std::sync::Mutex::new(conn)),
+        }))
+    }
+
+    /// SQLite'a yaz (varsa).
+    fn persist_put(&self, key: &str, value: &[u8], revision: u64, created_at: u64) {
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO kv (key, value, revision, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![key, value, revision, created_at],
+                );
+            }
+        }
+    }
+
+    /// SQLite'dan sil (varsa).
+    fn persist_delete(&self, key: &str) {
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute("DELETE FROM kv WHERE key = ?1", rusqlite::params![key]);
+            }
+        }
+    }
+
+    /// Key ve value validasyonu.
     pub fn validate(key: &str, value: &[u8]) -> Result<(), String> {
         if key.is_empty() {
             return Err("key cannot be empty".to_string());
@@ -105,13 +182,15 @@ impl KvStore {
     pub async fn apply(&self, cmd: &KvCommand, revision: u64) {
         match cmd {
             KvCommand::Put { key, value } => {
+                let created_at = zenith_core::now_epoch_millis();
                 let entry = KvEntry {
                     key: key.clone(),
                     value: value.clone(),
                     revision,
-                    created_at: zenith_core::now_epoch_millis(),
+                    created_at,
                 };
                 self.data.write().await.insert(key.clone(), entry);
+                self.persist_put(key, value, revision, created_at);
                 let _ = self.event_tx.send(KvEvent::Put {
                     key: key.clone(),
                     value: value.clone(),
@@ -121,6 +200,7 @@ impl KvStore {
             }
             KvCommand::Delete { key } => {
                 self.data.write().await.remove(key);
+                self.persist_delete(key);
                 let _ = self.event_tx.send(KvEvent::Delete {
                     key: key.clone(),
                     revision,

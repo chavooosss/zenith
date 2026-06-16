@@ -478,7 +478,16 @@ impl NodeOrchestrator {
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
 
         // KV store — distributed key-value.
-        let kv_store = zenith_system::KvStore::new();
+        // KV store — SQLite ile kalıcı depolama.
+        let kv_path = std::path::PathBuf::from("/data/kv.db");
+        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
+            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
+                zenith_system::KvStore::new()
+            })
+        } else {
+            zenith_system::KvStore::new()
+        };
         let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
         info!(%node_id, "kv store hazır");
 
