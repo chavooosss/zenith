@@ -187,8 +187,7 @@ impl FileStore {
             .collect();
 
         // Parça boyutlarını hesapla (metadata için).
-        let _actual_chunks: usize =
-            num_chunks.min(data.len().div_ceil(chunk_size.max(1)));
+        let _actual_chunks: usize = num_chunks.min(data.len().div_ceil(chunk_size.max(1)));
 
         // Adım 7: Metadata oluştur ve kaydet.
         let now = std::time::SystemTime::now()
