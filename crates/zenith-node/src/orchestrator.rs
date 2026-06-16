@@ -478,7 +478,7 @@ impl NodeOrchestrator {
         info!(%node_id, "kv store hazır");
 
         // Audit logger — enterprise feature.
-        let audit_logger = zenith_enterprise::AuditLogger::new(node_id.to_string());
+        let audit_logger = zenith_enterprise::AuditLogger::new(1000);
         let api_state = api_state.with_audit_logger(Arc::clone(&audit_logger));
         info!(%node_id, "audit logger hazır");
 

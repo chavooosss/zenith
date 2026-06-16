@@ -262,8 +262,8 @@ pub async fn register_builtins(registry: &TaskRegistry) {
                  CPU Cores: {}\n\
                  RAM:       {} MB\n\
                  Disk:      {} MB\n\
-                 Features:  {}",
-                cap.os, cap.arch, cap.cpu_cores, cap.ram_mb, cap.disk_mb, cap.features.0
+                 Features:  {:?}",
+                cap.os, cap.arch, cap.cpu_cores, cap.ram_mb, cap.disk_mb, cap.features
             )
             .into_bytes())
         })
@@ -415,23 +415,24 @@ pub async fn register_builtins(registry: &TaskRegistry) {
     debug!("built-in task fonksiyonları kaydedildi");
 }
 
-/// Unix timestamp → basit tarih formatı (chrono olmadan).
+/// Unix timestamp → doğru ISO 8601 formatı (Howard Hinnant algoritması).
 fn chrono_format(secs: u64) -> String {
-    // Basit UTC format — tam doğruluk gerekli değil.
-    let days = secs / 86400;
-    let time_secs = secs % 86400;
-    let hours = time_secs / 3600;
-    let mins = (time_secs % 3600) / 60;
-    let s = time_secs % 60;
-    // Epoch'tan gün sayısı → yaklaşık tarih
-    let year = 1970 + (days / 365);
-    let day_of_year = days % 365;
-    let month = day_of_year / 30 + 1;
-    let day = day_of_year % 30 + 1;
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        year, month, day, hours, mins, s
-    )
+    let s = (secs % 60) as u32;
+    let m = ((secs / 60) % 60) as u32;
+    let h = ((secs / 3600) % 24) as u32;
+    let days = (secs / 86400) as i64;
+    // Civil calendar dönüşümü — artık yıllar dahil.
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if mo <= 2 { y + 1 } else { y };
+    format!("{year:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 /// Basit HTTP GET — curl kullanır.

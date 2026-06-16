@@ -183,15 +183,12 @@ impl FileStore {
         // Burada dosyayı eşit parçalara bölüyoruz.
         // API katmanında erasure coding uygulanabilir.
         let num_chunks = 9usize; // 5 data + 4 parity ile uyumlu
-        let chunk_size = data.len().div_ceil(num_chunks);
+        let _chunk_size = data.len().div_ceil(num_chunks);
 
         // Adım 6: Her parçaya benzersiz ID ver.
         let chunk_keys: Vec<String> = (0..num_chunks)
             .map(|i| format!("file:{}:shard:{}", path, i))
             .collect();
-
-        // Parça boyutlarını hesapla (metadata için).
-        let _actual_chunks: usize = num_chunks.min(data.len().div_ceil(chunk_size.max(1)));
 
         // Adım 7: Metadata oluştur ve kaydet.
         let now = std::time::SystemTime::now()
