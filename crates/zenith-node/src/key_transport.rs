@@ -256,6 +256,7 @@ impl ComposedKeyHandler {
         cluster_registry: Option<Arc<zenith_system::ClusterRegistry>>,
         task_registry: Option<Arc<crate::task_registry::TaskRegistry>>,
         task_state_view: Option<Arc<zenith_system::TaskStateView>>,
+        plugin_manager: Option<Arc<zenith_system::PluginManager>>,
     ) -> Arc<Self> {
         let mut executor = TaskExecutor::new(
             local_id,
@@ -268,6 +269,9 @@ impl ComposedKeyHandler {
         }
         if let Some(registry) = task_registry {
             executor = executor.with_registry(registry);
+        }
+        if let Some(pm) = plugin_manager {
+            executor = executor.with_plugin_manager(pm);
         }
         Arc::new(Self {
             distributor,

@@ -921,11 +921,13 @@ pub async fn audit_logs(
     let user_filter = params.get("user");
     let action_filter = params.get("action");
 
-    let entries = logger.get_entries(
-        Some(limit),
-        user_filter.map(|s| s.as_str()),
-        action_filter.map(|s| s.as_str()),
-    ).await;
+    let entries = logger
+        .get_entries(
+            Some(limit),
+            user_filter.map(|s| s.as_str()),
+            action_filter.map(|s| s.as_str()),
+        )
+        .await;
 
     Json(serde_json::json!({
         "count": entries.len(),

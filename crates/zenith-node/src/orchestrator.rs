@@ -133,6 +133,10 @@ impl NodeOrchestrator {
         let task_registry = TaskRegistry::new();
         let task_state_view = zenith_system::TaskStateView::new();
         register_builtins(&task_registry).await;
+
+        // Plugin manager — WASM plugin'lerini yönetir.
+        let plugin_manager = zenith_system::PluginManager::new();
+
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
             node_id,
             self.ctx.node_info(),
@@ -145,6 +149,7 @@ impl NodeOrchestrator {
             Some(Arc::clone(&cluster_registry)),
             Some(Arc::clone(&task_registry)),
             Some(Arc::clone(&task_state_view)),
+            Some(Arc::clone(&plugin_manager)),
         );
 
         // Node capability'sini tespit et — discovery announce'a eklenecek.
@@ -483,7 +488,6 @@ impl NodeOrchestrator {
         info!(%node_id, "audit logger hazır");
 
         // Plugin manager.
-        let plugin_manager = zenith_system::PluginManager::new();
         let api_state = api_state.with_plugin_manager(Arc::clone(&plugin_manager));
         info!(%node_id, "plugin manager hazır");
 

@@ -40,6 +40,7 @@ pub struct TaskExecutor {
     transport: WireTransport,
     tracker: Option<Arc<TaskTracker>>,
     registry: Option<Arc<crate::task_registry::TaskRegistry>>,
+    plugin_manager: Option<Arc<zenith_system::PluginManager>>,
     inner: DefaultMessageHandler,
 }
 
@@ -58,6 +59,7 @@ impl TaskExecutor {
             transport,
             tracker: None,
             registry: None,
+            plugin_manager: None,
             inner: DefaultMessageHandler::new(),
         }
     }
@@ -73,6 +75,13 @@ impl TaskExecutor {
     #[must_use]
     pub fn with_registry(mut self, registry: Arc<crate::task_registry::TaskRegistry>) -> Self {
         self.registry = Some(registry);
+        self
+    }
+
+    /// PluginManager ayarlar — WASM plugin'lerini çalıştırır.
+    #[must_use]
+    pub fn with_plugin_manager(mut self, pm: Arc<zenith_system::PluginManager>) -> Self {
+        self.plugin_manager = Some(pm);
         self
     }
 }
@@ -102,6 +111,7 @@ impl MessageHandler for TaskExecutor {
                 let transport = self.transport.clone();
                 let tracker = self.tracker.clone();
                 let registry = self.registry.clone();
+                let plugin_manager = self.plugin_manager.clone();
                 let origin = task.origin;
 
                 tokio::spawn(async move {
@@ -114,6 +124,7 @@ impl MessageHandler for TaskExecutor {
                         transport,
                         tracker,
                         registry,
+                        plugin_manager,
                         fence_token,
                     )
                     .await;
@@ -159,6 +170,7 @@ async fn execute_task(
     transport: WireTransport,
     tracker: Option<Arc<TaskTracker>>,
     registry: Option<Arc<crate::task_registry::TaskRegistry>>,
+    plugin_manager: Option<Arc<zenith_system::PluginManager>>,
     fence_token: Option<Vec<u8>>,
 ) {
     let task_id = task.id;
@@ -174,10 +186,11 @@ async fn execute_task(
 
     // Execution'ı ayrı task'ta spawn et — abort handle ile iptal edilebilir.
     let reg = registry.clone();
+    let pm = plugin_manager.clone();
     let cmd = task.command.clone();
     let exec_handle = tokio::spawn(async move {
         if let Some(reg) = &reg {
-            run_with_registry(reg, &cmd).await
+            run_with_registry(reg, pm.as_ref(), &cmd).await
         } else {
             run_command(&cmd).await
         }
@@ -251,12 +264,13 @@ async fn execute_task(
     }
 }
 
-/// Registry üzerinden fonksiyon adına göre çalıştır.
+/// Registry + Plugin üzerinden fonksiyon adına göre çalıştır.
 ///
-/// Komut formatı: "fonksiyon_adı [input]"
-/// Örn: "sha256 hello", "ping", "echo test data"
+/// Önce registry'de arar, bulamazsa plugin'lerde arar.
+/// Plugin varsa WASM sandbox'ta çalıştırır.
 async fn run_with_registry(
     registry: &crate::task_registry::TaskRegistry,
+    plugin_manager: Option<&Arc<zenith_system::PluginManager>>,
     command: &[u8],
 ) -> (Vec<u8>, Option<String>) {
     let cmd = match std::str::from_utf8(command) {
@@ -270,10 +284,42 @@ async fn run_with_registry(
         None => (cmd, vec![]),
     };
 
-    match registry.execute(func_name, input).await {
-        Ok(output) => (output, None),
-        Err(e) => (vec![], Some(e)),
+    // 1. Önce registry'de ara (built-in fonksiyonlar).
+    match registry.execute(func_name, input.clone()).await {
+        Ok(output) => return (output, None),
+        Err(e) => {
+            // Fonksiyon bulunamadı → plugin'lerde ara.
+            if !e.contains("not found") && !e.contains("bulunamadı") {
+                return (vec![], Some(e));
+            }
+        }
     }
+
+    // 2. Plugin'lerde ara.
+    if let Some(pm) = plugin_manager {
+        if let Some(wasm_bytes) = pm.get_wasm(func_name).await {
+            info!(func_name, "plugin WASM çalıştırılıyor");
+            let start = std::time::Instant::now();
+
+            match crate::wasm_sandbox::WasmSandbox::new() {
+                Ok(sandbox) => {
+                    let timeout = std::time::Duration::from_secs(30);
+                    match sandbox.execute(&wasm_bytes, &input, timeout, 64).await {
+                        Ok(output) => {
+                            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+                            pm.record_execution(func_name, duration_ms).await;
+                            return (output, None);
+                        }
+                        Err(e) => return (vec![], Some(format!("plugin error: {e}"))),
+                    }
+                }
+                Err(e) => return (vec![], Some(format!("wasm sandbox error: {e}"))),
+            }
+        }
+    }
+
+    // 3. Ne registry'de ne plugin'de → hata.
+    (vec![], Some(format!("fonksiyon bulunamadı: {func_name}")))
 }
 
 /// Komutu çalıştır — (output, error) döndür.
@@ -326,7 +372,7 @@ mod tests {
         let (out, err) = run_command(b"version").await;
         assert!(!out.is_empty());
         assert!(err.is_none());
-        let s = String::from_utf8(out).unwrap();
+        let s = String::from_utf8(out).unwrap_or_default();
         assert!(s.contains("zenith-node"));
     }
 
