@@ -780,6 +780,54 @@ pub async fn get_file(
     }
 }
 
+/// `GET /v1/files/{path}/download` — Dosya indir (gerçek veri).
+pub async fn download_file(
+    State(state): State<ApiState>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let Some(fs) = state.file_store() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "file store not configured"})),
+        )
+            .into_response();
+    };
+
+    // Metadata al (content-type için).
+    let content_type = match fs.get_metadata(&path).await {
+        Ok(meta) => meta.content_type,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+            )
+                .into_response();
+        }
+    };
+
+    // Gerçek veriyi al.
+    match fs.download(&path).await {
+        Ok(data) => {
+            let headers = [
+                (axum::http::header::CONTENT_TYPE, content_type),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!(
+                        "attachment; filename=\"{}\"",
+                        path.rsplit("/").next().unwrap_or(&path)
+                    ),
+                ),
+            ];
+            (headers, data).into_response()
+        }
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+        )
+            .into_response(),
+    }
+}
+
 /// `DELETE /v1/files/{path}` — Dosya sil.
 pub async fn delete_file(
     State(state): State<ApiState>,
@@ -1090,6 +1138,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/plugins", get(list_plugins).post(upload_plugin))
         .route("/v1/plugins/{name}", axum::routing::delete(delete_plugin))
         .route("/v1/files", get(list_files))
+        .route("/v1/files/{path}/download", get(download_file))
         .route(
             "/v1/files/{path}",
             get(get_file).put(upload_file).delete(delete_file),
