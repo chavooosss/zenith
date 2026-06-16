@@ -350,7 +350,7 @@ pub async fn submit_task(
                     command: req.command.clone(),
                 },
                 "api",
-                Some("token-user"),
+                Some("authenticated-user"),
                 "POST /v1/tasks",
                 202,
             )
@@ -663,7 +663,7 @@ pub async fn kv_put(
             .log(
                 zenith_enterprise::AuditAction::KvPut { key: key.clone() },
                 "api",
-                Some("token-user"),
+                Some("authenticated-user"),
                 &format!("PUT /v1/kv/{}", key),
                 200,
             )
@@ -694,7 +694,7 @@ pub async fn kv_delete(
             .log(
                 zenith_enterprise::AuditAction::KvDelete { key: key.clone() },
                 "api",
-                Some("token-user"),
+                Some("authenticated-user"),
                 &format!("DELETE /v1/kv/{}", key),
                 200,
             )
@@ -1163,6 +1163,8 @@ pub fn router(state: ApiState) -> Router {
 
     use tower_http::cors::{Any, CorsLayer};
 
+    // SECURITY NOTE: Production'da allow_origin kısıtlanmalı.
+    // Dashboard aynı origin'de serve edildiği için şimdilik Any.
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)

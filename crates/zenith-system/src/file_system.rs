@@ -142,12 +142,39 @@ impl FileStore {
     /// 3. Erasure coding ile 9 parçaya böl
     /// 4. Her parçaya benzersiz ID ver
     /// 5. Metadata'yı kaydet
+    #[allow(clippy::doc_lazy_continuation)]
+    fn sanitize_path(path: &str) -> Result<String, FileError> {
+        if path.is_empty() {
+            return Err(FileError::EmptyFile);
+        }
+        if path.contains("..") || path.starts_with('/') || path.starts_with('\\') {
+            return Err(FileError::ErasureError(
+                "path traversal detected".to_string(),
+            ));
+        }
+        if path.len() > 1024 {
+            return Err(FileError::ErasureError(
+                "path too long (max 1024)".to_string(),
+            ));
+        }
+        // Kontrol karakterleri engelle.
+        if path.chars().any(|c| c.is_control()) {
+            return Err(FileError::ErasureError(
+                "path contains control characters".to_string(),
+            ));
+        }
+        Ok(path.to_string())
+    }
+
     pub async fn upload(
         &self,
         path: &str,
         data: &[u8],
         content_type: &str,
     ) -> Result<FileUploadResult, FileError> {
+        // Adım 0: Path sanitizasyonu.
+        let path = &Self::sanitize_path(path)?;
+
         // Adım 1: Boş dosya kontrolü.
         if data.is_empty() {
             return Err(FileError::EmptyFile);
