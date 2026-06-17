@@ -473,7 +473,6 @@ impl NodeOrchestrator {
                         "başlangıç JWT token dosyaya yazıldı (24h geçerli)"
                     );
                 } else {
-                    // Disk yazılamazsa log'a düş (dev modu fallback).
                     info!(token = %token, "başlangıç JWT token (24h geçerli, dosya yazılamadı)");
                 }
             }
@@ -514,7 +513,16 @@ impl NodeOrchestrator {
         info!(%node_id, "plugin manager hazır");
 
         // Distributed file store (100MB limit per file).
-        let file_store = zenith_system::FileStore::new(100 * 1024 * 1024);
+        // File store — SQLite ile kalıcı depolama.
+        let file_path = std::path::PathBuf::from("/data/files.db");
+        let file_store = if file_path.parent().is_some_and(|p| p.exists()) {
+            zenith_system::FileStore::open(&file_path, 100 * 1024 * 1024).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "file sqlite açılamadı, in-memory kullanılıyor");
+                zenith_system::FileStore::new(100 * 1024 * 1024)
+            })
+        } else {
+            zenith_system::FileStore::new(100 * 1024 * 1024)
+        };
         let api_state = api_state.with_file_store(Arc::clone(&file_store));
         info!(%node_id, "file store hazır");
         // Fonksiyon listesini API'ye bağla.

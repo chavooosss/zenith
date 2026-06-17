@@ -77,6 +77,9 @@ pub struct FileStore {
 
     /// Maksimum dosya boyutu (varsayılan: 100MB).
     max_file_size: u64,
+
+    /// SQLite bağlantısı (persistent mod).
+    db: Option<std::sync::Mutex<rusqlite::Connection>>,
 }
 
 /// Dosya işlemi sonucu.
@@ -131,7 +134,107 @@ impl FileStore {
             metadata: RwLock::new(HashMap::new()),
             data: RwLock::new(HashMap::new()),
             max_file_size,
+            db: None,
         })
+    }
+
+    /// Persistent FileStore aç — SQLite ile metadata + veri saklar.
+    ///
+    /// Mevcut dosyalar disk'ten yüklenir.
+    /// Her upload/delete otomatik olarak disk'e yazılır.
+    pub fn open(path: &std::path::Path, max_file_size: u64) -> Result<Arc<Self>, String> {
+        let conn =
+            rusqlite::Connection::open(path).map_err(|e| format!("file sqlite open error: {e}"))?;
+
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("file pragma error: {e}"))?;
+
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS files (
+                path          TEXT PRIMARY KEY,
+                size          INTEGER NOT NULL,
+                chunk_keys    TEXT NOT NULL,
+                content_type  TEXT NOT NULL,
+                created_at    INTEGER NOT NULL,
+                checksum      TEXT NOT NULL,
+                original_size INTEGER NOT NULL,
+                data          BLOB NOT NULL
+            );",
+        )
+        .map_err(|e| format!("file table create error: {e}"))?;
+
+        // Mevcut metadata + veriyi yükle.
+        let mut metadata_map = HashMap::new();
+        let mut data_map = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT path, size, chunk_keys, content_type, created_at, checksum, original_size, data FROM files")
+                .map_err(|e| format!("file prepare error: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let chunk_keys_json: String = row.get(2)?;
+                    let chunk_keys: Vec<String> =
+                        serde_json::from_str(&chunk_keys_json).unwrap_or_default();
+                    let meta = FileMetadata {
+                        path: row.get(0)?,
+                        size: row.get(1)?,
+                        chunk_keys,
+                        content_type: row.get(3)?,
+                        created_at: row.get(4)?,
+                        checksum: row.get(5)?,
+                        original_size: row.get(6)?,
+                    };
+                    let data: Vec<u8> = row.get(7)?;
+                    Ok((meta, data))
+                })
+                .map_err(|e| format!("file query error: {e}"))?;
+            for (meta, data) in rows.flatten() {
+                let key = meta.path.clone();
+                metadata_map.insert(key.clone(), meta);
+                data_map.insert(key, data);
+            }
+        }
+
+        let count = metadata_map.len();
+        tracing::info!(path = %path.display(), count, "file store açıldı (persistent)");
+
+        Ok(Arc::new(Self {
+            metadata: RwLock::new(metadata_map),
+            data: RwLock::new(data_map),
+            max_file_size,
+            db: Some(std::sync::Mutex::new(conn)),
+        }))
+    }
+
+    /// SQLite'a yaz (varsa).
+    fn persist_put(&self, meta: &FileMetadata, data: &[u8]) {
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                let chunk_keys_json = serde_json::to_string(&meta.chunk_keys).unwrap_or_default();
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO files (path, size, chunk_keys, content_type, created_at, checksum, original_size, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    rusqlite::params![
+                        meta.path,
+                        meta.size as i64,
+                        chunk_keys_json,
+                        meta.content_type,
+                        meta.created_at as i64,
+                        meta.checksum,
+                        meta.original_size as i64,
+                        data,
+                    ],
+                );
+            }
+        }
+    }
+
+    /// SQLite'dan sil (varsa).
+    fn persist_delete(&self, path: &str) {
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![path]);
+            }
+        }
     }
 
     /// Dosya yükle — veriyi erasure coding ile parçala ve sakla.
@@ -236,13 +339,16 @@ impl FileStore {
         self.metadata
             .write()
             .await
-            .insert(path.to_string(), metadata);
+            .insert(path.to_string(), metadata.clone());
 
         // Gerçek veriyi de sakla (indirme için).
         self.data
             .write()
             .await
             .insert(path.to_string(), data.to_vec());
+
+        // SQLite'a yaz (varsa).
+        self.persist_put(&metadata, data);
 
         info!(
             path,
@@ -279,6 +385,7 @@ impl FileStore {
     pub async fn delete(&self, path: &str) -> Result<FileMetadata, FileError> {
         let meta = self.metadata.write().await.remove(path);
         self.data.write().await.remove(path);
+        self.persist_delete(path);
         meta.ok_or_else(|| FileError::NotFound(path.to_string()))
     }
 
