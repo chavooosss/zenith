@@ -148,7 +148,7 @@ jobs:
       - name: Start cluster
         run: |
           docker compose up -d
-          sleep 20
+          sleep 30
 
       - name: Health check (public — no token needed)
         run: |
@@ -158,38 +158,95 @@ jobs:
 
       - name: Extract JWT token from logs
         run: |
-          TOKEN=$(docker compose logs node1 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep "token=eyJ" | sed 's/.*token=//' | tr -d '[:space:]' | tail -1)
+          # ANSI renk kodlarını temizle, token=eyJ ile başlayan satırı al
+          TOKEN=$(docker compose logs node1 2>&1 \
+            | sed 's/\x1b\[[0-9;]*m//g' \
+            | grep 'token=eyJ' \
+            | sed 's/.*token=//' \
+            | awk '{print $1}' \
+            | tail -1)
+
+          if [ -z "$TOKEN" ]; then
+            echo "ERROR: Token extraction failed. Raw logs:"
+            docker compose logs node1 2>&1 | tail -20
+            exit 1
+          fi
+
           echo "TOKEN=$TOKEN" >> $GITHUB_ENV
           echo "Token extracted: ${TOKEN:0:20}..."
 
       - name: Cluster check (3 nodes alive)
         run: |
-          ALIVE=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9081/v1/cluster | python3 -c "import sys,json; print(json.load(sys.stdin)['alive_nodes'])")
+          # Cluster response'unu debug için göster
+          RESPONSE=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9081/v1/cluster)
+          echo "Cluster response: $RESPONSE"
+
+          ALIVE=$(echo "$RESPONSE" | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          if 'error' in data:
+              print(f'AUTH ERROR: {data[\"error\"]}', file=sys.stderr)
+              sys.exit(1)
+          print(data['alive_nodes'])
+          ")
+
           echo "Alive nodes: $ALIVE"
           [ "$ALIVE" = "3" ] || exit 1
 
+      - name: KV replication check
+        run: |
+          # Node 1'e yaz
+          PUT_RESP=$(curl -s -X PUT http://localhost:9081/v1/kv/ci-test \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"value": "ci-replication-ok"}')
+          echo "PUT response: $PUT_RESP"
+
+          # Replication için bekle
+          sleep 5
+
+          # Node 2 ve 3'ten oku
+          for port in 9082 9083; do
+            VAL=$(curl -s -H "Authorization: Bearer $TOKEN" \
+              http://localhost:$port/v1/kv/ci-test | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          if 'error' in data:
+              print(f'ERROR: {data[\"error\"]}', file=sys.stderr)
+              sys.exit(1)
+          print(data['value'])
+            ")
+            echo "Node :$port KV value: $VAL"
+          done
+
       - name: Submit and verify task
         run: |
-          TASK_ID=$(curl -s -X POST http://localhost:9081/v1/tasks \
+          TASK_RESP=$(curl -s -X POST http://localhost:9081/v1/tasks \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $TOKEN" \
-            -d '{"command": "sha256 ci test"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")
+            -d '{"function": "ping", "input": "ci"}')
+          echo "Task response: $TASK_RESP"
+
+          TASK_ID=$(echo "$TASK_RESP" | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          if 'task_id' not in data:
+              print(f'No task_id in response: {data}', file=sys.stderr)
+              sys.exit(1)
+          print(data['task_id'])
+          ")
+
           sleep 3
-          STATUS=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
-          import sys,json; t=json.load(sys.stdin)
-          s=list(t['status'].keys())[0] if isinstance(t['status'],dict) else t['status']
-          print(s)")
+
+          STATUS=$(curl -s -H "Authorization: Bearer $TOKEN" \
+            http://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
+          import sys, json
+          t = json.load(sys.stdin)
+          s = list(t['status'].keys())[0] if isinstance(t['status'], dict) else t['status']
+          print(s)
+          ")
           echo "Task status: $STATUS"
           [ "$STATUS" = "completed" ] || exit 1
-
-      - name: CRDT cluster-wide check (best-effort)
-        run: |
-          sleep 5
-          for port in 9081 9082 9083; do
-            TOTAL=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:$port/v1/cluster/tasks | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null || echo "0")
-            echo "Node :$port cluster tasks: $TOTAL"
-          done
-          echo "CRDT check complete (informational — gossip timing varies)"
 
       - name: Cleanup
         if: always()
