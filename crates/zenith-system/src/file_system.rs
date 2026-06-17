@@ -139,16 +139,11 @@ impl FileStore {
     }
 
     /// Persistent FileStore aç — SQLite ile metadata + veri saklar.
-    ///
-    /// Mevcut dosyalar disk'ten yüklenir.
-    /// Her upload/delete otomatik olarak disk'e yazılır.
     pub fn open(path: &std::path::Path, max_file_size: u64) -> Result<Arc<Self>, String> {
         let conn =
             rusqlite::Connection::open(path).map_err(|e| format!("file sqlite open error: {e}"))?;
-
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("file pragma error: {e}"))?;
-
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS files (
                 path          TEXT PRIMARY KEY,
@@ -163,7 +158,6 @@ impl FileStore {
         )
         .map_err(|e| format!("file table create error: {e}"))?;
 
-        // Mevcut metadata + veriyi yükle.
         let mut metadata_map = HashMap::new();
         let mut data_map = HashMap::new();
         {
@@ -177,12 +171,12 @@ impl FileStore {
                         serde_json::from_str(&chunk_keys_json).unwrap_or_default();
                     let meta = FileMetadata {
                         path: row.get(0)?,
-                        size: row.get(1)?,
+                        size: row.get::<_, i64>(1)? as u64,
                         chunk_keys,
                         content_type: row.get(3)?,
-                        created_at: row.get(4)?,
+                        created_at: row.get::<_, i64>(4)? as u64,
                         checksum: row.get(5)?,
-                        original_size: row.get(6)?,
+                        original_size: row.get::<_, i64>(6)? as usize,
                     };
                     let data: Vec<u8> = row.get(7)?;
                     Ok((meta, data))
@@ -206,7 +200,6 @@ impl FileStore {
         }))
     }
 
-    /// SQLite'a yaz (varsa).
     fn persist_put(&self, meta: &FileMetadata, data: &[u8]) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
@@ -228,7 +221,6 @@ impl FileStore {
         }
     }
 
-    /// SQLite'dan sil (varsa).
     fn persist_delete(&self, path: &str) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
@@ -250,20 +242,54 @@ impl FileStore {
         if path.is_empty() {
             return Err(FileError::EmptyFile);
         }
-        if path.contains("..") || path.starts_with('/') || path.starts_with('\\') {
-            return Err(FileError::ErasureError(
-                "path traversal detected".to_string(),
-            ));
-        }
         if path.len() > 1024 {
             return Err(FileError::ErasureError(
                 "path too long (max 1024)".to_string(),
+            ));
+        }
+        // Null byte enjeksiyonu engelle.
+        if path.contains('\0') {
+            return Err(FileError::ErasureError(
+                "path contains null byte".to_string(),
             ));
         }
         // Kontrol karakterleri engelle.
         if path.chars().any(|c| c.is_control()) {
             return Err(FileError::ErasureError(
                 "path contains control characters".to_string(),
+            ));
+        }
+        // Path traversal — ..  veya mutlak yol.
+        if path.contains("..") || path.starts_with('/') || path.starts_with('\\') {
+            return Err(FileError::ErasureError(
+                "path traversal detected".to_string(),
+            ));
+        }
+        // URL-encoded path traversal (case-insensitive %2e%2e, %2f, %5c).
+        let lower = path.to_lowercase();
+        if lower.contains("%2e%2e")
+            || lower.contains("%2f")
+            || lower.contains("%5c")
+            || lower.contains("..%2f")
+            || lower.contains("..%5c")
+        {
+            return Err(FileError::ErasureError(
+                "URL-encoded path traversal detected".to_string(),
+            ));
+        }
+        // Windows drive letter (C:, D:, vb.) engelle.
+        if path.len() >= 2 {
+            let chars: Vec<char> = path.chars().take(2).collect();
+            if chars[0].is_ascii_alphabetic() && chars[1] == ':' {
+                return Err(FileError::ErasureError(
+                    "absolute path (drive letter) detected".to_string(),
+                ));
+            }
+        }
+        // Backslash karışıklığı (Windows-style separator) engelle.
+        if path.contains('\\') {
+            return Err(FileError::ErasureError(
+                "backslash not allowed in path".to_string(),
             ));
         }
         Ok(path.to_string())

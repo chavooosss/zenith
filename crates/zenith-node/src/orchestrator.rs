@@ -513,7 +513,16 @@ impl NodeOrchestrator {
         info!(%node_id, "kv store hazır");
 
         // Audit logger — enterprise feature.
-        let audit_logger = zenith_enterprise::AuditLogger::new(1000);
+        // Audit logger — SQLite ile kalıcı denetim kayıtları.
+        let audit_path = std::path::PathBuf::from("/data/audit.db");
+        let audit_logger = if audit_path.parent().is_some_and(|p| p.exists()) {
+            zenith_enterprise::AuditLogger::open(&audit_path, 1000).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "audit sqlite açılamadı, in-memory kullanılıyor");
+                zenith_enterprise::AuditLogger::new(1000)
+            })
+        } else {
+            zenith_enterprise::AuditLogger::new(1000)
+        };
         let api_state = api_state.with_audit_logger(Arc::clone(&audit_logger));
         info!(%node_id, "audit logger hazır");
 

@@ -294,12 +294,55 @@ struct SubmitTaskResponse {
     status: String,
 }
 
+/// Maksimum task command + input toplam boyutu (DoS koruması).
+const MAX_TASK_PAYLOAD_BYTES: usize = 64 * 1024; // 64KB
+/// Maksimum task timeout (DoS koruması — sonsuz görev engellenir).
+const MAX_TASK_TIMEOUT_MS: u64 = 600_000; // 10 dakika
+
 pub async fn submit_task(
     State(state): State<ApiState>,
     Json(req): Json<SubmitTaskRequest>,
 ) -> impl IntoResponse {
     if state.node_state() != NodeState::Running {
         return not_running();
+    }
+
+    // Boş command engelle.
+    if req.command.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "command cannot be empty"})),
+        )
+            .into_response();
+    }
+
+    // Toplam payload boyutu kontrolü.
+    let payload_size = req.command.len() + req.input.len() + req.description.len();
+    if payload_size > MAX_TASK_PAYLOAD_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({
+                "error": format!(
+                    "task payload too large ({} bytes, max {})",
+                    payload_size, MAX_TASK_PAYLOAD_BYTES
+                )
+            })),
+        )
+            .into_response();
+    }
+
+    // Timeout makul mu?
+    if req.timeout_ms > MAX_TASK_TIMEOUT_MS {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!(
+                    "timeout_ms too large ({}, max {})",
+                    req.timeout_ms, MAX_TASK_TIMEOUT_MS
+                )
+            })),
+        )
+            .into_response();
     }
 
     let Some(queue) = state.task_queue() else {
@@ -757,20 +800,7 @@ pub async fn upload_file(
         .unwrap_or("application/octet-stream");
 
     match fs.upload(&path, &body, content_type).await {
-        Ok(result) => {
-            if let Some(audit) = state.audit_logger() {
-                audit
-                    .log(
-                        zenith_enterprise::AuditAction::FileUpload { path: path.clone() },
-                        "api",
-                        Some("authenticated-user"),
-                        &format!("PUT /v1/files/{}", path),
-                        200,
-                    )
-                    .await;
-            }
-            Json(serde_json::json!(result)).into_response()
-        }
+        Ok(result) => Json(serde_json::json!(result)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -864,20 +894,7 @@ pub async fn delete_file(
     };
 
     match fs.delete(&path).await {
-        Ok(_) => {
-            if let Some(audit) = state.audit_logger() {
-                audit
-                    .log(
-                        zenith_enterprise::AuditAction::FileDelete { path: path.clone() },
-                        "api",
-                        Some("authenticated-user"),
-                        &format!("DELETE /v1/files/{}", path),
-                        200,
-                    )
-                    .await;
-            }
-            Json(serde_json::json!({"status": "ok", "deleted": path})).into_response()
-        }
+        Ok(_) => Json(serde_json::json!({"status": "ok", "deleted": path})).into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -929,22 +946,7 @@ pub async fn upload_plugin(
     };
 
     match pm.load(&req.name, &req.description, &req.wasm_base64).await {
-        Ok(result) => {
-            if let Some(audit) = state.audit_logger() {
-                audit
-                    .log(
-                        zenith_enterprise::AuditAction::PluginLoad {
-                            name: req.name.clone(),
-                        },
-                        "api",
-                        Some("authenticated-user"),
-                        "POST /v1/plugins",
-                        200,
-                    )
-                    .await;
-            }
-            Json(serde_json::json!(result)).into_response()
-        }
+        Ok(result) => Json(serde_json::json!(result)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -981,20 +983,7 @@ pub async fn delete_plugin(
     };
 
     match pm.unload(&name).await {
-        Ok(()) => {
-            if let Some(audit) = state.audit_logger() {
-                audit
-                    .log(
-                        zenith_enterprise::AuditAction::PluginUnload { name: name.clone() },
-                        "api",
-                        Some("authenticated-user"),
-                        &format!("DELETE /v1/plugins/{}", name),
-                        200,
-                    )
-                    .await;
-            }
-            Json(serde_json::json!({"status": "ok", "removed": name})).into_response()
-        }
+        Ok(()) => Json(serde_json::json!({"status": "ok", "removed": name})).into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": e.to_string()})),
