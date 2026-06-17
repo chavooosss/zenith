@@ -100,6 +100,41 @@ KD=$(acurl_code -X DELETE "$NODE1/v1/kv/smoke-test" 2>/dev/null || echo "000")
 if [ "$KD" = "200" ]; then ok "kv delete"; else fail "kv delete ($KD)"; fi
 echo
 
+# --- 7. File System ---
+echo "─── File system ──────────────────────────────────"
+FU=$(acurl_code -X PUT "$NODE1/v1/files/smoke.txt" -H "Content-Type: text/plain" -d 'Hello Zenith!' 2>/dev/null || echo "000")
+if [ "$FU" = "200" ]; then ok "file upload"; else fail "file upload ($FU)"; fi
+
+FG=$(acurl "$NODE1/v1/files/smoke.txt" 2>/dev/null || echo "")
+if echo "$FG" | grep -q '"checksum"'; then ok "file metadata"; else fail "file metadata: $FG"; fi
+
+FD=$(acurl "$NODE1/v1/files/smoke.txt/download" 2>/dev/null || echo "")
+if [ "$FD" = "Hello Zenith!" ]; then ok "file download — içerik doğru"; else fail "file download: $FD"; fi
+
+FRM=$(acurl_code -X DELETE "$NODE1/v1/files/smoke.txt" 2>/dev/null || echo "000")
+if [ "$FRM" = "200" ]; then ok "file delete"; else fail "file delete ($FRM)"; fi
+
+FPT=$(acurl_code -X PUT "$NODE1/v1/files/../etc/passwd" -d 'evil' 2>/dev/null || echo "000")
+if [ "$FPT" = "400" ]; then ok "path traversal engellendi"; else fail "path traversal kabul edildi! ($FPT)"; fi
+echo
+
+# --- 8. Plugin System ---
+echo "─── Plugin system ────────────────────────────────"
+PL=$(acurl "$NODE1/v1/plugins" 2>/dev/null || echo "")
+if echo "$PL" | grep -q '"plugins"'; then ok "plugin list endpoint"; else fail "plugin list: $PL"; fi
+
+# Geçersiz WASM rd edilmeli
+PB=$(acurl_code -X POST "$NODE1/v1/plugins" -H "Content-Type: application/json" \
+  -d '{"name":"bad","description":"test","wasm_base64":"aW52YWxpZA=="}' 2>/dev/null || echo "000")
+if [ "$PB" = "400" ]; then ok "geçersiz WASM reddedildi"; else fail "geçersiz WASM kabul edildi! ($PB)"; fi
+echo
+
+# --- 9. Audit Log ---
+echo "─── Audit log ────────────────────────────────────"
+AL=$(acurl "$NODE1/v1/audit" 2>/dev/null || echo "")
+if echo "$AL" | grep -q '"entries"'; then ok "audit endpoint"; else fail "audit: $AL"; fi
+echo
+
 # --- Sonuç ---
 echo "═══════════════════════════════════════════════════"
 echo -e "  ${GREEN}${PASS} passed${NC}"

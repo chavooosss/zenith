@@ -757,7 +757,20 @@ pub async fn upload_file(
         .unwrap_or("application/octet-stream");
 
     match fs.upload(&path, &body, content_type).await {
-        Ok(result) => Json(serde_json::json!(result)).into_response(),
+        Ok(result) => {
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::FileUpload { path: path.clone() },
+                        "api",
+                        Some("authenticated-user"),
+                        &format!("PUT /v1/files/{}", path),
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!(result)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -851,7 +864,20 @@ pub async fn delete_file(
     };
 
     match fs.delete(&path).await {
-        Ok(_) => Json(serde_json::json!({"status": "ok", "deleted": path})).into_response(),
+        Ok(_) => {
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::FileDelete { path: path.clone() },
+                        "api",
+                        Some("authenticated-user"),
+                        &format!("DELETE /v1/files/{}", path),
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!({"status": "ok", "deleted": path})).into_response()
+        }
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -903,7 +929,22 @@ pub async fn upload_plugin(
     };
 
     match pm.load(&req.name, &req.description, &req.wasm_base64).await {
-        Ok(result) => Json(serde_json::json!(result)).into_response(),
+        Ok(result) => {
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::PluginLoad {
+                            name: req.name.clone(),
+                        },
+                        "api",
+                        Some("authenticated-user"),
+                        "POST /v1/plugins",
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!(result)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -940,7 +981,20 @@ pub async fn delete_plugin(
     };
 
     match pm.unload(&name).await {
-        Ok(()) => Json(serde_json::json!({"status": "ok", "removed": name})).into_response(),
+        Ok(()) => {
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::PluginUnload { name: name.clone() },
+                        "api",
+                        Some("authenticated-user"),
+                        &format!("DELETE /v1/plugins/{}", name),
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!({"status": "ok", "removed": name})).into_response()
+        }
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": e.to_string()})),
