@@ -135,7 +135,16 @@ impl NodeOrchestrator {
         register_builtins(&task_registry).await;
 
         // Plugin manager — WASM plugin'lerini yönetir.
-        let plugin_manager = zenith_system::PluginManager::new();
+        // Plugin manager — SQLite ile kalıcı plugin depolama.
+        let plugin_path = std::path::PathBuf::from("/data/plugins.db");
+        let plugin_manager = if plugin_path.parent().is_some_and(|p| p.exists()) {
+            zenith_system::PluginManager::open(&plugin_path).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "plugin sqlite açılamadı, in-memory kullanılıyor");
+                zenith_system::PluginManager::new()
+            })
+        } else {
+            zenith_system::PluginManager::new()
+        };
 
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
             node_id,

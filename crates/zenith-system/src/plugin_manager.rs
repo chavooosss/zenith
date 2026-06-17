@@ -51,6 +51,8 @@ pub struct PluginManager {
     max_plugins: usize,
     /// Maksimum tek plugin boyutu (bytes).
     max_plugin_size: usize,
+    /// SQLite bağlantısı (persistent mod).
+    db: Option<std::sync::Mutex<rusqlite::Connection>>,
 }
 
 /// Plugin yükleme sonucu.
@@ -102,7 +104,103 @@ impl PluginManager {
             plugins: RwLock::new(HashMap::new()),
             max_plugins: 50,
             max_plugin_size: 10 * 1024 * 1024, // 10MB
+            db: None,
         })
+    }
+
+    /// Persistent PluginManager aç — SQLite ile plugin'leri saklar.
+    ///
+    /// Mevcut plugin'ler disk'ten yüklenir.
+    /// Her load/unload otomatik olarak disk'e yazılır.
+    pub fn open(path: &std::path::Path) -> Result<Arc<Self>, String> {
+        let conn = rusqlite::Connection::open(path)
+            .map_err(|e| format!("plugin sqlite open error: {e}"))?;
+
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("plugin pragma error: {e}"))?;
+
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS plugins (
+                name        TEXT PRIMARY KEY,
+                description TEXT NOT NULL,
+                size_bytes  INTEGER NOT NULL,
+                loaded_at   INTEGER NOT NULL,
+                wasm_bytes  BLOB NOT NULL
+            );",
+        )
+        .map_err(|e| format!("plugin table create error: {e}"))?;
+
+        // Mevcut plugin'leri yükle.
+        let mut plugins_map = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT name, description, size_bytes, loaded_at, wasm_bytes FROM plugins")
+                .map_err(|e| format!("plugin prepare error: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let name: String = row.get(0)?;
+                    let description: String = row.get(1)?;
+                    let size_bytes: i64 = row.get(2)?;
+                    let loaded_at: i64 = row.get(3)?;
+                    let wasm_bytes: Vec<u8> = row.get(4)?;
+                    Ok(LoadedPlugin {
+                        info: PluginInfo {
+                            name,
+                            description,
+                            size_bytes: size_bytes as usize,
+                            loaded_at: loaded_at as u64,
+                            call_count: 0,
+                            avg_duration_ms: 0.0,
+                        },
+                        wasm_bytes,
+                        total_duration_ms: 0.0,
+                    })
+                })
+                .map_err(|e| format!("plugin query error: {e}"))?;
+            for plugin in rows.flatten() {
+                plugins_map.insert(plugin.info.name.clone(), plugin);
+            }
+        }
+
+        let count = plugins_map.len();
+        tracing::info!(path = %path.display(), count, "plugin manager açıldı (persistent)");
+
+        Ok(Arc::new(Self {
+            plugins: RwLock::new(plugins_map),
+            max_plugins: 50,
+            max_plugin_size: 10 * 1024 * 1024,
+            db: Some(std::sync::Mutex::new(conn)),
+        }))
+    }
+
+    /// SQLite'a yaz (varsa).
+    fn persist_put(&self, info: &PluginInfo, wasm_bytes: &[u8]) {
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO plugins (name, description, size_bytes, loaded_at, wasm_bytes) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        info.name,
+                        info.description,
+                        info.size_bytes as i64,
+                        info.loaded_at as i64,
+                        wasm_bytes,
+                    ],
+                );
+            }
+        }
+    }
+
+    /// SQLite'dan sil (varsa).
+    fn persist_delete(&self, name: &str) {
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute(
+                    "DELETE FROM plugins WHERE name = ?1",
+                    rusqlite::params![name],
+                );
+            }
+        }
     }
 
     /// Plugin yükle (base64 encoded WASM).
@@ -172,7 +270,14 @@ impl PluginManager {
             total_duration_ms: 0.0,
         };
 
+        let info_for_persist = plugin.info.clone();
+        let wasm_for_persist = plugin.wasm_bytes.clone();
         plugins.insert(name.to_string(), plugin);
+        drop(plugins);
+
+        // SQLite'a yaz (varsa).
+        self.persist_put(&info_for_persist, &wasm_for_persist);
+
         info!(name, size, "plugin yüklendi");
 
         Ok(PluginLoadResult {
@@ -187,6 +292,8 @@ impl PluginManager {
     pub async fn unload(&self, name: &str) -> Result<(), PluginError> {
         let mut plugins = self.plugins.write().await;
         if plugins.remove(name).is_some() {
+            drop(plugins);
+            self.persist_delete(name);
             info!(name, "plugin kaldırıldı");
             Ok(())
         } else {
@@ -249,6 +356,7 @@ impl Default for PluginManager {
             plugins: RwLock::new(HashMap::new()),
             max_plugins: 50,
             max_plugin_size: 10 * 1024 * 1024,
+            db: None,
         }
     }
 }
@@ -324,6 +432,7 @@ mod tests {
             plugins: RwLock::new(HashMap::new()),
             max_plugins: 50,
             max_plugin_size: 16, // çok küçük limit
+            db: None,
         });
         let mut big = minimal_wasm();
         big.extend_from_slice(&[0u8; 100]);
