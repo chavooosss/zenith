@@ -394,13 +394,15 @@ async function pNodes(){
     const ram=ld.ram_used_mb||0;const ramT=cap.ram_mb||1;
     const ramPct=Math.min(ram/ramT*100,100).toFixed(0);
     const cpuPct=Math.min(ld.cpu_percent||0,100);
-    html+=`<div class="nd" onclick="nodeDetail('${n.node_id}',${JSON.stringify(cap).replace(/'/g,"\\'")},'${cpu}','${ram}','${ramT}',${n.alive})">
+    const safeId=esc(n.node_id);const safeIdShort=esc(id);
+    const safeOs=esc(cap.os||'?');const safeArch=esc(cap.arch||'?');
+    html+=`<div class="nd" onclick="nodeDetail('${safeId}',${JSON.stringify(cap).replace(/'/g,"\\'")},'${cpu}','${ram}','${ramT}',${n.alive})">
       <div class="nd-top">
         <div class="nd-dot ${n.alive?'on':'off'}"></div>
-        <div class="nd-name">${id}… ${isL?'<span style="color:var(--ac);font-size:9px;font-weight:600">LOCAL</span>':''}</div>
+        <div class="nd-name">${safeIdShort}… ${isL?'<span style="color:var(--ac);font-size:9px;font-weight:600">LOCAL</span>':''}</div>
         <span class="nd-tag ${n.alive?'alive':'dead'}">${n.alive?'Online':'Offline'}</span>
       </div>
-      <div class="nd-meta">${cap.cpu_cores||0} cores · ${cap.os||'?'}/${cap.arch||'?'} · ${(cap.disk_mb/1024||0).toFixed(0)}G disk</div>
+      <div class="nd-meta">${cap.cpu_cores||0} cores · ${safeOs}/${safeArch} · ${(cap.disk_mb/1024||0).toFixed(0)}G disk</div>
       <div class="nd-bars">
         <div class="mb"><div class="mb-top"><span>CPU</span><span>${cpu}%</span></div><div class="mb-bar"><div class="mb-fill" style="width:${cpuPct}%;background:${bcol(cpuPct)}"></div></div></div>
         <div class="mb"><div class="mb-top"><span>RAM</span><span>${ram}/${ramT}</span></div><div class="mb-bar"><div class="mb-fill" style="width:${ramPct}%;background:${bcol(ramPct)}"></div></div></div>
@@ -416,8 +418,8 @@ function nodeDetail(id,cap,cpu,ram,ramT,alive){
     [t('cpu_cores'),cap.cpu_cores||'?'],[t('ram'),ramT+' MB'],[t('disk'),(cap.disk_mb/1024||0).toFixed(1)+' GB'],
     [t('os'),cap.os||'?'],[t('arch'),cap.arch||'?'],[t('features'),cap.features||'?'],
     [t('cpu_usage'),cpu+'%'],[t('ram_usage'),ram+' MB']
-  ].map(([k,v])=>`<div class="m-row"><span>${k}</span><span>${v}</span></div>`).join('');
-  showModal(t('node_detail')+' — '+id.slice(0,8)+'…',rows);
+  ].map(([k,v])=>`<div class="m-row"><span>${esc(String(k))}</span><span>${esc(String(v))}</span></div>`).join('');
+  showModal(t('node_detail')+' — '+esc(id.slice(0,8))+'…',rows);
 }
 
 // Metrics
@@ -448,9 +450,9 @@ async function pFuncs(){
   const r=await af('/v1/functions');if(!r||!r.ok)return;
   const d=await r.json();const f=d.functions||[];
   document.getElementById('sF').textContent=f.length;
-  document.getElementById('fnBox').innerHTML=f.map(x=>`<span class="fn" onclick="pickFn('${x}')">${x}()</span>`).join('');
+  document.getElementById('fnBox').innerHTML=f.map(x=>`<span class="fn" onclick="pickFn('${esc(x)}')">${esc(x)}()</span>`).join('');
   const sel=document.getElementById('tF');const cv=sel.value;
-  sel.innerHTML='<option value="">function</option>'+f.map(x=>`<option value="${x}"${x===cv?' selected':''}>${x}</option>`).join('');
+  sel.innerHTML='<option value="">function</option>'+f.map(x=>`<option value="${esc(x)}"${x===cv?' selected':''}>${esc(x)}</option>`).join('');
 }
 function pickFn(f){document.getElementById('tF').value=f;document.getElementById('tI').focus()}
 
