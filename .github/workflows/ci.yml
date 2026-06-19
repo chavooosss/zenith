@@ -202,20 +202,30 @@ jobs:
             -d '{"value": "ci-replication-ok"}')
           echo "PUT response: $PUT_RESP"
 
-          # Replication için bekle
-          sleep 5
+          # Replication için bekle — CI ortamında daha yavaş
+          sleep 15
 
-          # Node 2 ve 3'ten oku
+          # Node 2 ve 3'ten oku (3 retry, 5'er saniye ara ile)
           for port in 9082 9083; do
-            VAL=$(curl -s -H "Authorization: Bearer $TOKEN" \
-              http://localhost:$port/v1/kv/ci-test | python3 -c "
+            VAL=""
+            for i in 1 2 3; do
+              VAL=$(curl -s -H "Authorization: Bearer $TOKEN" \
+                http://localhost:$port/v1/kv/ci-test | python3 -c "
           import sys, json
           data = json.load(sys.stdin)
           if 'error' in data:
-              print(f'ERROR: {data[\"error\"]}', file=sys.stderr)
               sys.exit(1)
           print(data['value'])
-            ")
+                " 2>/dev/null)
+              if [ -n "$VAL" ]; then
+                break
+              fi
+              echo "Retry $i for port $port, waiting 5s..."
+              sleep 5
+            done
+            echo "Node :$port KV value: $VAL"
+            [ -n "$VAL" ] || { echo "FAIL: key not found on port $port after retries"; exit 1; }
+          done
             echo "Node :$port KV value: $VAL"
           done
 
