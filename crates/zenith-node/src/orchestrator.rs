@@ -199,8 +199,7 @@ impl NodeOrchestrator {
         // Bu sıra kritik: broadcast channel'a geç subscribe olan receiver mesajları kaçırır.
 
         // Broadcast channel — kapasitesi büyük tutuldu (burst tolere etmek için).
-        let (raft_event_broadcast, _guard) =
-            tokio::sync::broadcast::channel::<ConsensusEvent>(256);
+        let (raft_event_broadcast, _guard) = tokio::sync::broadcast::channel::<ConsensusEvent>(256);
 
         // KV store — subscriber'dan ÖNCE kur.
         let kv_path = std::path::PathBuf::from("/data/kv.db");
@@ -732,17 +731,15 @@ async fn apply_committed_entry(
     let payload = &command[1..];
 
     match tag {
-        0x01 => {
-            match serde_json::from_slice::<zenith_system::KvCommand>(payload) {
-                Ok(cmd) => {
-                    kv_store.apply(&cmd, index).await;
-                    tracing::debug!(index, "kv command applied via raft");
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, index, "kv command deserialize başarısız");
-                }
+        0x01 => match serde_json::from_slice::<zenith_system::KvCommand>(payload) {
+            Ok(cmd) => {
+                kv_store.apply(&cmd, index).await;
+                tracing::debug!(index, "kv command applied via raft");
             }
-        }
+            Err(e) => {
+                tracing::warn!(error = %e, index, "kv command deserialize başarısız");
+            }
+        },
         other => {
             tracing::debug!(tag = other, index, "bilinmeyen komut tag — atlandı");
         }
