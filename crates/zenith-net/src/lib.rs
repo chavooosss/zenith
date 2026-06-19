@@ -3,6 +3,7 @@
 #![deny(missing_debug_implementations)]
 
 pub mod connection_pool;
+pub mod peer_conn;
 mod discovery;
 pub mod frame;
 pub mod nat_traversal;
@@ -25,6 +26,7 @@ pub use message::{
 };
 pub use peer_registry::{PeerEntry, PeerRegistry};
 pub use service::{NetworkConfig, NetworkHandle, NetworkService, DEFAULT_ANNOUNCE_INTERVAL};
+pub use peer_conn::PeerConnManager;
 pub use transport::{
     connect_handshake, ping, push_chunk, send_wire_message, serve, DefaultMessageHandler,
     MessageHandler, WireTransport,

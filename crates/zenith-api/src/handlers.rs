@@ -294,55 +294,12 @@ struct SubmitTaskResponse {
     status: String,
 }
 
-/// Maksimum task command + input toplam boyutu (DoS koruması).
-const MAX_TASK_PAYLOAD_BYTES: usize = 64 * 1024; // 64KB
-/// Maksimum task timeout (DoS koruması — sonsuz görev engellenir).
-const MAX_TASK_TIMEOUT_MS: u64 = 600_000; // 10 dakika
-
 pub async fn submit_task(
     State(state): State<ApiState>,
     Json(req): Json<SubmitTaskRequest>,
 ) -> impl IntoResponse {
     if state.node_state() != NodeState::Running {
         return not_running();
-    }
-
-    // Boş command engelle.
-    if req.command.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "command cannot be empty"})),
-        )
-            .into_response();
-    }
-
-    // Toplam payload boyutu kontrolü.
-    let payload_size = req.command.len() + req.input.len() + req.description.len();
-    if payload_size > MAX_TASK_PAYLOAD_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({
-                "error": format!(
-                    "task payload too large ({} bytes, max {})",
-                    payload_size, MAX_TASK_PAYLOAD_BYTES
-                )
-            })),
-        )
-            .into_response();
-    }
-
-    // Timeout makul mu?
-    if req.timeout_ms > MAX_TASK_TIMEOUT_MS {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": format!(
-                    "timeout_ms too large ({}, max {})",
-                    req.timeout_ms, MAX_TASK_TIMEOUT_MS
-                )
-            })),
-        )
-            .into_response();
     }
 
     let Some(queue) = state.task_queue() else {
@@ -684,10 +641,7 @@ pub async fn kv_put(
         )
             .into_response();
     };
-    let cmd = zenith_system::KvCommand::Put {
-        key: key.clone(),
-        value: body.to_vec(),
-    };
+
     // Validasyon — key ve value kontrol et.
     if let Err(e) = zenith_system::KvStore::validate(&key, &body) {
         return (
@@ -697,23 +651,50 @@ pub async fn kv_put(
             .into_response();
     }
 
-    // Şimdilik direkt uygula — Raft entegrasyonu sonra eklenecek.
-    store.apply(&cmd, 0).await;
+    let cmd = zenith_system::KvCommand::Put {
+        key: key.clone(),
+        value: body.to_vec(),
+    };
 
-    // Audit log.
-    if let Some(audit) = state.audit_logger() {
-        audit
-            .log(
-                zenith_enterprise::AuditAction::KvPut { key: key.clone() },
-                "api",
-                Some("authenticated-user"),
-                &format!("PUT /v1/kv/{}", key),
-                200,
-            )
-            .await;
+    // Raft varsa cluster'a propose et — yoksa local apply (single-node mod).
+    let outcome = if let Some(raft) = state.raft_handle() {
+        propose_kv_command(raft, &cmd).await
+    } else {
+        // Single-node fallback — Raft yok, lokal apply.
+        store.apply(&cmd, 0).await;
+        Ok(0u64)
+    };
+
+    match outcome {
+        Ok(_index) => {
+            // Audit log.
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::KvPut { key: key.clone() },
+                        "api",
+                        Some("authenticated-user"),
+                        &format!("PUT /v1/kv/{}", key),
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!({"status": "ok", "key": key, "replicated": state.raft_handle().is_some()})).into_response()
+        }
+        Err(KvProposeError::NotLeader) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "not the leader — retry against the cluster leader",
+                "hint": "use GET /v1/cluster to find the current leader"
+            })),
+        )
+            .into_response(),
+        Err(KvProposeError::Internal(msg)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("raft propose failed: {msg}")})),
+        )
+            .into_response(),
     }
-
-    Json(serde_json::json!({"status": "ok", "key": key})).into_response()
 }
 
 /// `DELETE /v1/kv/{key}` — Key sil.
@@ -728,23 +709,77 @@ pub async fn kv_delete(
         )
             .into_response();
     };
+
     let cmd = zenith_system::KvCommand::Delete { key: key.clone() };
-    store.apply(&cmd, 0).await;
 
-    // Audit log.
-    if let Some(audit) = state.audit_logger() {
-        audit
-            .log(
-                zenith_enterprise::AuditAction::KvDelete { key: key.clone() },
-                "api",
-                Some("authenticated-user"),
-                &format!("DELETE /v1/kv/{}", key),
-                200,
-            )
-            .await;
+    let outcome = if let Some(raft) = state.raft_handle() {
+        propose_kv_command(raft, &cmd).await
+    } else {
+        store.apply(&cmd, 0).await;
+        Ok(0u64)
+    };
+
+    match outcome {
+        Ok(_index) => {
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::KvDelete { key: key.clone() },
+                        "api",
+                        Some("authenticated-user"),
+                        &format!("DELETE /v1/kv/{}", key),
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!({"status": "ok", "deleted": key})).into_response()
+        }
+        Err(KvProposeError::NotLeader) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "not the leader — retry against the cluster leader"
+            })),
+        )
+            .into_response(),
+        Err(KvProposeError::Internal(msg)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("raft propose failed: {msg}")})),
+        )
+            .into_response(),
     }
+}
 
-    Json(serde_json::json!({"status": "deleted", "key": key})).into_response()
+/// Raft propose hatası.
+#[derive(Debug)]
+enum KvProposeError {
+    NotLeader,
+    Internal(String),
+}
+
+/// KvCommand'i Raft'a propose et — wire format: [tag][bincode payload].
+///
+/// Tag = 1 byte komut tipi:
+///   0x01 = KvCommand
+///
+/// Bu sayede ileride farklı komut tipleri de aynı log'da olabilir.
+async fn propose_kv_command(
+    raft: &zenith_consensus::RaftHandle,
+    cmd: &zenith_system::KvCommand,
+) -> Result<u64, KvProposeError> {
+    // Önce KvCommand'i serialize et.
+    let payload = serde_json::to_vec(cmd)
+        .map_err(|e| KvProposeError::Internal(format!("kv serialize: {e}")))?;
+
+    // Wire format: tag (1 byte) + payload.
+    let mut wire = Vec::with_capacity(1 + payload.len());
+    wire.push(0x01u8); // KV komut tag'i
+    wire.extend_from_slice(&payload);
+
+    match raft.propose(wire).await {
+        Ok(index) => Ok(index),
+        Err(zenith_consensus::ConsensusError::NotLeader { .. }) => Err(KvProposeError::NotLeader),
+        Err(e) => Err(KvProposeError::Internal(e.to_string())),
+    }
 }
 
 /// `GET /v1/kv` — Tüm key'leri listele (opsiyonel ?prefix= filtre).

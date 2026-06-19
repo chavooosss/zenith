@@ -135,16 +135,7 @@ impl NodeOrchestrator {
         register_builtins(&task_registry).await;
 
         // Plugin manager — WASM plugin'lerini yönetir.
-        // Plugin manager — SQLite ile kalıcı plugin depolama.
-        let plugin_path = std::path::PathBuf::from("/data/plugins.db");
-        let plugin_manager = if plugin_path.parent().is_some_and(|p| p.exists()) {
-            zenith_system::PluginManager::open(&plugin_path).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "plugin sqlite açılamadı, in-memory kullanılıyor");
-                zenith_system::PluginManager::new()
-            })
-        } else {
-            zenith_system::PluginManager::new()
-        };
+        let plugin_manager = zenith_system::PluginManager::new();
 
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
             node_id,
@@ -208,6 +199,7 @@ impl NodeOrchestrator {
             Arc::clone(&peers),
             self.ctx.node_info(),
             transport.clone(),
+            Arc::clone(self.ctx.peer_conns()),
             raft_shutdown_rx.clone(),
         ));
 
@@ -215,12 +207,12 @@ impl NodeOrchestrator {
         tokio::spawn(raft_node.run(raft_cmd_rx, raft_shutdown_rx.clone()));
 
         // Consensus event watcher: BecameLeader → key üret / istek gönder.
+        // Aynı zamanda EntryCommitted → kv_store'a apply edilecek
+        // (KvStore aşağıda oluştuktan sonra ayrı bir consumer ile).
+        // Bu yüzden mpsc → broadcast'e fan-out edilir.
+        let (raft_event_broadcast, _) = tokio::sync::broadcast::channel::<ConsensusEvent>(64);
+        let raft_event_broadcast_tx = raft_event_broadcast.clone();
         {
-            let key_dist = Arc::clone(&key_distributor);
-            let key_st = Arc::clone(&key_store);
-            let peers_clone = Arc::clone(&peers);
-            let node_info = self.ctx.node_info();
-            let transport_clone = transport.clone();
             let mut event_rx = raft_event_rx;
             let mut consensus_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(async move {
@@ -232,14 +224,42 @@ impl NodeOrchestrator {
                         }
                         event = event_rx.recv() => {
                             match event {
-                                Some(ConsensusEvent::BecameLeader { term }) => {
+                                Some(ev) => {
+                                    let _ = raft_event_broadcast_tx.send(ev);
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        {
+            let key_dist = Arc::clone(&key_distributor);
+            let key_st = Arc::clone(&key_store);
+            let peers_clone = Arc::clone(&peers);
+            let node_info = self.ctx.node_info();
+            let transport_clone = transport.clone();
+            let mut event_rx = raft_event_broadcast.subscribe();
+            let mut consensus_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = consensus_shutdown.changed() => {
+                            if changed.is_ok() && *consensus_shutdown.borrow() { break; }
+                        }
+                        event = event_rx.recv() => {
+                            match event {
+                                Ok(ConsensusEvent::BecameLeader { term }) => {
                                     info!(term, "lider olundu — grid key üretiliyor");
                                     key_dist.on_became_leader().await;
                                 }
-                                Some(ConsensusEvent::LostLeadership { term }) => {
+                                Ok(ConsensusEvent::LostLeadership { term }) => {
                                     debug!(term, "liderlik kaybedildi");
                                 }
-                                Some(ConsensusEvent::LeaderElected { leader_id, term }) => {
+                                Ok(ConsensusEvent::LeaderElected { leader_id, term }) => {
                                     if leader_id != node_id && !key_st.has_key().await {
                                         info!(%leader_id, term, "lider bulundu — key isteği gönderiliyor");
                                         let st = Arc::clone(&key_st);
@@ -251,7 +271,7 @@ impl NodeOrchestrator {
                                         });
                                     }
                                 }
-                                Some(_) | None => {}
+                                Ok(_) | Err(_) => {}
                             }
                         }
                     }
@@ -471,19 +491,7 @@ impl NodeOrchestrator {
         // Başlangıç token'ı üret ve logla.
         match zenith_api::generate_token("admin", vec!["admin".into()], 86400, &jwt_secret) {
             Ok(token) => {
-                // Token'ı log yerine güvenli dosyaya yaz.
-                let token_path = std::path::PathBuf::from("/data/admin-token.txt");
-                if let Some(parent) = token_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if std::fs::write(&token_path, &token).is_ok() {
-                    info!(
-                        path = %token_path.display(),
-                        "başlangıç JWT token dosyaya yazıldı (24h geçerli)"
-                    );
-                } else {
-                    info!(token = %token, "başlangıç JWT token (24h geçerli, dosya yazılamadı)");
-                }
+                info!(token = %token, "başlangıç JWT token (24h geçerli)");
             }
             Err(e) => {
                 warn!(error = %e, "başlangıç token'ı üretilemedi");
@@ -510,19 +518,35 @@ impl NodeOrchestrator {
             zenith_system::KvStore::new()
         };
         let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
-        info!(%node_id, "kv store hazır");
+        let api_state = api_state.with_raft_handle(raft_handle.clone());
+        info!(%node_id, "kv store + raft handle hazır");
+
+        // EntryCommitted → KV apply (Raft state machine).
+        // Tüm node'lar (lider dahil) commit edilmiş entry'leri burada apply eder.
+        // Bu sayede cluster genelinde KV state tutarlı kalır.
+        {
+            let kv = Arc::clone(&kv_store);
+            let mut event_rx = raft_event_broadcast.subscribe();
+            let mut consensus_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = consensus_shutdown.changed() => {
+                            if changed.is_ok() && *consensus_shutdown.borrow() { break; }
+                        }
+                        event = event_rx.recv() => {
+                            if let Ok(ConsensusEvent::EntryCommitted { index, command }) = event {
+                                apply_committed_entry(&kv, index, &command).await;
+                            }
+                        }
+                    }
+                }
+            });
+        }
 
         // Audit logger — enterprise feature.
-        // Audit logger — SQLite ile kalıcı denetim kayıtları.
-        let audit_path = std::path::PathBuf::from("/data/audit.db");
-        let audit_logger = if audit_path.parent().is_some_and(|p| p.exists()) {
-            zenith_enterprise::AuditLogger::open(&audit_path, 1000).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "audit sqlite açılamadı, in-memory kullanılıyor");
-                zenith_enterprise::AuditLogger::new(1000)
-            })
-        } else {
-            zenith_enterprise::AuditLogger::new(1000)
-        };
+        let audit_logger = zenith_enterprise::AuditLogger::new(1000);
         let api_state = api_state.with_audit_logger(Arc::clone(&audit_logger));
         info!(%node_id, "audit logger hazır");
 
@@ -531,16 +555,7 @@ impl NodeOrchestrator {
         info!(%node_id, "plugin manager hazır");
 
         // Distributed file store (100MB limit per file).
-        // File store — SQLite ile kalıcı depolama.
-        let file_path = std::path::PathBuf::from("/data/files.db");
-        let file_store = if file_path.parent().is_some_and(|p| p.exists()) {
-            zenith_system::FileStore::open(&file_path, 100 * 1024 * 1024).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "file sqlite açılamadı, in-memory kullanılıyor");
-                zenith_system::FileStore::new(100 * 1024 * 1024)
-            })
-        } else {
-            zenith_system::FileStore::new(100 * 1024 * 1024)
-        };
+        let file_store = zenith_system::FileStore::new(100 * 1024 * 1024);
         let api_state = api_state.with_file_store(Arc::clone(&file_store));
         info!(%node_id, "file store hazır");
         // Fonksiyon listesini API'ye bağla.
@@ -702,5 +717,42 @@ impl NodeOrchestrator {
         })?;
         info!(%node_id, "zenith node stopped — graceful drain complete");
         Ok(())
+    }
+}
+
+/// Raft tarafından commit edilmiş bir log entry'sini apply eder.
+///
+/// Wire format: [tag][payload]
+///   tag = 0x01 → KvCommand (JSON encoded)
+///
+/// Bilinmeyen tag'ler sessizce yok sayılır (ileri uyumluluk).
+async fn apply_committed_entry(
+    kv_store: &std::sync::Arc<zenith_system::KvStore>,
+    index: u64,
+    command: &[u8],
+) {
+    if command.is_empty() {
+        return;
+    }
+
+    let tag = command[0];
+    let payload = &command[1..];
+
+    match tag {
+        0x01 => {
+            // KvCommand — JSON deserialize.
+            match serde_json::from_slice::<zenith_system::KvCommand>(payload) {
+                Ok(cmd) => {
+                    kv_store.apply(&cmd, index).await;
+                    tracing::debug!(index, "kv command applied via raft");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, index, "kv command deserialize başarısız");
+                }
+            }
+        }
+        other => {
+            tracing::debug!(tag = other, index, "bilinmeyen komut tag — atlandı");
+        }
     }
 }

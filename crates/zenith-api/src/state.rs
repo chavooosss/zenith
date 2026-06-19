@@ -49,6 +49,8 @@ pub struct ApiState {
     audit_logger: Option<Arc<zenith_enterprise::AuditLogger>>,
     plugin_manager: Option<Arc<zenith_system::PluginManager>>,
     file_store: Option<Arc<zenith_system::FileStore>>,
+    /// Raft handle — KV/file/plugin değişikliklerini cluster'a propose etmek için.
+    raft_handle: Option<zenith_consensus::RaftHandle>,
     pipeline_executor: Option<PipelineExecutor>,
     tls_enabled: bool,
     /// Kayıtlı task fonksiyon isimleri.
@@ -85,6 +87,7 @@ impl ApiState {
             audit_logger: None,
             plugin_manager: None,
             file_store: None,
+            raft_handle: None,
             pipeline_executor: None,
             tls_enabled: false,
             functions: vec![],
@@ -231,6 +234,17 @@ impl ApiState {
 
     pub fn kv_store(&self) -> Option<Arc<zenith_system::KvStore>> {
         self.kv_store.clone()
+    }
+
+    /// Raft handle ekle — KV/file/plugin değişikliklerini cluster'a propose etmek için.
+    #[must_use]
+    pub fn with_raft_handle(mut self, handle: zenith_consensus::RaftHandle) -> Self {
+        self.raft_handle = Some(handle);
+        self
+    }
+
+    pub fn raft_handle(&self) -> Option<&zenith_consensus::RaftHandle> {
+        self.raft_handle.as_ref()
     }
 
     #[must_use]

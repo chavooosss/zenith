@@ -5,6 +5,7 @@
 //! **Outbound** (RaftNode → TCP):
 //!   `run_raft_sender` — RaftNode'un `msg_tx`'inden mesaj okur,
 //!   `WireMessage::RaftConsensus` olarak hedef peer'a gönderir.
+//!   Artık `PeerConnManager` kullanır — her mesaj için yeni bağlantı açmaz.
 //!
 //! **Inbound** (TCP → RaftNode):
 //!   `RaftMessageHandler` — gelen `WireMessage::RaftConsensus`'u yakalar,
@@ -19,7 +20,7 @@ use tracing::{debug, warn};
 use zenith_consensus::{RaftHandle, RaftMessage};
 use zenith_core::{NodeId, NodeInfo, Result};
 use zenith_net::{
-    send_wire_message, DefaultMessageHandler, MessageHandler, PeerRegistry, WireMessage,
+    DefaultMessageHandler, MessageHandler, PeerConnManager, PeerRegistry, WireMessage,
     WireTransport,
 };
 
@@ -28,8 +29,6 @@ use zenith_net::{
 // ---------------------------------------------------------------------------
 
 /// TCP'den gelen `RaftConsensus` mesajlarını `RaftHandle`'a iletir.
-///
-/// Diğer mesaj tiplerini `DefaultMessageHandler`'a devreder.
 #[derive(Debug)]
 pub struct RaftMessageHandler {
     raft: RaftHandle,
@@ -45,7 +44,6 @@ impl RaftMessageHandler {
         }
     }
 
-    /// Arc'a sar — `NetworkConfig::message_handler` için.
     #[must_use]
     pub fn into_arc(self) -> Arc<Self> {
         Arc::new(self)
@@ -81,16 +79,16 @@ impl MessageHandler for RaftMessageHandler {
 
 /// RaftNode'dan gelen mesajları TCP üzerinden peer'lara gönderir.
 ///
-/// `msg_rx`: RaftNode'un `msg_tx` kanalından üretilen mesajlar.
-/// `peers`: hedef node_id → SocketAddr çözümü için.
-/// `node_info`: TCP handshake için local node bilgisi.
-/// `transport`: Plain veya TLS.
+/// `peer_conns` sayesinde her peer için tek bir persistent bağlantı kullanılır.
+/// Bu, Raft heartbeat'lerin her biri için yeni TCP + mTLS handshake açılmasını
+/// önler (ZENITH-NET-001 fix).
 pub async fn run_raft_sender(
     local_id: NodeId,
     mut msg_rx: mpsc::Receiver<(NodeId, RaftMessage)>,
     peers: Arc<PeerRegistry>,
     node_info: NodeInfo,
     transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     loop {
@@ -100,6 +98,8 @@ pub async fn run_raft_sender(
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     debug!(id = %local_id, "raft sender shutting down");
+                    // Shutdown'da tüm persistent bağlantıları kapat.
+                    peer_conns.close_all().await;
                     break;
                 }
             }
@@ -110,7 +110,11 @@ pub async fn run_raft_sender(
                 // PeerRegistry'den hedef adresini bul.
                 let target_addr = peers.get_addr(target_id).await;
                 let Some(addr) = target_addr else {
-                    debug!(id = %local_id, target = %target_id, "raft target peer not in registry (startup)");
+                    debug!(
+                        id = %local_id,
+                        target = %target_id,
+                        "raft target peer not in registry (startup)"
+                    );
                     continue;
                 };
 
@@ -123,14 +127,24 @@ pub async fn run_raft_sender(
                     }
                 };
 
-                let wire_msg = WireMessage::RaftConsensus { from: local_id, payload };
-                let ni = node_info.clone();
-                let transport = transport.clone();
+                let wire_msg = WireMessage::RaftConsensus {
+                    from: local_id,
+                    payload,
+                };
+
+                let pc = Arc::clone(&peer_conns);
 
                 // Fire-and-forget — Raft kendi retry'ını yönetir.
+                // Artık yeni TCP bağlantısı açmıyor — persistent conn yeniden kullanılıyor.
                 tokio::spawn(async move {
-                    if let Err(e) = send_wire_message(addr, ni, wire_msg, &transport).await {
-                        debug!(target = %target_id, error = %e, "raft send failed (will retry via heartbeat)");
+                    if let Err(e) = pc.send(addr, &wire_msg).await {
+                        debug!(
+                            target = %target_id,
+                            error = %e,
+                            "raft send failed (will retry via heartbeat)"
+                        );
+                        // Bağlantı kopmuşsa evict et — bir sonraki mesajda yeniden açılır.
+                        pc.evict(addr).await;
                     }
                 });
             }
@@ -142,8 +156,6 @@ pub async fn run_raft_sender(
 // PeerRegistry yardımcısı
 // ---------------------------------------------------------------------------
 
-/// `PeerRegistry`'ye `NodeId → SocketAddr` lookup ekler.
-/// Mevcut `PeerRegistry` API'ı üzerine extension metodu gibi çalışır.
 #[async_trait]
 pub trait PeerRegistryExt {
     async fn get_addr(&self, id: NodeId) -> Option<SocketAddr>;

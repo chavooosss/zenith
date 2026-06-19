@@ -19,6 +19,20 @@ pub struct NodeConfigFile {
     pub node_id: Option<NodeId>,
     #[serde(default = "default_bind_addr")]
     pub bind_addr: IpAddr,
+    /// Peer'lara duyurulacak IP adresi.
+    ///
+    /// Docker/NAT gibi ortamlarda `bind_addr = "0.0.0.0"` tüm
+    /// interface'leri dinler ama peer'lara bu adres söylenemez — kimse
+    /// `0.0.0.0`'a route gönderemez. `advertise_addr` bu durumu çözer:
+    /// node dinlemeye devam eder ama peer discovery'de gerçek IP'sini
+    /// (örn. `172.20.0.10`) duyurur.
+    ///
+    /// Ayarlanmazsa `bind_addr` kullanılır (localhost/tek-node senaryoları
+    /// için uygundur).
+    ///
+    /// `ZENITH_ADVERTISE_ADDR` env değişkeni config'i override eder.
+    #[serde(default)]
+    pub advertise_addr: Option<IpAddr>,
     #[serde(default = "default_protocol_version")]
     pub protocol_version: ProtocolVersion,
     #[serde(default)]
@@ -55,6 +69,8 @@ pub struct NodeConfig {
     pub comm_port: Port,
     pub discovery_port: Port,
     pub bind_addr: IpAddr,
+    /// Peer'lara duyurulacak IP. `None` ise `bind_addr` kullanılır.
+    pub advertise_addr: Option<IpAddr>,
     pub protocol_version: ProtocolVersion,
     pub tls: TlsConfig,
     pub drain_timeout_ms: u64,
@@ -65,6 +81,8 @@ pub struct NodeConfig {
 }
 
 impl NodeConfig {
+    /// Sunucunun dinleyeceği adres (her zaman bind_addr kullanır).
+    /// Sadece tokio::TcpListener::bind() için kullanılmalı.
     #[must_use]
     pub fn listen_addr(&self) -> SocketAddr {
         SocketAddr::new(self.bind_addr, self.comm_port)
@@ -80,12 +98,42 @@ impl NodeConfig {
         SocketAddr::new(self.bind_addr, self.api_port)
     }
 
+    /// Peer'lara duyurulacak iletişim IP'si.
+    ///
+    /// Öncelik sırası:
+    /// 1. `ZENITH_ADVERTISE_ADDR` ortam değişkeni
+    /// 2. Config dosyasındaki `advertise_addr`
+    /// 3. `bind_addr` (fallback — genellikle 0.0.0.0, Docker'da yanlış!)
+    #[must_use]
+    pub fn advertise_ip(&self) -> IpAddr {
+        // 1. Env override
+        if let Ok(val) = std::env::var("ZENITH_ADVERTISE_ADDR") {
+            if let Ok(ip) = val.trim().parse::<IpAddr>() {
+                return ip;
+            }
+        }
+        // 2. Config'den
+        if let Some(ip) = self.advertise_addr {
+            return ip;
+        }
+        // 3. Fallback
+        self.bind_addr
+    }
+
+    /// Peer'lara duyurulacak tam comm adresi (IP:port).
+    #[must_use]
+    pub fn advertise_comm_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.advertise_ip(), self.comm_port)
+    }
+
+    /// NodeInfo oluşturur. `listen_addr` alanı aslında peer'ların
+    /// *bağlanacağı* adrestir — bu yüzden advertise_comm_addr() kullanılır.
     #[must_use]
     pub fn to_node_info(&self) -> NodeInfo {
         NodeInfo {
             id: self.node_id,
             name: self.node_name.clone(),
-            listen_addr: self.listen_addr(),
+            listen_addr: self.advertise_comm_addr(),
             api_port: self.api_port,
             protocol_version: self.protocol_version,
         }
@@ -109,6 +157,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             comm_port: file.comm_port,
             discovery_port: file.discovery_port,
             bind_addr: file.bind_addr,
+            advertise_addr: file.advertise_addr,
             protocol_version: file.protocol_version,
             tls: file.tls,
             drain_timeout_ms: file.drain_timeout_ms,
@@ -211,5 +260,76 @@ mod tests {
     fn api_addr_combines_bind_and_api_port() {
         let cfg = parse_config_str(base_toml()).expect("parse failed");
         assert_eq!(cfg.api_addr().port(), 8080);
+    }
+
+    // --- advertise_addr testleri ---
+
+    #[test]
+    fn advertise_defaults_to_bind_addr_when_not_set() {
+        // advertise_addr ayarlanmazsa bind_addr kullanılmalı
+        let cfg = parse_config_str(base_toml()).expect("parse failed");
+        assert_eq!(cfg.advertise_addr, None);
+        // advertise_ip() bind_addr ile aynı olmalı
+        assert_eq!(cfg.advertise_ip(), cfg.bind_addr);
+    }
+
+    #[test]
+    fn advertise_addr_is_parsed_from_toml() {
+        let toml = r#"
+        node_name = "test-node"
+        api_port = 8080
+        comm_port = 7000
+        discovery_port = 5005
+        bind_addr = "0.0.0.0"
+        advertise_addr = "172.20.0.10"
+
+        [tls]
+        mode = "disabled"
+        "#;
+        let cfg = parse_config_str(toml).expect("parse failed");
+        let expected: IpAddr = "172.20.0.10".parse().unwrap();
+        assert_eq!(cfg.advertise_addr, Some(expected));
+        assert_eq!(cfg.advertise_ip(), expected);
+    }
+
+    #[test]
+    fn advertise_comm_addr_uses_advertise_ip_with_comm_port() {
+        let toml = r#"
+        node_name = "test-node"
+        api_port = 8080
+        comm_port = 7000
+        discovery_port = 5005
+        bind_addr = "0.0.0.0"
+        advertise_addr = "172.20.0.10"
+
+        [tls]
+        mode = "disabled"
+        "#;
+        let cfg = parse_config_str(toml).expect("parse failed");
+        let addr = cfg.advertise_comm_addr();
+        assert_eq!(addr.port(), 7000);
+        assert_eq!(addr.ip().to_string(), "172.20.0.10");
+    }
+
+    #[test]
+    fn to_node_info_uses_advertise_comm_addr() {
+        // Docker senaryosu: bind 0.0.0.0 ama peer'lara 172.20.0.10 söyle
+        let toml = r#"
+        node_name = "docker-node"
+        api_port = 8080
+        comm_port = 7000
+        discovery_port = 5005
+        bind_addr = "0.0.0.0"
+        advertise_addr = "172.20.0.10"
+
+        [tls]
+        mode = "disabled"
+        "#;
+        let cfg = parse_config_str(toml).expect("parse failed");
+        let info = cfg.to_node_info();
+        assert_eq!(info.listen_addr.ip().to_string(), "172.20.0.10");
+        assert_eq!(info.listen_addr.port(), 7000);
+        // 0.0.0.0 asla peer'lara söylenmemeli
+        assert_ne!(info.listen_addr.ip().to_string(), "0.0.0.0");
     }
 }

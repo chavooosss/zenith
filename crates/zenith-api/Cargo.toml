@@ -7,6 +7,7 @@ edition = "2021"
 zenith-core = { path = "../zenith-core" }
 zenith-system = { path = "../zenith-system" }
 zenith-net = { path = "../zenith-net" }
+zenith-consensus = { path = "../zenith-consensus" }
 zenith-enterprise = { path = "../../enterprise/zenith-enterprise" }
 zenith-storage = { path = "../zenith-storage" }
 tokio = { workspace = true, features = ["net", "macros", "rt", "sync"] }

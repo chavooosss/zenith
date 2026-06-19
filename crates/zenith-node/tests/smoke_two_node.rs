@@ -149,20 +149,24 @@ async fn two_node_discovery_raft_and_replication() {
     let peers_b = net_b.service().peers();
 
     // --- Raft sender'lar ---
+    let peer_conns_a = zenith_net::PeerConnManager::new(info_a.clone(), WireTransport::Plain, None);
     tokio::spawn(run_raft_sender(
         id_a,
         msg_rx_a,
         Arc::clone(&peers_a),
         info_a.clone(),
         WireTransport::Plain,
+        Arc::clone(&peer_conns_a),
         shutdown_rx.clone(),
     ));
+    let peer_conns_b = zenith_net::PeerConnManager::new(info_b.clone(), WireTransport::Plain, None);
     tokio::spawn(run_raft_sender(
         id_b,
         msg_rx_b,
         Arc::clone(&peers_b),
         info_b.clone(),
         WireTransport::Plain,
+        Arc::clone(&peer_conns_b),
         shutdown_rx.clone(),
     ));
 

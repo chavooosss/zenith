@@ -15,6 +15,7 @@ fn test_config(drain_timeout_ms: u64) -> NodeConfig {
         comm_port: 0,
         discovery_port: 0,
         bind_addr: "127.0.0.1".parse().unwrap(),
+        advertise_addr: None,
         protocol_version: 1,
         tls: Default::default(),
         drain_timeout_ms,

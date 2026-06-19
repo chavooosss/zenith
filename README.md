@@ -32,17 +32,17 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────┐
-│                    zenith-node                       │
-│           Orchestrator · CLI · REPL                  │
-├──────────┬──────────┬──────────┬─────────────────────┤
-│zenith-api│zenith-net│ zenith-  │   zenith-system     │
-│  Axum    │  TCP/TLS │consensus │                     │
-│  REST    │  mTLS    │  Raft    │ Scheduler · KV      │
-│  JWT     │  MsgPack │  Leader  │ HashRing · Phi      │
-│  Rate    │  NAT     │  Log     │ Reputation          │
-│  Limit   │  Pool    │  Snap    │ Predictive AI       │
-├──────────┴──────────┴──────────┴─────────────────────┤
+┌──────────────────────────────────────────────────────-┐
+│                    zenith-node                        │
+│           Orchestrator · CLI · REPL                   │
+├──────────┬──────────┬──────────┬────────────────────-─┤
+│zenith-api│zenith-net│ zenith-  │   zenith-system      │
+│  Axum    │  TCP/TLS │consensus │                      │
+│  REST    │  mTLS    │  Raft    │ Scheduler · KV       │
+│  JWT     │  MsgPack │  Leader  │ HashRing · Phi       │
+│  Rate    │  NAT     │  Log     │ Reputation           │
+│  Limit   │  Pool    │  Snap    │ Predictive AI        │
+├──────────┴──────────┴──────────┴────────────────────-─┤
 │  zenith-core     │  zenith-security  │ zenith-storage │
 │  Task · Events   │  GridKey · mTLS   │ Chunks · EC    │
 │  NodeId · Cap    │  HKDF · Fencing   │ Reed-Solomon   │

@@ -1,0 +1,16 @@
+Tamamdır Velican, incelemen için Zenith Grid OS ağına dair bug raporunu aşağıya bırakıyorum. Müsait olduğunda bu adımları takip ederek yamayı uygulayabilirsin.
+
+🐛 Bug Raporu: [ZENITH-NET-001]
+Başlık: Sürekli Handshake İsteği Nedeniyle Bağlantı Döngüsü ve Port Tüketimi (Connection Flooding)
+Öncelik: Kritik (Critical) - P0
+Bileşen: zenith_net / Ağ Katmanı ve NAT Traversal
+
+📌 Açıklama
+Sistem loglarında, aynı peer_id'ye (45e75663-866a-4f77-9c74-74c568996919) sahip bir client'ın milisaniyeler içinde yüzlerce farklı dinamik port (ephemeral port) üzerinden handshake complete durumu ürettiği tespit edilmiştir. Ağ katmanı, mevcut bağlantı durumunu fark edemediği veya state yönetimini doğru yapamadığı için sonsuz bir bağlantı kurma döngüsüne girmektedir.
+
+⚠️ Etkiler (Kritik Riskler)
+File Descriptor (FD) Tüketimi: Açılan her yeni soket işletim sistemi FD limitlerini hızla tüketir ve Too many open files hatası fırlatır.
+
+Kaynak Tüketimi (Resource Exhaustion): Kriptografik işlemler ve sürekli doğan (spawn) yeni thread/task'ler CPU ve RAM'i kilitleyerek sistemi çökertir.
+
+Self-DoS: Sistem dışarıdan bir müdahaleye gerek kalmadan kendini erişilemez duruma getirir.
