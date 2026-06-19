@@ -28,10 +28,10 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
-use tracing::{debug};
+use tracing::debug;
 use zenith_core::{NodeInfo, Result, ZenithError};
 use zenith_security::SecurityContext;
 
@@ -39,12 +39,6 @@ use crate::frame::write_frame;
 use crate::message::WireMessage;
 use crate::transport::WireTransport;
 
-// ---------------------------------------------------------------------------
-// WriterHandle — type-erased async writer
-// ---------------------------------------------------------------------------
-
-/// Bağlantının yazma yarısını tutar.
-/// Plain veya TLS olabilir — type erasure ile Box<dyn> kullanıyoruz.
 type BoxWriter = Box<dyn AsyncWrite + Send + Unpin>;
 
 struct PeerConn {
@@ -67,19 +61,13 @@ impl std::fmt::Debug for PeerConn {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PeerConnManager
-// ---------------------------------------------------------------------------
-
 /// Peer başına persistent outbound bağlantı yöneticisi.
-///
-/// `NodeContext`'e `Arc<PeerConnManager>` olarak eklenir ve tüm
-/// outbound mesaj gönderen modüller tarafından paylaşılır.
 #[derive(Debug)]
 pub struct PeerConnManager {
     conns: Mutex<HashMap<SocketAddr, PeerConn>>,
     node_info: NodeInfo,
     transport: WireTransport,
+    #[allow(dead_code)]
     security: Option<Arc<SecurityContext>>,
 }
 
@@ -98,10 +86,7 @@ impl PeerConnManager {
         })
     }
 
-    /// Peer'a mesaj gönder. Mevcut bağlantıyı yeniden kullanır,
-    /// yoksa yeni açar. Hata durumunda bir kez yeniden dener.
     pub async fn send(&self, addr: SocketAddr, msg: &WireMessage) -> Result<()> {
-        // 1. Mevcut bağlantıyı dene.
         {
             let mut conns = self.conns.lock().await;
             if let Some(conn) = conns.get_mut(&addr) {
@@ -111,7 +96,6 @@ impl PeerConnManager {
                         return Ok(());
                     }
                     Err(e) => {
-                        // Bağlantı kopmuş — temizle, yeni açacağız.
                         debug!(%addr, error = %e, "persistent connection broken, reconnecting");
                         conns.remove(&addr);
                     }
@@ -119,27 +103,20 @@ impl PeerConnManager {
             }
         }
 
-        // 2. Yeni bağlantı aç ve handshake yap.
         let mut conn = self.open_conn(addr).await?;
-
-        // 3. Mesajı gönder.
         conn.send(msg).await?;
-
-        // 4. Başarılıysa cache'le.
         self.conns.lock().await.insert(addr, conn);
         debug!(%addr, "new persistent connection cached");
 
         Ok(())
     }
 
-    /// Peer bağlantısını zorla kapat (peer ayrıldığında çağrılır).
     pub async fn evict(&self, addr: SocketAddr) {
         if self.conns.lock().await.remove(&addr).is_some() {
             debug!(%addr, "persistent connection evicted");
         }
     }
 
-    /// Tüm bağlantıları kapat (shutdown).
     pub async fn close_all(&self) {
         let mut conns = self.conns.lock().await;
         let count = conns.len();
@@ -147,14 +124,9 @@ impl PeerConnManager {
         debug!(count, "all persistent connections closed");
     }
 
-    /// Aktif bağlantı sayısı.
     pub async fn connection_count(&self) -> usize {
         self.conns.lock().await.len()
     }
-
-    // -----------------------------------------------------------------------
-    // Private helpers
-    // -----------------------------------------------------------------------
 
     async fn open_conn(&self, addr: SocketAddr) -> Result<PeerConn> {
         match &self.transport {
@@ -165,11 +137,8 @@ impl PeerConnManager {
                         source: e,
                     })
                 })?;
-
                 let (reader, writer) = tokio::io::split(tcp);
                 let writer = Box::new(writer) as BoxWriter;
-
-                // Handshake — reader'ı geçici olarak kullanıyoruz.
                 Self::do_handshake_plain(reader, writer, &self.node_info).await
             }
 
@@ -177,10 +146,8 @@ impl PeerConnManager {
                 let tls =
                     zenith_security::SecureConnector::connect_to(ctx.connector().as_ref(), addr)
                         .await?;
-
                 let (reader, writer) = tokio::io::split(tls);
                 let writer = Box::new(writer) as BoxWriter;
-
                 Self::do_handshake_tls(reader, writer, &self.node_info).await
             }
         }
@@ -209,10 +176,7 @@ impl PeerConnManager {
             }
         }
 
-        // Reader'ı arka planda oku — sunucu tarafından gelen Ping vb. için.
-        // Şimdilik drop ediyoruz; gelecekte ping-pong için kullanılabilir.
         drop(reader);
-
         Ok(PeerConn::new(writer))
     }
 
@@ -240,14 +204,9 @@ impl PeerConnManager {
         }
 
         drop(reader);
-
         Ok(PeerConn::new(writer))
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -263,8 +222,6 @@ mod tests {
             protocol_version: 1,
         };
         let mgr = PeerConnManager::new(info, WireTransport::Plain, None);
-        // Sadece struct'ın oluşturulabildiğini doğrula.
-        // Gerçek bağlantı testleri integration testlerinde.
         assert!(std::sync::Arc::strong_count(&mgr) == 1);
     }
 }

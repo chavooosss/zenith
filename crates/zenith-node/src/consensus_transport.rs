@@ -86,8 +86,8 @@ pub async fn run_raft_sender(
     local_id: NodeId,
     mut msg_rx: mpsc::Receiver<(NodeId, RaftMessage)>,
     peers: Arc<PeerRegistry>,
-    node_info: NodeInfo,
-    transport: WireTransport,
+    _node_info: NodeInfo,
+    _transport: WireTransport,
     peer_conns: Arc<PeerConnManager>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -98,7 +98,6 @@ pub async fn run_raft_sender(
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     debug!(id = %local_id, "raft sender shutting down");
-                    // Shutdown'da tüm persistent bağlantıları kapat.
                     peer_conns.close_all().await;
                     break;
                 }
@@ -107,7 +106,6 @@ pub async fn run_raft_sender(
             msg = msg_rx.recv() => {
                 let Some((target_id, raft_msg)) = msg else { break };
 
-                // PeerRegistry'den hedef adresini bul.
                 let target_addr = peers.get_addr(target_id).await;
                 let Some(addr) = target_addr else {
                     debug!(
@@ -118,7 +116,6 @@ pub async fn run_raft_sender(
                     continue;
                 };
 
-                // Serialize.
                 let payload = match serde_json::to_vec(&raft_msg) {
                     Ok(p) => p,
                     Err(e) => {
@@ -134,8 +131,6 @@ pub async fn run_raft_sender(
 
                 let pc = Arc::clone(&peer_conns);
 
-                // Fire-and-forget — Raft kendi retry'ını yönetir.
-                // Artık yeni TCP bağlantısı açmıyor — persistent conn yeniden kullanılıyor.
                 tokio::spawn(async move {
                     if let Err(e) = pc.send(addr, &wire_msg).await {
                         debug!(
@@ -143,7 +138,6 @@ pub async fn run_raft_sender(
                             error = %e,
                             "raft send failed (will retry via heartbeat)"
                         );
-                        // Bağlantı kopmuşsa evict et — bir sonraki mesajda yeniden açılır.
                         pc.evict(addr).await;
                     }
                 });
