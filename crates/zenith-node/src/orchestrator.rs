@@ -91,11 +91,8 @@ impl NodeOrchestrator {
         let transport = WireTransport::from_security(security.clone());
 
         // --- Raft kurulumu ---
-        // Outbound mesaj kanalı: RaftNode → run_raft_sender → TCP.
         let (raft_msg_tx, raft_msg_rx) = mpsc::channel::<(NodeId, RaftMessage)>(256);
-        // Consensus event kanalı: BecameLeader, EntryCommitted, vb.
         let (raft_event_tx, raft_event_rx) = mpsc::channel::<ConsensusEvent>(64);
-        // Raft alt görevleri için ortak shutdown sinyali.
         let (raft_shutdown_tx, raft_shutdown_rx) = watch::channel(false);
 
         // --- Grid key kurulumu ---
@@ -105,10 +102,8 @@ impl NodeOrchestrator {
         let (raft_node, raft_handle, raft_cmd_rx) =
             RaftNode::new(node_id, vec![], raft_msg_tx, raft_event_tx);
 
-        // Gelen TCP mesajlarını Raft + Key + Task + Load handler'larına yönlendir.
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
 
-        // SQLite persistent storage — /data/raft-state/tasks.db
         let task_store =
             match zenith_system::TaskStore::open(std::path::Path::new("/data/raft-state/tasks.db"))
             {
@@ -134,7 +129,6 @@ impl NodeOrchestrator {
         let task_state_view = zenith_system::TaskStateView::new();
         register_builtins(&task_registry).await;
 
-        // Plugin manager — WASM plugin'lerini yönetir.
         let plugin_manager = zenith_system::PluginManager::new();
 
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
@@ -152,7 +146,6 @@ impl NodeOrchestrator {
             Some(Arc::clone(&plugin_manager)),
         );
 
-        // Node capability'sini tespit et — discovery announce'a eklenecek.
         let capability = detect_capability();
         info!(
             cpu_cores = capability.cpu_cores,
@@ -163,7 +156,6 @@ impl NodeOrchestrator {
             "node capability tespit edildi"
         );
 
-        // NetworkConfig: message_handler'ı ayrı ayarla (alan pub).
         let mut net_config = NetworkConfig::new(
             self.ctx.config().listen_addr(),
             self.ctx.config().discovery_port,
@@ -179,12 +171,10 @@ impl NodeOrchestrator {
         let net_handle = net.spawn();
         let peers = net_handle.service().peers();
 
-        // Kendimizi ClusterRegistry'ye kaydet — capability bilgisiyle.
         cluster_registry
             .node_discovered(node_id, Some(capability))
             .await;
 
-        // Seed peer'lara bağlan (Docker/NAT ortamları için) — retry ile.
         spawn_seed_connector(
             self.ctx.config().seed_peers.clone(),
             self.ctx.node_info(),
@@ -192,7 +182,6 @@ impl NodeOrchestrator {
             raft_shutdown_rx.clone(),
         );
 
-        // Raft outbound sender: (NodeId, RaftMessage) → TCP WireMessage::RaftConsensus.
         tokio::spawn(run_raft_sender(
             node_id,
             raft_msg_rx,
@@ -203,17 +192,33 @@ impl NodeOrchestrator {
             raft_shutdown_rx.clone(),
         ));
 
-        // Ana Raft döngüsü — election, heartbeat, log replication.
         tokio::spawn(raft_node.run(raft_cmd_rx, raft_shutdown_rx.clone()));
 
-        // Consensus event watcher: BecameLeader → key üret / istek gönder.
-        // Aynı zamanda EntryCommitted → kv_store'a apply edilecek
-        // (KvStore aşağıda oluştuktan sonra ayrı bir consumer ile).
-        // Bu yüzden mpsc → broadcast'e fan-out edilir.
-        let (raft_event_broadcast, _) = tokio::sync::broadcast::channel::<ConsensusEvent>(64);
-        let raft_event_broadcast_tx = raft_event_broadcast.clone();
+        // --- Broadcast fan-out ---
+        // KV store'u ÖNCE kur, SONRA subscriber'ları ekle, SONRA Raft event'lerini yönlendir.
+        // Bu sıra kritik: broadcast channel'a geç subscribe olan receiver mesajları kaçırır.
+
+        // Broadcast channel — kapasitesi büyük tutuldu (burst tolere etmek için).
+        let (raft_event_broadcast, _guard) =
+            tokio::sync::broadcast::channel::<ConsensusEvent>(256);
+
+        // KV store — subscriber'dan ÖNCE kur.
+        let kv_path = std::path::PathBuf::from("/data/kv.db");
+        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
+            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
+                zenith_system::KvStore::new()
+            })
+        } else {
+            zenith_system::KvStore::new()
+        };
+        info!(%node_id, "kv store hazır");
+
+        // KV apply subscriber — broadcast channel'a İLK subscribe olan bu olmalı.
+        // Raft event fan-out task'ından ÖNCE spawn edilmeli ki hiçbir mesaj kaçmasın.
         {
-            let mut event_rx = raft_event_rx;
+            let kv = Arc::clone(&kv_store);
+            let mut event_rx = raft_event_broadcast.subscribe();
             let mut consensus_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(async move {
                 loop {
@@ -224,10 +229,21 @@ impl NodeOrchestrator {
                         }
                         event = event_rx.recv() => {
                             match event {
-                                Some(ev) => {
-                                    let _ = raft_event_broadcast_tx.send(ev);
+                                Ok(ConsensusEvent::EntryCommitted { index, command }) => {
+                                    apply_committed_entry(&kv, index, &command).await;
                                 }
-                                None => break,
+                                Ok(_) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                                    // Broadcast buffer doldu — bazı entry'ler kaçırıldı.
+                                    // Bu kritik bir durum: KV store tutarsız olabilir.
+                                    tracing::error!(
+                                        missed = n,
+                                        "KV apply subscriber broadcast lag! \
+                                        Bazı EntryCommitted mesajları kaçırıldı. \
+                                        Broadcast buffer kapasitesi artırılmalı."
+                                    );
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                             }
                         }
                     }
@@ -235,6 +251,7 @@ impl NodeOrchestrator {
             });
         }
 
+        // Key/leadership subscriber — ikinci subscriber.
         {
             let key_dist = Arc::clone(&key_distributor);
             let key_st = Arc::clone(&key_store);
@@ -271,7 +288,37 @@ impl NodeOrchestrator {
                                         });
                                     }
                                 }
-                                Ok(_) | Err(_) => {}
+                                Ok(_) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                                    tracing::warn!(missed = n, "key subscriber broadcast lag");
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Fan-out task — mpsc'den alıp broadcast'e gönder.
+        // Subscriber'lar kurulduktan SONRA başlatılır — mesaj kaybı önlenir.
+        let raft_event_broadcast_tx = raft_event_broadcast.clone();
+        {
+            let mut event_rx = raft_event_rx;
+            let mut consensus_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = consensus_shutdown.changed() => {
+                            if changed.is_ok() && *consensus_shutdown.borrow() { break; }
+                        }
+                        event = event_rx.recv() => {
+                            match event {
+                                Some(ev) => {
+                                    let _ = raft_event_broadcast_tx.send(ev);
+                                }
+                                None => break,
                             }
                         }
                     }
@@ -322,9 +369,7 @@ impl NodeOrchestrator {
                                         debug!(%pid, peers = known_peers.len(), "raft peer çıkarıldı");
                                     }
                                 }
-                                // Diğer event tipleri — ilgilenmiyoruz.
                                 Ok(_) => {}
-                                // Broadcast lag veya kanal kapandı.
                                 Err(_) => break,
                             }
                         }
@@ -333,7 +378,7 @@ impl NodeOrchestrator {
             });
         }
 
-        // ClusterRegistry event watcher — PeerDiscovered/PeerLost dinler + task retry.
+        // ClusterRegistry event watcher.
         {
             let reg = Arc::clone(&cluster_registry);
             let peers_for_cluster = net_handle.service().peers();
@@ -349,7 +394,7 @@ impl NodeOrchestrator {
             ));
         }
 
-        // Heartbeat Monitor — ölü peer'ları tespit edip PeerLost event'i yayar.
+        // Heartbeat Monitor.
         {
             let hb_peers = net_handle.service().peers();
             let hb_events = self.ctx.events().clone();
@@ -357,7 +402,7 @@ impl NodeOrchestrator {
             tokio::spawn(run_heartbeat_monitor(hb_peers, hb_events, hb_shutdown));
         }
 
-        // Load Broadcaster — her 5 saniyede yük bilgisi yayınlar.
+        // Load Broadcaster.
         {
             let lb_peers = net_handle.service().peers();
             let lb_info = self.ctx.node_info();
@@ -374,11 +419,9 @@ impl NodeOrchestrator {
             ));
         }
 
-        // Replicator — chunk'ları peer'lara push eder.
-        // ReputationStore: replication + task scheduling ikisi de kullanır.
         let reputation_store = ReputationStore::new();
 
-        // Reactive State Gossip — task state değiştiğinde anında peer'lara push.
+        // Reactive State Gossip.
         {
             let sg_peers = net_handle.service().peers();
             let sg_info = self.ctx.node_info();
@@ -396,7 +439,6 @@ impl NodeOrchestrator {
             ));
         }
 
-        // TaskScheduler — capability-aware dağıtık görev kuyruğu.
         let task_scheduler = Arc::new(TaskScheduler::new(
             Arc::clone(&cluster_registry),
             Arc::clone(&reputation_store),
@@ -404,7 +446,7 @@ impl NodeOrchestrator {
         ));
         info!(%node_id, "task scheduler hazır");
 
-        // Anti-entropy — periyodik digest karşılaştırma ile consistency.
+        // Anti-entropy.
         {
             let ae_peers = Arc::clone(&peers);
             let ae_info = self.ctx.node_info();
@@ -420,7 +462,7 @@ impl NodeOrchestrator {
             ));
         }
 
-        // Task dispatcher — kuyruğu periyodik yoklayıp task'ları node'lara atar.
+        // Task dispatcher.
         {
             let disp_queue = Arc::clone(&task_queue);
             let disp_scheduler = Arc::clone(&task_scheduler);
@@ -472,11 +514,9 @@ impl NodeOrchestrator {
             }),
         );
 
-        // JWT secret: config'de varsa kullan, yoksa otomatik üret.
         let jwt_secret = if let Some(secret) = self.ctx.config().jwt_secret.clone() {
             secret
         } else {
-            // İki UUID birleştirerek 64 karakter secret üret.
             let secret = format!(
                 "{}{}",
                 zenith_core::NodeId::new(),
@@ -488,7 +528,6 @@ impl NodeOrchestrator {
         };
         let api_state = api_state.with_jwt_secret(jwt_secret.clone());
 
-        // Başlangıç token'ı üret ve logla.
         match zenith_api::generate_token("admin", vec!["admin".into()], 86400, &jwt_secret) {
             Ok(token) => {
                 info!(token = %token, "başlangıç JWT token (24h geçerli)");
@@ -497,72 +536,31 @@ impl NodeOrchestrator {
                 warn!(error = %e, "başlangıç token'ı üretilemedi");
             }
         }
-        // Task queue ve tracker'ı API'ye bağla.
+
         let recovery_queue = Arc::clone(&task_queue);
         let recovery_tracker = Arc::clone(&task_tracker);
         let api_state = api_state.with_tasks(task_queue, task_tracker);
-        // Cluster registry'yi API'ye bağla.
         let api_state = api_state.with_cluster(Arc::clone(&cluster_registry));
         let api_state = api_state.with_peers(Arc::clone(&peers));
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
-
-        // KV store — distributed key-value.
-        // KV store — SQLite ile kalıcı depolama.
-        let kv_path = std::path::PathBuf::from("/data/kv.db");
-        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
-            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
-                zenith_system::KvStore::new()
-            })
-        } else {
-            zenith_system::KvStore::new()
-        };
         let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
         let api_state = api_state.with_raft_handle(raft_handle.clone());
-        info!(%node_id, "kv store + raft handle hazır");
+        info!(%node_id, "kv store + raft handle api state'e bağlandı");
 
-        // EntryCommitted → KV apply (Raft state machine).
-        // Tüm node'lar (lider dahil) commit edilmiş entry'leri burada apply eder.
-        // Bu sayede cluster genelinde KV state tutarlı kalır.
-        {
-            let kv = Arc::clone(&kv_store);
-            let mut event_rx = raft_event_broadcast.subscribe();
-            let mut consensus_shutdown = raft_shutdown_rx.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        changed = consensus_shutdown.changed() => {
-                            if changed.is_ok() && *consensus_shutdown.borrow() { break; }
-                        }
-                        event = event_rx.recv() => {
-                            if let Ok(ConsensusEvent::EntryCommitted { index, command }) = event {
-                                apply_committed_entry(&kv, index, &command).await;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-
-        // Audit logger — enterprise feature.
         let audit_logger = zenith_enterprise::AuditLogger::new(1000);
         let api_state = api_state.with_audit_logger(Arc::clone(&audit_logger));
         info!(%node_id, "audit logger hazır");
 
-        // Plugin manager.
         let api_state = api_state.with_plugin_manager(Arc::clone(&plugin_manager));
         info!(%node_id, "plugin manager hazır");
 
-        // Distributed file store (100MB limit per file).
         let file_store = zenith_system::FileStore::new(100 * 1024 * 1024);
         let api_state = api_state.with_file_store(Arc::clone(&file_store));
         info!(%node_id, "file store hazır");
-        // Fonksiyon listesini API'ye bağla.
+
         let functions = task_registry.list_functions().await;
         let api_state = api_state.with_functions(functions);
 
-        // Pipeline executor callback'i — TaskRegistry'ye doğrudan erişim.
         let reg = Arc::clone(&task_registry);
         let pipeline_exec: zenith_api::PipelineExecutor =
             Arc::new(move |name: String, input: Vec<u8>| {
@@ -583,7 +581,6 @@ impl NodeOrchestrator {
         })?;
         info!(%node_id, %listen, %api_addr, "zenith node running");
 
-        // Restart sonrası: SQLite'dan yüklenen pending task'ları kuyruğa geri ekle.
         {
             let pending = recovery_tracker.pending_for_requeue().await;
             if !pending.is_empty() {
@@ -598,12 +595,12 @@ impl NodeOrchestrator {
             }
         }
 
+        // _guard burada drop olur — tüm subscriber'lar kurulu olduğu için güvenli.
+        drop(_guard);
+
         let reason = self.wait_shutdown().await;
 
-        // Raft alt görevlerini durdur (sender, loop, peer watcher).
         let _ = raft_shutdown_tx.send(true);
-
-        // Replicator'ı durdur.
         let _ = repl_shutdown_tx.send(true);
 
         let _ = api_shutdown_tx.send(true);
@@ -665,7 +662,6 @@ impl NodeOrchestrator {
             at: now_epoch_millis(),
         })?;
 
-        // 1. Aktif task'ların tamamlanmasını bekle (drain_timeout kadar).
         let drain_deadline =
             tokio::time::Instant::now() + std::time::Duration::from_millis(drain_ms);
 
@@ -674,7 +670,6 @@ impl NodeOrchestrator {
             let in_flight = active.len();
 
             if in_flight == 0 {
-                // Task kalmasa bile minimum drain süresi kadar bekle.
                 let remaining =
                     drain_deadline.saturating_duration_since(tokio::time::Instant::now());
                 if !remaining.is_zero() {
@@ -692,7 +687,6 @@ impl NodeOrchestrator {
                     "drain timeout — re-queuing remaining tasks"
                 );
 
-                // 2. Tamamlanmamış task'ları pending'e çevir → diğer node'lar alacak.
                 let pending = tracker.pending_for_requeue().await;
                 if !pending.is_empty() {
                     info!(
@@ -707,7 +701,6 @@ impl NodeOrchestrator {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
 
-        // 3. Cluster'dan ayrıl.
         info!(%node_id, "leaving cluster");
 
         self.ctx.set_state(NodeState::Stopped);
@@ -740,7 +733,6 @@ async fn apply_committed_entry(
 
     match tag {
         0x01 => {
-            // KvCommand — JSON deserialize.
             match serde_json::from_slice::<zenith_system::KvCommand>(payload) {
                 Ok(cmd) => {
                     kv_store.apply(&cmd, index).await;
