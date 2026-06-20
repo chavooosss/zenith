@@ -90,11 +90,8 @@ impl NodeOrchestrator {
 
         let transport = WireTransport::from_security(security.clone());
         // PeerConnManager: TLS hazır olduktan sonra oluştur — doğru transport kullanılır.
-        let peer_conns = PeerConnManager::new(
-            self.ctx.node_info(),
-            transport.clone(),
-            security.clone(),
-        );
+        let peer_conns =
+            PeerConnManager::new(self.ctx.node_info(), transport.clone(), security.clone());
 
         // --- Raft kurulumu ---
         // Outbound mesaj kanalı: RaftNode → run_raft_sender → TCP.

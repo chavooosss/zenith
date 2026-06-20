@@ -226,9 +226,7 @@ jobs:
             echo "Node :$port KV value: $VAL"
             [ -n "$VAL" ] || { echo "FAIL: key not found on port $port after retries"; exit 1; }
           done
-            echo "Node :$port KV value: $VAL"
-          done
-
+          
       - name: Submit and verify task
         run: |
           TASK_RESP=$(curl -s -X POST http://localhost:9081/v1/tasks \
