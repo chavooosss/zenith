@@ -4,8 +4,6 @@ use std::time::Instant;
 use tokio::sync::watch;
 use zenith_core::{EventBus, HealthStatus, NodeId, NodeInfo, NodeState, Result};
 use zenith_infra::NodeConfig;
-use zenith_net::{PeerConnManager, WireTransport};
-use zenith_security::SecurityContext;
 
 /// Reason the node is shutting down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,9 +22,6 @@ pub struct NodeContext {
     shutdown_tx: watch::Sender<Option<ShutdownReason>>,
     shutdown_rx: watch::Receiver<Option<ShutdownReason>>,
     started_at: Instant,
-    /// Persistent outbound peer bağlantıları — handshake flood'ını önler.
-    /// Tüm outbound mesaj gönderen modüller bu manager'ı paylaşır.
-    peer_conns: Arc<PeerConnManager>,
 }
 
 impl NodeContext {
@@ -36,10 +31,6 @@ impl NodeContext {
         let (state_tx, state_rx) = watch::channel(NodeState::Initializing);
         let (shutdown_tx, shutdown_rx) = watch::channel(None);
 
-        let node_info = config.to_node_info();
-        let transport = WireTransport::Plain; // Orchestrator TLS varsa günceller.
-        let peer_conns = PeerConnManager::new(node_info, transport, None);
-
         Arc::new(Self {
             config,
             events: EventBus::with_default_capacity(),
@@ -48,32 +39,6 @@ impl NodeContext {
             shutdown_tx,
             shutdown_rx,
             started_at: Instant::now(),
-            peer_conns,
-        })
-    }
-
-    /// TLS destekli context oluştur.
-    #[must_use]
-    pub fn new_with_security(
-        config: NodeConfig,
-        security: Option<Arc<SecurityContext>>,
-    ) -> Arc<Self> {
-        let (state_tx, state_rx) = watch::channel(NodeState::Initializing);
-        let (shutdown_tx, shutdown_rx) = watch::channel(None);
-
-        let node_info = config.to_node_info();
-        let transport = WireTransport::from_security(security.clone());
-        let peer_conns = PeerConnManager::new(node_info, transport, security);
-
-        Arc::new(Self {
-            config,
-            events: EventBus::with_default_capacity(),
-            state_tx,
-            state_rx,
-            shutdown_tx,
-            shutdown_rx,
-            started_at: Instant::now(),
-            peer_conns,
         })
     }
 
@@ -137,12 +102,5 @@ impl NodeContext {
 
     pub fn publish_node_event(&self, event: zenith_core::NodeEvent) -> Result<()> {
         self.events.publish_typed(event).map(|_| ())
-    }
-
-    /// Persistent peer connection manager'a erişim.
-    /// Outbound mesaj gönderen tüm modüller bunu kullanmalı.
-    #[must_use]
-    pub fn peer_conns(&self) -> &Arc<PeerConnManager> {
-        &self.peer_conns
     }
 }
