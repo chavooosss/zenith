@@ -512,6 +512,14 @@ impl NodeOrchestrator {
         let recovery_queue = Arc::clone(&task_queue);
         let recovery_tracker = Arc::clone(&task_tracker);
         let api_state = api_state.with_tasks(task_queue, task_tracker);
+        // Load agent — yük eşiği aşılınca task'ları otomatik migrate eder.
+        crate::load_agent::spawn_load_agent(
+            node_id,
+            Arc::clone(&recovery_tracker),
+            Arc::clone(&recovery_queue),
+            Arc::clone(&cluster_registry),
+            raft_shutdown_rx.clone(),
+        );
         // Cluster registry'yi API'ye bağla.
         let api_state = api_state.with_cluster(Arc::clone(&cluster_registry));
         let api_state = api_state.with_peers(Arc::clone(&peers));
