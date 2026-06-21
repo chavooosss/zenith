@@ -855,7 +855,19 @@ pub async fn upload_file(
         .unwrap_or("application/octet-stream");
 
     match fs.upload(&path, &body, content_type).await {
-        Ok(result) => Json(serde_json::json!(result)).into_response(),
+        Ok(result) => {
+            // Metadata KV store'a yaz — Raft ile tüm node'lara replicate olur.
+            if let Some(raft) = state.raft_handle() {
+                let meta_key = format!("__file_meta__:{}", path);
+                let meta_json = serde_json::to_vec(&result).unwrap_or_default();
+                let cmd = zenith_system::KvCommand::Put {
+                    key: meta_key,
+                    value: meta_json,
+                };
+                let _ = propose_kv_command(raft, &cmd).await;
+            }
+            Json(serde_json::json!(result)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -879,11 +891,26 @@ pub async fn get_file(
 
     match fs.get_metadata(&path).await {
         Ok(meta) => Json(serde_json::json!(meta)).into_response(),
-        Err(_) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
-        )
-            .into_response(),
+        Err(_) => {
+            // Local'de yok — KV store'dan metadata bak (başka node yüklemiş olabilir).
+            if let Some(kv) = state.kv_store() {
+                let meta_key = format!("__file_meta__:{}", path);
+                if let Some(entry) = kv.get(&meta_key).await {
+                    // KV'de metadata var — JSON olarak dön.
+                    return Json(serde_json::json!({
+                        "path": path,
+                        "source": "replicated_metadata",
+                        "metadata": String::from_utf8_lossy(&entry.value),
+                    }))
+                    .into_response();
+                }
+            }
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+            )
+                .into_response()
+        }
     }
 }
 
