@@ -1,0 +1,109 @@
+no-labell@nolabell:~/KODLAR/zenith/data/storage/chunks$ git pull && cargo build --release -p zenith-node 2>&1 | tail -3
+remote: Enumerating objects: 13, done.
+remote: Counting objects: 100% (13/13), done.
+remote: Compressing objects: 100% (2/2), done.
+remote: Total 7 (delta 5), reused 7 (delta 5), pack-reused 0 (from 0)
+Nesneler açılıyor: 100% (7/7), 1.13 KiB | 105.00 KiB/sn, bitti.
+Şu konumdan: https://github.com/chavooosss/zenith
+   a44f0ff..75d7dea  main       -> origin/main
+Güncelleniyor: a44f0ff..75d7dea
+Fast-forward
+ crates/zenith-node/src/key_transport.rs | 21 +++++++++++++++++++++
+ crates/zenith-node/src/orchestrator.rs  |  1 +
+ 2 files changed, 22 insertions(+)
+warning: /home/no-labell/KODLAR/zenith/crates/zenith-api/Cargo.toml: unused manifest key: dependencies.reqwest.runtime
+   Compiling zenith-node v0.1.0 (/home/no-labell/KODLAR/zenith/crates/zenith-node)
+    Finished `release` profile [optimized] target(s) in 47.07s
+no-labell@nolabell:~/KODLAR/zenith/data/storage/chunks$ ZENITH_ADVERTISE_ADDR=192.168.1.103 ./target/release/zenith-node start --config config/node-pc2.toml
+bash: ./target/release/zenith-node: Böyle bir dosya ya da dizin yok
+ 127 no-labell@nolabell:~/KODLAR/zenith/data/storage/chunks$ cd ..
+no-labell@nolabell:~/KODLAR/zenith/data/storage$ cd ..
+no-labell@nolabell:~/KODLAR/zenith/data$ cd ..
+no-labell@nolabell:~/KODLAR/zenith$ ZENITH_ADVERTISE_ADDR=192.168.1.103 ./target/release/zenith-node start --config config/node-pc2.toml
+2026-06-21T14:50:54.467740Z  INFO zenith_infra: zenith node configuration loaded node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 name=zenith-pc2 listen=0.0.0.0:7000
+2026-06-21T14:50:54.468055Z  WARN zenith_node::cli::commands: node-id diske yazılamadı error=No such file or directory (os error 2)
+2026-06-21T14:50:54.468092Z  INFO zenith_node::orchestrator: zenith node starting node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 listen=0.0.0.0:7000
+2026-06-21T14:50:54.468297Z  INFO zenith_node::orchestrator: tls enabled for peer transport mode=Dev
+2026-06-21T14:50:54.468382Z  WARN zenith_node::orchestrator: SQLite task store açılamadı — in-memory mod error=unable to open database file: /data/raft-state/tasks.db
+2026-06-21T14:50:54.468544Z  INFO zenith_node::orchestrator: node capability tespit edildi cpu_cores=4 ram_mb=3711 disk_mb=27989 os=linux arch=x86_64
+2026-06-21T14:50:54.468580Z  INFO zenith_net::service: network service spawned listen_addr=0.0.0.0:7000
+2026-06-21T14:50:54.468598Z  INFO zenith_system::cluster_registry: cluster: node keşfedildi node_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468608Z  INFO zenith_node::seed_connector: seed peer connector başlatıldı count=1
+2026-06-21T14:50:54.468625Z  INFO zenith_net::discovery: udp discovery active bind=0.0.0.0:5005 broadcast=255.255.255.255:5005
+2026-06-21T14:50:54.468642Z  INFO zenith_node::orchestrator: task scheduler hazır node_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468653Z  INFO zenith_consensus::node: raft node started as follower id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468664Z  INFO zenith_node::state_gossip: reactive state gossip başlatıldı
+2026-06-21T14:50:54.468669Z  INFO zenith_node::task_dispatcher: task dispatcher başlatıldı
+2026-06-21T14:50:54.468672Z  INFO zenith_node::anti_entropy: gossip v2 anti-entropy başlatıldı (15s period)
+2026-06-21T14:50:54.468692Z  INFO zenith_node::replicator: replicator started node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 factor=2
+2026-06-21T14:50:54.468695Z  INFO zenith_node::orchestrator: başlangıç JWT token (24h geçerli) token=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiIsInNjb3BlIjpbImFkbWluIl0sImV4cCI6MTc4MjEzOTg1NCwiaWF0IjoxNzgyMDUzNDU0fQ.XGtr105W4LuAid2Fw-ggN3VtYIxPSXf7CBsOMFUcaRQ
+2026-06-21T14:50:54.468728Z  INFO zenith_node::orchestrator: kv store + raft handle hazır node_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468732Z  INFO zenith_node::load_agent: load agent baslatildi local_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468742Z  INFO zenith_node::orchestrator: audit logger hazır node_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468745Z  INFO zenith_node::orchestrator: plugin manager hazır node_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468748Z  INFO zenith_node::orchestrator: file store hazır node_id=0d037805-8838-43fb-a78b-15cd2b050ef5
+2026-06-21T14:50:54.468810Z  INFO zenith_node::orchestrator: zenith node running node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 listen=0.0.0.0:7000 api_addr=0.0.0.0:8080
+2026-06-21T14:50:54.469924Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=0 connections=0 tasks=0 chunks=0 peers=0
+2026-06-21T14:50:54.693728Z  INFO zenith_consensus::node: starting election id=0d037805-8838-43fb-a78b-15cd2b050ef5 term=1
+2026-06-21T14:50:54.693760Z  INFO zenith_consensus::node: became leader id=0d037805-8838-43fb-a78b-15cd2b050ef5 term=1
+2026-06-21T14:50:54.694809Z  INFO zenith_node::orchestrator: lider olundu — grid key üretiliyor term=1
+2026-06-21T14:50:54.694846Z  INFO zenith_security::grid_key: grid key üretildi (bu node origin)
+2026-06-21T14:50:55.895111Z  INFO zenith_net::discovery: peer discovered from=192.168.1.103:5005 peer_id=5f0f0c16-3df6-4c04-b8e1-1dc080448913 comm=192.168.1.103:7000
+2026-06-21T14:50:55.895208Z  INFO zenith_system::cluster_registry: cluster: node keşfedildi node_id=5f0f0c16-3df6-4c04-b8e1-1dc080448913
+2026-06-21T14:50:56.458705Z  INFO zenith_net::discovery: peer discovered from=172.20.0.11:5005 peer_id=13f99cf8-2e66-4fa4-afb6-d4294dbb4c7f comm=172.20.0.11:7000
+2026-06-21T14:50:56.458746Z  INFO zenith_system::cluster_registry: cluster: node keşfedildi node_id=13f99cf8-2e66-4fa4-afb6-d4294dbb4c7f
+2026-06-21T14:50:56.560205Z  INFO zenith_net::discovery: peer discovered from=172.20.0.10:5005 peer_id=c4659ac8-3a1c-42c5-a33b-e96490960ecc comm=172.20.0.10:7000
+2026-06-21T14:50:56.560267Z  INFO zenith_system::cluster_registry: cluster: node keşfedildi node_id=c4659ac8-3a1c-42c5-a33b-e96490960ecc
+2026-06-21T14:50:56.727172Z  INFO zenith_net::discovery: peer discovered from=172.20.0.12:5005 peer_id=c302b988-ea92-4886-9fac-3c33ec8593de comm=172.20.0.12:7000
+2026-06-21T14:50:56.727227Z  INFO zenith_system::cluster_registry: cluster: node keşfedildi node_id=c302b988-ea92-4886-9fac-3c33ec8593de
+2026-06-21T14:50:57.177622Z  INFO zenith_net::discovery: peer discovered from=192.168.1.110:5005 peer_id=f9b20e66-b060-4976-a75f-921dc61c09de comm=192.168.1.110:7000
+2026-06-21T14:50:57.177692Z  INFO zenith_system::cluster_registry: cluster: node keşfedildi node_id=f9b20e66-b060-4976-a75f-921dc61c09de
+2026-06-21T14:51:04.470238Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=10 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:51:14.470226Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=20 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:51:24.469834Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=30 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:51:34.469620Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=40 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:51:44.470307Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=50 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:51:54.470633Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=60 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:51:54.563692Z  WARN zenith_node::seed_connector: bazı seed peer'lara bağlanılamadı remaining=1
+2026-06-21T14:52:04.470368Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=70 connections=0 tasks=0 chunks=0 peers=5
+2026-06-21T14:52:14.470249Z  WARN zenith_net::discovery: peer timed out, removing node_id=5f0f0c16-3df6-4c04-b8e1-1dc080448913
+2026-06-21T14:52:14.470299Z  INFO zenith_system::cluster_registry: cluster: node kayboldu node_id=5f0f0c16-3df6-4c04-b8e1-1dc080448913
+2026-06-21T14:52:14.470343Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=80 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:52:24.470560Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=90 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:52:34.469657Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=100 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:52:44.470169Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=110 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:52:54.469977Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=120 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:53:04.470012Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=130 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:53:04.486181Z  WARN zenith_net::peer_registry: peer registry: removing stale peer node_id=c302b988-ea92-4886-9fac-3c33ec8593de
+2026-06-21T14:53:04.486213Z  WARN zenith_net::peer_registry: peer registry: removing stale peer node_id=f9b20e66-b060-4976-a75f-921dc61c09de
+2026-06-21T14:53:04.486221Z  WARN zenith_net::peer_registry: peer registry: removing stale peer node_id=c4659ac8-3a1c-42c5-a33b-e96490960ecc
+2026-06-21T14:53:04.486227Z  WARN zenith_net::peer_registry: peer registry: removing stale peer node_id=13f99cf8-2e66-4fa4-afb6-d4294dbb4c7f
+2026-06-21T14:53:04.486233Z  INFO zenith_node::heartbeat_monitor: heartbeat timeout — peer lost node_id=c302b988-ea92-4886-9fac-3c33ec8593de
+2026-06-21T14:53:04.486248Z  INFO zenith_node::heartbeat_monitor: heartbeat timeout — peer lost node_id=f9b20e66-b060-4976-a75f-921dc61c09de
+2026-06-21T14:53:04.486257Z  INFO zenith_node::heartbeat_monitor: heartbeat timeout — peer lost node_id=c4659ac8-3a1c-42c5-a33b-e96490960ecc
+2026-06-21T14:53:04.486261Z  INFO zenith_node::heartbeat_monitor: heartbeat timeout — peer lost node_id=13f99cf8-2e66-4fa4-afb6-d4294dbb4c7f
+2026-06-21T14:53:04.486272Z  INFO zenith_system::cluster_registry: cluster: node kayboldu node_id=c302b988-ea92-4886-9fac-3c33ec8593de
+2026-06-21T14:53:04.486287Z  INFO zenith_system::cluster_registry: cluster: node kayboldu node_id=f9b20e66-b060-4976-a75f-921dc61c09de
+2026-06-21T14:53:04.486297Z  INFO zenith_system::cluster_registry: cluster: node kayboldu node_id=c4659ac8-3a1c-42c5-a33b-e96490960ecc
+2026-06-21T14:53:04.486308Z  INFO zenith_system::cluster_registry: cluster: node kayboldu node_id=13f99cf8-2e66-4fa4-afb6-d4294dbb4c7f
+2026-06-21T14:53:14.470469Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=140 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:53:24.469842Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=150 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:53:34.470032Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=160 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:53:44.470113Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=170 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:53:54.470220Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=180 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:04.470077Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=190 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:14.470390Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=200 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:24.470509Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=210 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:34.469938Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=220 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:44.469973Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=230 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:54.470008Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=240 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:54:54.473545Z  INFO zenith_system::cluster_registry: cluster: stale dead node'lar temizlendi removed=1
+2026-06-21T14:55:04.469941Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=250 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:55:14.469584Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=260 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:55:24.469948Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=270 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:55:34.470297Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=280 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:55:44.469924Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=290 connections=0 tasks=0 chunks=0 peers=4
+^A2026-06-21T14:55:54.470608Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=300 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:55:54.474873Z  INFO zenith_system::cluster_registry: cluster: stale dead node'lar temizlendi removed=4
+2026-06-21T14:56:04.469657Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=310 connections=0 tasks=0 chunks=0 peers=4
+2026-06-21T14:56:14.469520Z  INFO zenith_system::monitor: system health ok node_id=0d037805-8838-43fb-a78b-15cd2b050ef5 state=Running ready=true uptime_secs=320 connections=0 tasks=0 chunks=0 peers=4

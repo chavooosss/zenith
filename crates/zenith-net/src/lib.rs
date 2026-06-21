@@ -23,7 +23,7 @@ pub use peer_conn::PeerConnManager;
 pub use peer_registry::{PeerEntry, PeerRegistry};
 pub use service::{NetworkConfig, NetworkHandle, NetworkService, DEFAULT_ANNOUNCE_INTERVAL};
 pub use transport::{
-    connect_handshake, ping, push_chunk, send_wire_message, serve, DefaultMessageHandler,
+    connect_and_get_info, connect_handshake, ping, push_chunk, send_wire_message, serve, DefaultMessageHandler,
     MessageHandler, WireTransport,
 };
 

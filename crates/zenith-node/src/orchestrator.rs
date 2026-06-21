@@ -201,6 +201,7 @@ impl NodeOrchestrator {
             self.ctx.config().seed_peers.clone(),
             self.ctx.node_info(),
             net_handle.service().peers(),
+            transport.clone(),
             raft_shutdown_rx.clone(),
         );
 

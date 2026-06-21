@@ -567,3 +567,33 @@ where
         )))),
     }
 }
+
+/// Peer'a TLS/Plain ile bağlanır, handshake yapar ve remote NodeInfo'yu döndürür.
+pub async fn connect_and_get_info(
+    peer: SocketAddr,
+    local_info: NodeInfo,
+    transport: &WireTransport,
+) -> Result<NodeInfo> {
+    let stream = open_client_stream(peer, transport).await?;
+    match stream {
+        ClientStream::Plain(s) => get_info_on_stream(s, local_info).await,
+        ClientStream::Tls(s) => get_info_on_stream(*s, local_info).await,
+    }
+}
+
+async fn get_info_on_stream<S>(stream: S, local_info: NodeInfo) -> Result<NodeInfo>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    write_frame(&mut writer, &WireMessage::Handshake { info: local_info }).await?;
+
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { info } => Ok(info),
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected handshake response, got {other:?}"
+        )))),
+    }
+}
+
