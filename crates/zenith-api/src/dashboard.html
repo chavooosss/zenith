@@ -193,6 +193,7 @@ tr:hover td{background:var(--acs)}
     <div class="st"><div class="st-l" id="i-ram">Total RAM</div><div class="st-v c3" id="sR">—</div></div>
     <div class="st"><div class="st-l" id="i-funcs">Functions</div><div class="st-v c4" id="sF">—</div></div>
     <div class="st"><div class="st-l" id="i-kv">KV entries</div><div class="st-v c5" id="sK">—</div></div>
+    <div class="st"><div class="st-l">Files</div><div class="st-v" style="color:var(--bl)" id="sFiles">—</div></div>
   </div>
 
   <div class="g2">
@@ -225,6 +226,18 @@ tr:hover td{background:var(--acs)}
         <div id="kBox"><div class="empty">No entries</div></div>
       </div></div>
     </div>
+  </div>
+
+  <div class="sec"><div class="sec-t">Files</div>
+    <div class="cd"><div class="cd-b">
+      <div style="display:flex;gap:6px;margin-bottom:10px">
+        <input class="inp" id="fPath" placeholder="path (e.g. hello.txt)" style="flex:1">
+        <input class="inp" id="fContent" placeholder="content" style="flex:2">
+        <button class="btn btn-a" onclick="fileUp()">Upload</button>
+        <button class="btn" style="background:var(--sf2);border:1px solid var(--bd)" onclick="pFiles()">Refresh</button>
+      </div>
+      <div id="fileBox"><div class="empty">No files</div></div>
+    </div></div>
   </div>
 
   <div class="sec"><div class="sec-t" id="i-history">Task history</div>
@@ -359,7 +372,7 @@ TK=document.getElementById('aTk').value;if(IV)clearInterval(IV);poll();IV=setInt
   }
 })();
 
-async function poll(){await Promise.all([pNodes(),pFuncs(),pKV(),pMetrics()])}
+async function poll(){await Promise.all([pNodes(),pFuncs(),pKV(),pMetrics(),pFiles()])}
 
 // Nodes
 async function pNodes(){
@@ -471,6 +484,46 @@ if(!k)return;await af('/v1/kv/'+encodeURIComponent(k),{method:'PUT',body:v,heade
 document.getElementById('kK').value='';document.getElementById('kV').value='';
 showAlert('KV: "'+k+'" '+t('kv_saved'),'ok');pKV()}
 async function kvD(k){await af('/v1/kv/'+encodeURIComponent(k),{method:'DELETE'});showAlert('KV: "'+k+'" '+t('kv_deleted'),'warn');pKV()}
+
+// Files
+async function pFiles(){
+  const r=await af('/v1/files');if(!r||!r.ok)return;
+  const d=await r.json();const files=d.files||[];
+  document.getElementById('sFiles').textContent=files.length;
+  if(!files.length){document.getElementById('fileBox').innerHTML='<div class="empty">No files</div>';return}
+  let t='<table><tr><th>Path</th><th>Size</th><th>Checksum</th><th>Chunks</th><th></th></tr>';
+  files.forEach(f=>{
+    const name=esc(f.path||'');const size=f.size||0;
+    const chk=esc((f.checksum||'').slice(0,12));const chunks=f.chunk_keys?.length||0;
+    t+=`<tr><td>${name}</td><td>${size}B</td><td>${chk}…</td><td>${chunks}</td><td style="display:flex;gap:4px">
+      <button class="btn" style="background:var(--sf2);border:1px solid var(--bd);padding:4px 8px;font-size:10px" onclick="fileDl('${name}')">↓</button>
+      <button class="btn btn-r" onclick="fileDel('${name}')">Del</button>
+    </td></tr>`;
+  });
+  document.getElementById('fileBox').innerHTML=t+'</table>';
+}
+
+async function fileUp(){
+  const path=document.getElementById('fPath').value.trim();
+  const content=document.getElementById('fContent').value;
+  if(!path)return;
+  const r=await af('/v1/files/'+encodeURIComponent(path),{method:'PUT',body:content,headers:{'Content-Type':'text/plain',...(TK?{'Authorization':'Bearer '+TK}:{})}});
+  if(r&&r.ok){showAlert('Uploaded: '+path,'ok');document.getElementById('fPath').value='';document.getElementById('fContent').value='';pFiles();}
+  else showAlert('Upload failed','err');
+}
+
+async function fileDl(path){
+  const r=await af('/v1/files/'+encodeURIComponent(path)+'/download');
+  if(r&&r.ok){
+    const blob=await r.blob();const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');a.href=url;a.download=path.split('/').pop();a.click();URL.revokeObjectURL(url);
+  }else showAlert('Download failed','err');
+}
+
+async function fileDel(path){
+  await af('/v1/files/'+encodeURIComponent(path),{method:'DELETE'});
+  showAlert('Deleted: '+path,'warn');pFiles();
+}
 
 // Tasks
 async function runTask(){
