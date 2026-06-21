@@ -175,6 +175,54 @@ impl ClusterRegistry {
         let alive = nodes.values().filter(|n| n.alive).count();
         (alive, nodes.len())
     }
+
+    /// Belirli süreden fazla dead olan node'ları registry'den tamamen sil.
+    ///
+    /// Öğrenme notu: Chaos testinde her rejoin yeni kayıt oluşturuyordu,
+    /// eskiler dead olarak kalıyordu. Bu metod stale kayıtları temizler.
+    /// `stale_after_ms`: bu kadar ms'den fazla dead olan node'lar silinir.
+    pub async fn cleanup_stale(&self, stale_after_ms: u64) {
+        let now = zenith_core::now_epoch_millis();
+        let mut nodes = self.nodes.write().await;
+        let before = nodes.len();
+        nodes.retain(|_, state| {
+            // Alive node'ları koru.
+            if state.alive {
+                return true;
+            }
+            // Dead node'u ne kadar süredir görmedik?
+            let dead_for_ms = now.saturating_sub(state.last_updated);
+            dead_for_ms < stale_after_ms
+        });
+        let removed = before - nodes.len();
+        if removed > 0 {
+            info!(removed, "cluster: stale dead node'lar temizlendi");
+        }
+    }
+
+    /// Periyodik cleanup task'ı başlat.
+    /// Her `interval` saniyede bir `cleanup_stale` çağırır.
+    pub fn spawn_cleanup(
+        self: &Arc<Self>,
+        interval: std::time::Duration,
+        stale_after_ms: u64,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) {
+        let registry = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown.changed() => {
+                        if changed.is_ok() && *shutdown.borrow() { break; }
+                    }
+                    _ = tokio::time::sleep(interval) => {
+                        registry.cleanup_stale(stale_after_ms).await;
+                    }
+                }
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------

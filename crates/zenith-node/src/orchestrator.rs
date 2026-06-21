@@ -187,6 +187,14 @@ impl NodeOrchestrator {
             .node_discovered(node_id, Some(capability))
             .await;
 
+        // Dead node'ları periyodik temizle — 2 dakikadan fazla dead olanları sil.
+        // Öğrenme notu: Chaos testinde total node sayısı şişiyordu.
+        // Her 60 saniyede bir 2 dakikadan uzun dead olan node'ları registry'den çıkar.
+        cluster_registry.spawn_cleanup(
+            std::time::Duration::from_secs(60),
+            2 * 60 * 1000, // 2 dakika ms cinsinden
+            raft_shutdown_rx.clone(),
+        );
         // Seed peer'lara bağlan (Docker/NAT ortamları için) — retry ile.
         spawn_seed_connector(
             self.ctx.config().seed_peers.clone(),
