@@ -233,7 +233,7 @@ jobs:
           TASK_RESP=$(curl -s -X POST http://localhost:9081/v1/tasks \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $TOKEN" \
-            -d '{"function": "ping", "input": "ci"}')
+            -d '{"command": "ping ci"}')
           echo "Task response: $TASK_RESP"
 
           TASK_ID=$(echo "$TASK_RESP" | python3 -c "
