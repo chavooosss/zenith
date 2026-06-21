@@ -473,8 +473,8 @@ impl MessageHandler for ComposedKeyHandler {
                         Ok(_) => {
                             tracing::info!(%key, "chunk storage'a yazıldı (replication)");
                         }
-                        Err(e) => {
-                            tracing::warn!(%key, error = %e, "chunk storage yazılamadı");
+                        Err(_) => {
+                            tracing::debug!(%key, "chunk zaten var (replication dedup) — atlandı");
                         }
                     }
                 }

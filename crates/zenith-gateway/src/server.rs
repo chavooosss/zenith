@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use tonic::{transport::Server, Request, Response, Status};
-use tracing::{info, warn};
+use tracing::info;
 
 // Proto generated code
 pub mod zenith_proto {
@@ -18,7 +18,7 @@ struct NodePool {
     nodes: Vec<String>,
     counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     client: reqwest::Client,
-    jwt_secret: Option<String>,
+    _jwt_secret: Option<String>,
 }
 
 impl NodePool {
@@ -30,7 +30,7 @@ impl NodePool {
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .unwrap(),
-            jwt_secret,
+            _jwt_secret: jwt_secret,
         }
     }
 
@@ -69,7 +69,12 @@ impl NodePool {
             .map_err(|e| Status::internal(format!("json parse error: {e}")))
     }
 
-    async fn put_bytes(&self, path: &str, data: Vec<u8>, content_type: &str) -> Result<serde_json::Value, Status> {
+    async fn put_bytes(
+        &self,
+        path: &str,
+        data: Vec<u8>,
+        content_type: &str,
+    ) -> Result<serde_json::Value, Status> {
         let url = format!("{}{}", self.next(), path);
         let resp = self
             .client
@@ -92,7 +97,12 @@ impl NodePool {
             .map_err(|e| Status::internal(format!("json parse error: {e}")))
     }
 
-    async fn put_json(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value, Status> {
+    #[allow(dead_code)]
+    async fn put_json(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, Status> {
         let url = format!("{}{}", self.next(), path);
         let resp = self
             .client
@@ -167,28 +177,34 @@ impl ZenithGateway for NodePool {
     async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
         let v = self.get("/v1/status").await?;
         Ok(Response::new(StatusResponse {
-            node_id:    v["node"]["id"].as_str().unwrap_or("").to_string(),
-            node_name:  v["node"]["name"].as_str().unwrap_or("").to_string(),
-            state:      v["health"].as_str().unwrap_or("unknown").to_string(),
-            ready:      v["report"]["ready"].as_bool().unwrap_or(false),
+            node_id: v["node"]["id"].as_str().unwrap_or("").to_string(),
+            node_name: v["node"]["name"].as_str().unwrap_or("").to_string(),
+            state: v["health"].as_str().unwrap_or("unknown").to_string(),
+            ready: v["report"]["ready"].as_bool().unwrap_or(false),
             uptime_secs: v["report"]["uptime_secs"].as_u64().unwrap_or(0),
-            peers:      v["report"]["connections"].as_u64().unwrap_or(0) as u32,
-            chunks:     v["report"]["chunks"].as_u64().unwrap_or(0) as u32,
+            peers: v["report"]["connections"].as_u64().unwrap_or(0) as u32,
+            chunks: v["report"]["chunks"].as_u64().unwrap_or(0) as u32,
         }))
     }
 
-    async fn cluster_status(&self, _: Request<ClusterStatusRequest>) -> Result<Response<ClusterStatusResponse>, Status> {
+    async fn cluster_status(
+        &self,
+        _: Request<ClusterStatusRequest>,
+    ) -> Result<Response<ClusterStatusResponse>, Status> {
         let v = self.get("/v1/cluster").await?;
         let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
         Ok(Response::new(ClusterStatusResponse {
-            local_node:  v["local_node"].as_str().unwrap_or("").to_string(),
+            local_node: v["local_node"].as_str().unwrap_or("").to_string(),
             total_nodes: v["total_nodes"].as_u64().unwrap_or(0) as u32,
             alive_nodes: v["alive_nodes"].as_u64().unwrap_or(0) as u32,
-            nodes: nodes.iter().map(|n| ClusterNode {
-                node_id:      n["node_id"].as_str().unwrap_or("").to_string(),
-                alive:        n["alive"].as_bool().unwrap_or(false),
-                last_updated: n["last_updated"].as_u64().unwrap_or(0),
-            }).collect(),
+            nodes: nodes
+                .iter()
+                .map(|n| ClusterNode {
+                    node_id: n["node_id"].as_str().unwrap_or("").to_string(),
+                    alive: n["alive"].as_bool().unwrap_or(false),
+                    last_updated: n["last_updated"].as_u64().unwrap_or(0),
+                })
+                .collect(),
         }))
     }
 
@@ -197,35 +213,43 @@ impl ZenithGateway for NodePool {
         let key = &req.into_inner().key;
         let v = self.get(&format!("/v1/kv/{key}")).await?;
         Ok(Response::new(KvGetResponse {
-            key:      v["key"].as_str().unwrap_or("").to_string(),
-            value:    v["value"].as_str().unwrap_or("").to_string(),
+            key: v["key"].as_str().unwrap_or("").to_string(),
+            value: v["value"].as_str().unwrap_or("").to_string(),
             revision: v["revision"].as_u64().unwrap_or(0),
         }))
     }
 
     async fn kv_put(&self, req: Request<KvPutRequest>) -> Result<Response<KvPutResponse>, Status> {
         let inner = req.into_inner();
-        let v = self.put_bytes(
-            &format!("/v1/kv/{}", inner.key),
-            inner.value,
-            "application/octet-stream",
-        ).await?;
+        let v = self
+            .put_bytes(
+                &format!("/v1/kv/{}", inner.key),
+                inner.value,
+                "application/octet-stream",
+            )
+            .await?;
         Ok(Response::new(KvPutResponse {
-            status:     v["status"].as_str().unwrap_or("ok").to_string(),
+            status: v["status"].as_str().unwrap_or("ok").to_string(),
             replicated: v["replicated"].as_bool().unwrap_or(false),
         }))
     }
 
-    async fn kv_delete(&self, req: Request<KvDeleteRequest>) -> Result<Response<KvDeleteResponse>, Status> {
+    async fn kv_delete(
+        &self,
+        req: Request<KvDeleteRequest>,
+    ) -> Result<Response<KvDeleteResponse>, Status> {
         let key = &req.into_inner().key;
         let v = self.delete(&format!("/v1/kv/{key}")).await?;
         Ok(Response::new(KvDeleteResponse {
-            status:  v["status"].as_str().unwrap_or("ok").to_string(),
+            status: v["status"].as_str().unwrap_or("ok").to_string(),
             deleted: v["deleted"].as_str().unwrap_or("").to_string(),
         }))
     }
 
-    async fn kv_list(&self, req: Request<KvListRequest>) -> Result<Response<KvListResponse>, Status> {
+    async fn kv_list(
+        &self,
+        req: Request<KvListRequest>,
+    ) -> Result<Response<KvListResponse>, Status> {
         let prefix = req.into_inner().prefix;
         let path = if prefix.is_empty() {
             "/v1/kv".to_string()
@@ -236,38 +260,54 @@ impl ZenithGateway for NodePool {
         let entries = v["entries"].as_array().cloned().unwrap_or_default();
         Ok(Response::new(KvListResponse {
             count: entries.len() as u32,
-            entries: entries.iter().map(|e| KvEntry {
-                key:      e["key"].as_str().unwrap_or("").to_string(),
-                value:    e["value"].as_str().unwrap_or("").to_string(),
-                revision: e["revision"].as_u64().unwrap_or(0),
-            }).collect(),
+            entries: entries
+                .iter()
+                .map(|e| KvEntry {
+                    key: e["key"].as_str().unwrap_or("").to_string(),
+                    value: e["value"].as_str().unwrap_or("").to_string(),
+                    revision: e["revision"].as_u64().unwrap_or(0),
+                })
+                .collect(),
         }))
     }
 
     // ── Files ────────────────────────────────────────────
-    async fn upload_file(&self, req: Request<UploadFileRequest>) -> Result<Response<UploadFileResponse>, Status> {
+    async fn upload_file(
+        &self,
+        req: Request<UploadFileRequest>,
+    ) -> Result<Response<UploadFileResponse>, Status> {
         let inner = req.into_inner();
         let ct = if inner.content_type.is_empty() {
             "application/octet-stream"
         } else {
             &inner.content_type
         };
-        let v = self.put_bytes(&format!("/v1/files/{}", inner.path), inner.data, ct).await?;
+        let v = self
+            .put_bytes(&format!("/v1/files/{}", inner.path), inner.data, ct)
+            .await?;
         Ok(Response::new(UploadFileResponse {
-            path:     v["path"].as_str().unwrap_or("").to_string(),
-            size:     v["size"].as_u64().unwrap_or(0),
+            path: v["path"].as_str().unwrap_or("").to_string(),
+            size: v["size"].as_u64().unwrap_or(0),
             checksum: v["checksum"].as_str().unwrap_or("").to_string(),
-            chunks:   v["chunks"].as_u64().unwrap_or(0) as u32,
+            chunks: v["chunks"].as_u64().unwrap_or(0) as u32,
         }))
     }
 
-    async fn download_file(&self, req: Request<DownloadFileRequest>) -> Result<Response<DownloadFileResponse>, Status> {
+    async fn download_file(
+        &self,
+        req: Request<DownloadFileRequest>,
+    ) -> Result<Response<DownloadFileResponse>, Status> {
         let path = req.into_inner().path;
-        let (data, content_type) = self.get_bytes(&format!("/v1/files/{path}/download")).await?;
+        let (data, content_type) = self
+            .get_bytes(&format!("/v1/files/{path}/download"))
+            .await?;
         Ok(Response::new(DownloadFileResponse { data, content_type }))
     }
 
-    async fn list_files(&self, req: Request<ListFilesRequest>) -> Result<Response<ListFilesResponse>, Status> {
+    async fn list_files(
+        &self,
+        req: Request<ListFilesRequest>,
+    ) -> Result<Response<ListFilesResponse>, Status> {
         let prefix = req.into_inner().prefix;
         let path = if prefix.is_empty() {
             "/v1/files".to_string()
@@ -275,35 +315,49 @@ impl ZenithGateway for NodePool {
             format!("/v1/files?prefix={prefix}")
         };
         let v = self.get(&path).await?;
-        let files: Vec<String> = v["files"].as_array()
-            .map(|arr| arr.iter().filter_map(|f| f.as_str().map(String::from)).collect())
+        let files: Vec<String> = v["files"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| f.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         Ok(Response::new(ListFilesResponse {
-            count:            files.len() as u32,
+            count: files.len() as u32,
             total_size_bytes: v["total_size_bytes"].as_u64().unwrap_or(0),
             files,
         }))
     }
 
-    async fn delete_file(&self, req: Request<DeleteFileRequest>) -> Result<Response<DeleteFileResponse>, Status> {
+    async fn delete_file(
+        &self,
+        req: Request<DeleteFileRequest>,
+    ) -> Result<Response<DeleteFileResponse>, Status> {
         let path = req.into_inner().path;
         let v = self.delete(&format!("/v1/files/{path}")).await?;
         Ok(Response::new(DeleteFileResponse {
-            status:  v["status"].as_str().unwrap_or("ok").to_string(),
+            status: v["status"].as_str().unwrap_or("ok").to_string(),
             deleted: v["deleted"].as_str().unwrap_or("").to_string(),
         }))
     }
 
     // ── Chunks ───────────────────────────────────────────
-    async fn list_chunks(&self, _: Request<ListChunksRequest>) -> Result<Response<ListChunksResponse>, Status> {
+    async fn list_chunks(
+        &self,
+        _: Request<ListChunksRequest>,
+    ) -> Result<Response<ListChunksResponse>, Status> {
         let v = self.get("/v1/chunks").await?;
         let chunks = v["chunks"].as_array().cloned().unwrap_or_default();
         Ok(Response::new(ListChunksResponse {
-            chunks: chunks.iter().map(|c| ChunkInfo {
-                key:      c["key"].as_str().unwrap_or("").to_string(),
-                size:     c["size"].as_u64().unwrap_or(0),
-                checksum: c["checksum"].as_str().unwrap_or("").to_string(),
-            }).collect(),
+            chunks: chunks
+                .iter()
+                .map(|c| ChunkInfo {
+                    key: c["key"].as_str().unwrap_or("").to_string(),
+                    size: c["size"].as_u64().unwrap_or(0),
+                    checksum: c["checksum"].as_str().unwrap_or("").to_string(),
+                })
+                .collect(),
         }))
     }
 }

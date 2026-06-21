@@ -6,11 +6,11 @@ use rand::Rng;
 use tokio::time::{sleep, Instant};
 
 /// Election timeout aralığı (ms).
-pub const ELECTION_TIMEOUT_MIN_MS: u64 = 150;
-pub const ELECTION_TIMEOUT_MAX_MS: u64 = 300;
+pub const ELECTION_TIMEOUT_MIN_MS: u64 = 400;
+pub const ELECTION_TIMEOUT_MAX_MS: u64 = 800;
 
 /// Heartbeat aralığı — election timeout'tan küçük olmalı.
-pub const HEARTBEAT_INTERVAL_MS: u64 = 50;
+pub const HEARTBEAT_INTERVAL_MS: u64 = 100;
 
 /// Rastgele bir election timeout üretir.
 #[must_use]

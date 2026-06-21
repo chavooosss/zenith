@@ -13,10 +13,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use zenith_core::NodeInfo;
-use zenith_net::{
-    connect_and_get_info, WireTransport,
-    PeerRegistry,
-};
+use zenith_net::{connect_and_get_info, PeerRegistry, WireTransport};
 
 /// Retry aralığı.
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -87,7 +84,10 @@ pub fn spawn_seed_connector(
         }
 
         if !pending.is_empty() {
-            warn!(remaining = pending.len(), "bazı seed peer'lara bağlanılamadı");
+            warn!(
+                remaining = pending.len(),
+                "bazı seed peer'lara bağlanılamadı"
+            );
         } else {
             info!("tüm seed peer'lara bağlanıldı");
         }

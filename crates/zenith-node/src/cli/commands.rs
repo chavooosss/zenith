@@ -18,6 +18,11 @@ use super::repl;
 fn persist_node_id(config: &mut zenith_infra::NodeConfig) {
     let id_path = std::path::PathBuf::from("/data/raft-state/node-id");
 
+    // Dizin yoksa oluştur.
+    if let Some(parent) = id_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
     // Önce diskten oku.
     if let Ok(contents) = std::fs::read_to_string(&id_path) {
         if let Ok(id) = contents.trim().parse::<zenith_core::NodeId>() {

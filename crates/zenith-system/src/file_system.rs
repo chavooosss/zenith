@@ -72,9 +72,6 @@ pub struct FileStore {
     /// Dosya metadata'ları — path → metadata eşlemesi.
     metadata: RwLock<HashMap<String, FileMetadata>>,
 
-    /// Dosya verileri — path → raw bytes (indirme için).
-    data: RwLock<HashMap<String, Vec<u8>>>,
-
     /// Maksimum dosya boyutu (varsayılan: 100MB).
     max_file_size: u64,
 
@@ -132,7 +129,6 @@ impl FileStore {
     pub fn new(max_file_size: u64) -> Arc<Self> {
         Arc::new(Self {
             metadata: RwLock::new(HashMap::new()),
-            data: RwLock::new(HashMap::new()),
             max_file_size,
             db: None,
         })
@@ -159,10 +155,9 @@ impl FileStore {
         .map_err(|e| format!("file table create error: {e}"))?;
 
         let mut metadata_map = HashMap::new();
-        let mut data_map = HashMap::new();
         {
             let mut stmt = conn
-                .prepare("SELECT path, size, chunk_keys, content_type, created_at, checksum, original_size, data FROM files")
+                .prepare("SELECT path, size, chunk_keys, content_type, created_at, checksum, original_size FROM files")
                 .map_err(|e| format!("file prepare error: {e}"))?;
             let rows = stmt
                 .query_map([], |row| {
@@ -178,14 +173,11 @@ impl FileStore {
                         checksum: row.get(5)?,
                         original_size: row.get::<_, i64>(6)? as usize,
                     };
-                    let data: Vec<u8> = row.get(7)?;
-                    Ok((meta, data))
+                    Ok(meta)
                 })
                 .map_err(|e| format!("file query error: {e}"))?;
-            for (meta, data) in rows.flatten() {
-                let key = meta.path.clone();
-                metadata_map.insert(key.clone(), meta);
-                data_map.insert(key, data);
+            for meta in rows.flatten() {
+                metadata_map.insert(meta.path.clone(), meta);
             }
         }
 
@@ -194,7 +186,6 @@ impl FileStore {
 
         Ok(Arc::new(Self {
             metadata: RwLock::new(metadata_map),
-            data: RwLock::new(data_map),
             max_file_size,
             db: Some(std::sync::Mutex::new(conn)),
         }))
@@ -367,12 +358,6 @@ impl FileStore {
             .await
             .insert(path.to_string(), metadata.clone());
 
-        // Gerçek veriyi de sakla (indirme için).
-        self.data
-            .write()
-            .await
-            .insert(path.to_string(), data.to_vec());
-
         // SQLite'a yaz (varsa).
         self.persist_put(&metadata, data);
 
@@ -391,12 +376,21 @@ impl FileStore {
         })
     }
 
-    /// Dosya indir — gerçek veriyi döner.
+    /// Dosya indir — SQLite'tan oku (memory leak yok).
     pub async fn download(&self, path: &str) -> Result<Vec<u8>, FileError> {
-        let data = self.data.read().await;
-        data.get(path)
-            .cloned()
-            .ok_or_else(|| FileError::NotFound(path.to_string()))
+        let Some(db) = &self.db else {
+            return Err(FileError::NotFound(path.to_string()));
+        };
+        db.lock()
+            .map_err(|_| FileError::ChunkError("db lock poisoned".into()))
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT data FROM files WHERE path = ?1",
+                    rusqlite::params![path],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .map_err(|_| FileError::NotFound(path.to_string()))
+            })
     }
 
     /// Dosya metadata'sını al.
@@ -410,7 +404,6 @@ impl FileStore {
     /// Dosya sil — metadata ve veriyi kaldır.
     pub async fn delete(&self, path: &str) -> Result<FileMetadata, FileError> {
         let meta = self.metadata.write().await.remove(path);
-        self.data.write().await.remove(path);
         self.persist_delete(path);
         meta.ok_or_else(|| FileError::NotFound(path.to_string()))
     }

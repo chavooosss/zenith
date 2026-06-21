@@ -73,7 +73,11 @@ async fn check_and_migrate(
     let ram_overload = ram_percent > RAM_THRESHOLD_PERCENT;
 
     if !cpu_overload && !ram_overload {
-        debug!(cpu_percent = cpu, ram_percent = ram_percent, "load agent: yuk normal");
+        debug!(
+            cpu_percent = cpu,
+            ram_percent = ram_percent,
+            "load agent: yuk normal"
+        );
         return;
     }
 

@@ -883,11 +883,20 @@ pub async fn upload_file(
             // Bu node lider değilse, peer'lara sırayla dene — biri liderdir.
             if let Some(raft) = state.raft_handle() {
                 let meta_key = format!("__file_meta__:{}", path);
-                let mut meta_val = serde_json::to_value(&result).unwrap_or_default();
+                let mut meta_val = serde_json::to_value(&result).unwrap_or_else(|e| {
+                    tracing::warn!(path = %path, error = %e, "metadata serialize hatası");
+                    serde_json::Value::Object(Default::default())
+                });
                 if let (Some(key), Some(obj)) = (chunk_key.as_ref(), meta_val.as_object_mut()) {
-                    obj.insert("chunk_key".to_string(), serde_json::Value::String(key.clone()));
+                    obj.insert(
+                        "chunk_key".to_string(),
+                        serde_json::Value::String(key.clone()),
+                    );
                 }
-                let meta_json = serde_json::to_vec(&meta_val).unwrap_or_default();
+                let meta_json = serde_json::to_vec(&meta_val).unwrap_or_else(|e| {
+                    tracing::warn!(path = %path, error = %e, "metadata vec serialize hatası");
+                    vec![]
+                });
                 let cmd = zenith_system::KvCommand::Put {
                     key: meta_key.clone(),
                     value: meta_json.clone(),
@@ -906,7 +915,12 @@ pub async fn upload_file(
                                 let peer_ip = peer.addr.ip();
                                 let api_url = format!("http://{}:8080/v1/kv/{}", peer_ip, meta_key);
                                 use crate::auth::generate_token;
-                                let tok = match generate_token("internal", vec!["admin".into()], 300, &secret) {
+                                let tok = match generate_token(
+                                    "internal",
+                                    vec!["admin".into()],
+                                    300,
+                                    &secret,
+                                ) {
                                     Ok(t) => t,
                                     Err(_) => continue,
                                 };
@@ -915,7 +929,13 @@ pub async fn upload_file(
                                     .timeout(std::time::Duration::from_secs(3))
                                     .build()
                                     .unwrap_or_default();
-                                match client.put(&api_url).bearer_auth(&tok).json(&kv_body).send().await {
+                                match client
+                                    .put(&api_url)
+                                    .bearer_auth(&tok)
+                                    .json(&kv_body)
+                                    .send()
+                                    .await
+                                {
                                     Ok(resp) if resp.status().is_success() => {
                                         tracing::info!(path = %path, peer = %peer_ip, "file metadata peer uzerinden KV'ye yazildi");
                                         break;
@@ -1007,20 +1027,25 @@ pub async fn download_file(
                     } else {
                         return (
                             StatusCode::NOT_FOUND,
-                            Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
-                        ).into_response();
+                            Json(
+                                serde_json::json!({"error": format!("file '{}' not found", path)}),
+                            ),
+                        )
+                            .into_response();
                     }
                 } else {
                     return (
                         StatusCode::NOT_FOUND,
                         Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
-                    ).into_response();
+                    )
+                        .into_response();
                 }
             } else {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
-                ).into_response();
+                )
+                    .into_response();
             }
         }
     };
@@ -1036,7 +1061,8 @@ pub async fn download_file(
             if let (Some(chunks), Some(kv)) = (state.chunks(), state.kv_store()) {
                 let meta_key = format!("__file_meta__:{}", path);
                 if let Some(entry) = kv.get(&meta_key).await {
-                    if let Ok(meta_val) = serde_json::from_slice::<serde_json::Value>(&entry.value) {
+                    if let Ok(meta_val) = serde_json::from_slice::<serde_json::Value>(&entry.value)
+                    {
                         if let Some(key_str) = meta_val.get("chunk_key").and_then(|v| v.as_str()) {
                             if let Ok(chunk_key) = key_str.parse::<zenith_core::ChunkKey>() {
                                 match chunks.get(chunk_key).await {
@@ -1049,11 +1075,21 @@ pub async fn download_file(
                                         None
                                     }
                                 }
-                            } else { None }
-                        } else { None }
-                    } else { None }
-                } else { None }
-            } else { None }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
         }
     };
 
@@ -1532,6 +1568,18 @@ pub fn router(state: ApiState) -> Router {
 
     let rate_limiter =
         crate::rate_limit::RateLimiter::new(crate::rate_limit::RateLimitConfig::default());
+
+    // Rate limiter cleanup — her 5 dakikada bir idle bucket'ları temizle (memory leak önlemi).
+    {
+        let rl_cleanup = rate_limiter.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+            loop {
+                interval.tick().await;
+                rl_cleanup.cleanup().await;
+            }
+        });
+    }
 
     Router::new()
         .merge(public)
