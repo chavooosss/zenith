@@ -9,7 +9,8 @@ use tracing::warn;
 use zenith_core::{now_epoch_millis, NodeCapability, NodeId, NodeInfo};
 
 /// Bu süreden uzun sessiz kalan peer ölü sayılır (ms).
-const PEER_TIMEOUT_MS: u64 = 30_000;
+// WiFi ve yüksek gecikmeli ağlar için 120 saniye — 30s çok kısa.
+const PEER_TIMEOUT_MS: u64 = 120_000;
 
 #[derive(Debug, Clone)]
 pub struct PeerRegistry {
