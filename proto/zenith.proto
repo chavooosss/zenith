@@ -1,0 +1,83 @@
+syntax = "proto3";
+package zenith;
+
+// Zenith Grid OS — gRPC Gateway
+// Dışarıdan tek entry point: tüm cluster işlemleri buradan.
+
+service ZenithGateway {
+  // Node durumu
+  rpc Status(StatusRequest) returns (StatusResponse);
+  rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
+
+  // KV store
+  rpc KvGet(KvGetRequest) returns (KvGetResponse);
+  rpc KvPut(KvPutRequest) returns (KvPutResponse);
+  rpc KvDelete(KvDeleteRequest) returns (KvDeleteResponse);
+  rpc KvList(KvListRequest) returns (KvListResponse);
+
+  // Dosya işlemleri
+  rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
+  rpc DownloadFile(DownloadFileRequest) returns (DownloadFileResponse);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+
+  // Chunk işlemleri
+  rpc ListChunks(ListChunksRequest) returns (ListChunksResponse);
+}
+
+// ── Status ──────────────────────────────────────────────
+message StatusRequest {}
+message StatusResponse {
+  string node_id    = 1;
+  string node_name  = 2;
+  string state      = 3;
+  bool   ready      = 4;
+  uint64 uptime_secs = 5;
+  uint32 peers      = 6;
+  uint32 chunks     = 7;
+}
+
+message ClusterStatusRequest {}
+message ClusterStatusResponse {
+  string local_node   = 1;
+  uint32 total_nodes  = 2;
+  uint32 alive_nodes  = 3;
+  repeated ClusterNode nodes = 4;
+}
+message ClusterNode {
+  string node_id      = 1;
+  bool   alive        = 2;
+  uint64 last_updated = 3;
+}
+
+// ── KV ──────────────────────────────────────────────────
+message KvGetRequest    { string key = 1; }
+message KvGetResponse   { string key = 1; string value = 2; uint64 revision = 3; }
+
+message KvPutRequest    { string key = 1; bytes value = 2; }
+message KvPutResponse   { string status = 1; bool replicated = 2; }
+
+message KvDeleteRequest  { string key = 1; }
+message KvDeleteResponse { string status = 1; string deleted = 2; }
+
+message KvListRequest   { string prefix = 1; }
+message KvListResponse  { repeated KvEntry entries = 1; uint32 count = 2; }
+message KvEntry         { string key = 1; string value = 2; uint64 revision = 3; }
+
+// ── Files ────────────────────────────────────────────────
+message UploadFileRequest  { string path = 1; bytes data = 2; string content_type = 3; }
+message UploadFileResponse { string path = 1; uint64 size = 2; string checksum = 3; uint32 chunks = 4; }
+
+message DownloadFileRequest  { string path = 1; }
+message DownloadFileResponse { bytes data = 1; string content_type = 2; }
+
+message ListFilesRequest  { string prefix = 1; }
+message ListFilesResponse { repeated string files = 1; uint32 count = 2; uint64 total_size_bytes = 3; }
+
+message DeleteFileRequest  { string path = 1; }
+message DeleteFileResponse { string status = 1; string deleted = 2; }
+
+// ── Chunks ───────────────────────────────────────────────
+message ListChunksRequest  {}
+message ListChunksResponse { repeated ChunkInfo chunks = 1; }
+message ChunkInfo          { string key = 1; uint64 size = 2; string checksum = 3; }
