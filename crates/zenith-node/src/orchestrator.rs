@@ -505,6 +505,13 @@ impl NodeOrchestrator {
         match zenith_api::generate_token("admin", vec!["admin".into()], 86400, &jwt_secret) {
             Ok(token) => {
                 info!(token = %token, "başlangıç JWT token (24h geçerli)");
+                // Token'ı dosyaya yaz — curl testleri için kolaylık.
+                let token_path = std::path::Path::new("/tmp/zenith_token");
+                if let Err(e) = std::fs::write(token_path, &token) {
+                    warn!(error = %e, "token dosyaya yazılamadı");
+                } else {
+                    info!("token /tmp/zenith_token dosyasına yazıldı");
+                }
             }
             Err(e) => {
                 warn!(error = %e, "başlangıç token'ı üretilemedi");
