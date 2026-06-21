@@ -792,12 +792,7 @@ async fn propose_kv_command(
     wire.push(0x01u8); // KV komut tag'i
     wire.extend_from_slice(&payload);
 
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        raft.propose(wire),
-    )
-    .await
-    {
+    match tokio::time::timeout(std::time::Duration::from_secs(5), raft.propose(wire)).await {
         Ok(Ok(index)) => Ok(index),
         Ok(Err(zenith_consensus::ConsensusError::NotLeader { .. })) => {
             Err(KvProposeError::NotLeader)
@@ -1339,8 +1334,6 @@ pub async fn submit_pipeline(
 }
 
 pub fn router(state: ApiState) -> Router {
-    let body_limit = state.max_chunk_bytes() as usize;
-
     // Public: auth gerektirmeyen endpoint'ler.
     let public = Router::new()
         .route("/health", get(health))
@@ -1374,6 +1367,7 @@ pub fn router(state: ApiState) -> Router {
             "/v1/files/{path}",
             get(get_file).put(upload_file).delete(delete_file),
         )
+        .route_layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024))
         .route("/v1/shutdown", post(shutdown_node))
         .layer(axum::middleware::from_fn(
             crate::rate_limit::rate_limit_middleware,
@@ -1398,7 +1392,7 @@ pub fn router(state: ApiState) -> Router {
     Router::new()
         .merge(public)
         .merge(protected)
-        .layer(DefaultBodyLimit::max(body_limit))
+        .layer(DefaultBodyLimit::max(1024 * 1024)) // 1MB global limit; file upload kendi layer'ında 100MB
         .layer(cors)
         .layer(axum::Extension(rate_limiter))
         .with_state(state)

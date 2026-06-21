@@ -20,19 +20,48 @@ use tracing::info;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum AuditAction {
-    TaskSubmit { task_id: String, command: String },
-    TaskComplete { task_id: String },
-    TaskFailed { task_id: String, error: String },
-    KvPut { key: String },
-    KvGet { key: String },
-    KvDelete { key: String },
-    FileUpload { path: String },
-    FileDelete { path: String },
-    PluginLoad { name: String },
-    PluginUnload { name: String },
-    AuthLogin { user: String },
-    AuthFailure { reason: String },
-    TokenGenerated { subject: String, scopes: Vec<String> },
+    TaskSubmit {
+        task_id: String,
+        command: String,
+    },
+    TaskComplete {
+        task_id: String,
+    },
+    TaskFailed {
+        task_id: String,
+        error: String,
+    },
+    KvPut {
+        key: String,
+    },
+    KvGet {
+        key: String,
+    },
+    KvDelete {
+        key: String,
+    },
+    FileUpload {
+        path: String,
+    },
+    FileDelete {
+        path: String,
+    },
+    PluginLoad {
+        name: String,
+    },
+    PluginUnload {
+        name: String,
+    },
+    AuthLogin {
+        user: String,
+    },
+    AuthFailure {
+        reason: String,
+    },
+    TokenGenerated {
+        subject: String,
+        scopes: Vec<String>,
+    },
 }
 
 impl AuditAction {
