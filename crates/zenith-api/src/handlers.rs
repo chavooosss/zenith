@@ -856,10 +856,35 @@ pub async fn upload_file(
 
     match fs.upload(&path, &body, content_type).await {
         Ok(result) => {
+            // ChunkManager'a da yaz — Replicator otomatik peer'lara push eder.
+            // Öğrenme notu: ChunkManager ChunkStored event'i yayar, Replicator
+            // bu event'i dinler ve factor-1 kadar peer'a push eder.
+            // Böylece dosya verisi diğer node'larda da saklanır.
+            let chunk_key = if let Some(chunks) = state.chunks() {
+                match chunks.store(bytes::Bytes::copy_from_slice(&body)).await {
+                    Ok(meta) => {
+                        let key_str = meta.key.to_string();
+                        tracing::info!(path = %path, chunk_key = %key_str, "dosya chunk olarak kaydedildi");
+                        Some(key_str)
+                    }
+                    Err(e) => {
+                        tracing::warn!(path = %path, error = %e, "chunk store yazılamadı, sadece file store kullanılacak");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
             // Metadata KV store'a yaz — Raft ile tüm node'lara replicate olur.
+            // chunk_key de metadata'ya eklenir — download sırasında peer'dan istemek için.
             if let Some(raft) = state.raft_handle() {
                 let meta_key = format!("__file_meta__:{}", path);
-                let meta_json = serde_json::to_vec(&result).unwrap_or_default();
+                let mut meta_val = serde_json::to_value(&result).unwrap_or_default();
+                if let (Some(key), Some(obj)) = (chunk_key.as_ref(), meta_val.as_object_mut()) {
+                    obj.insert("chunk_key".to_string(), serde_json::Value::String(key.clone()));
+                }
+                let meta_json = serde_json::to_vec(&meta_val).unwrap_or_default();
                 let cmd = zenith_system::KvCommand::Put {
                     key: meta_key,
                     value: meta_json,
@@ -939,22 +964,53 @@ pub async fn download_file(
         }
     };
 
-    // Gerçek veriyi al.
-    match fs.download(&path).await {
-        Ok(data) => {
+    // Gerçek veriyi al — önce local FileStore, yoksa ChunkManager.
+    let data = match fs.download(&path).await {
+        Ok(d) => Some(d),
+        Err(_) => {
+            // Local'de yok — KV'den chunk_key al, ChunkManager'dan getir.
+            // Öğrenme notu: Upload sırasında dosya ChunkManager'a da yazıldı.
+            // Replicator bu chunk'ı diğer node'lara push etti.
+            // Şimdi local ChunkManager'da varsa oradan, yoksa None döner.
+            if let (Some(chunks), Some(kv)) = (state.chunks(), state.kv_store()) {
+                let meta_key = format!("__file_meta__:{}", path);
+                if let Some(entry) = kv.get(&meta_key).await {
+                    if let Ok(meta_val) = serde_json::from_slice::<serde_json::Value>(&entry.value) {
+                        if let Some(key_str) = meta_val.get("chunk_key").and_then(|v| v.as_str()) {
+                            if let Ok(chunk_key) = key_str.parse::<zenith_core::ChunkKey>() {
+                                match chunks.get(chunk_key).await {
+                                    Ok(bytes) => {
+                                        tracing::info!(path = %path, "chunk store'dan dosya getirildi");
+                                        Some(bytes.to_vec())
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(path = %path, error = %e, "chunk bulunamadı");
+                                        None
+                                    }
+                                }
+                            } else { None }
+                        } else { None }
+                    } else { None }
+                } else { None }
+            } else { None }
+        }
+    };
+
+    match data {
+        Some(bytes) => {
             let headers = [
                 (axum::http::header::CONTENT_TYPE, content_type),
                 (
                     axum::http::header::CONTENT_DISPOSITION,
                     format!(
                         "attachment; filename=\"{}\"",
-                        path.rsplit("/").next().unwrap_or(&path)
+                        path.rsplit('/').next().unwrap_or(&path)
                     ),
                 ),
             ];
-            (headers, data).into_response()
+            (headers, bytes).into_response()
         }
-        Err(_) => (
+        None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
         )
