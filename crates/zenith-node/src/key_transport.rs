@@ -238,6 +238,8 @@ pub struct ComposedKeyHandler {
     executor: TaskExecutor,
     cluster_registry: Option<Arc<zenith_system::ClusterRegistry>>,
     task_state_view: Option<Arc<zenith_system::TaskStateView>>,
+    /// Chunk storage — gelen ChunkPush mesajlarını diske yazar.
+    chunk_storage: Option<Arc<zenith_storage::ChunkManager>>,
     inner: DefaultMessageHandler,
 }
 
@@ -257,6 +259,7 @@ impl ComposedKeyHandler {
         task_registry: Option<Arc<crate::task_registry::TaskRegistry>>,
         task_state_view: Option<Arc<zenith_system::TaskStateView>>,
         plugin_manager: Option<Arc<zenith_system::PluginManager>>,
+        chunk_storage: Option<Arc<zenith_storage::ChunkManager>>,
     ) -> Arc<Self> {
         let mut executor = TaskExecutor::new(
             local_id,
@@ -284,6 +287,7 @@ impl ComposedKeyHandler {
             executor,
             cluster_registry,
             task_state_view,
+            chunk_storage,
             inner: DefaultMessageHandler::new(),
         })
     }
@@ -459,6 +463,23 @@ impl MessageHandler for ComposedKeyHandler {
                 Ok(())
             }
 
+            WireMessage::ChunkPush { key, data, .. } => {
+                // Gelen chunk'ı local storage'a yaz.
+                // Öğrenme notu: Replicator başka node'dan ChunkPush gönderir,
+                // bu handler onu diske kaydeder. Böylece download sırasında
+                // local ChunkManager'dan getirilebilir.
+                if let Some(storage) = &self.chunk_storage {
+                    match storage.put(*key, bytes::Bytes::copy_from_slice(data)).await {
+                        Ok(_) => {
+                            tracing::info!(%key, "chunk storage'a yazıldı (replication)");
+                        }
+                        Err(e) => {
+                            tracing::warn!(%key, error = %e, "chunk storage yazılamadı");
+                        }
+                    }
+                }
+                Ok(())
+            }
             _ => self.inner.handle(peer, message).await,
         }
     }

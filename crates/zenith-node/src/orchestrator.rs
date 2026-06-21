@@ -153,6 +153,7 @@ impl NodeOrchestrator {
             Some(Arc::clone(&task_registry)),
             Some(Arc::clone(&task_state_view)),
             Some(Arc::clone(&plugin_manager)),
+            Some(Arc::clone(&storage)),
         );
 
         // Node capability'sini tespit et — discovery announce'a eklenecek.
