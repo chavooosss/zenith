@@ -20,11 +20,11 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 ### Key Features
 
 - **Raft Consensus** — Automatic leader election. If the leader crashes, remaining nodes elect a new one within seconds.
-- **Reed-Solomon Erasure Coding** — Data split into 9 chunks (5 data + 4 parity). Lose up to 4 chunks and still recover full data. Uses less disk than replication.
+- **Reed-Solomon Erasure Coding** — Data split into 9 chunks (5 data + 4 parity). Lose up to 4 chunks and still recover full data.
 - **mTLS Mutual Authentication** — Every node-to-node connection is encrypted and authenticated. Dev mode auto-generates certificates.
 - **NAT Traversal** — STUN binding + UDP hole punching. Nodes behind home routers can join the mesh without port forwarding.
-- **AI-Driven Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead. Data is pre-positioned before the task arrives.
-- **WASM Sandboxing** — Untrusted workloads run in wasmtime with CPU epoch limits (10s) and memory caps (64MB).
+- **AI-Driven Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead. Tasks are routed to the most capable node automatically.
+- **WASM Sandboxing** — Untrusted workloads run in wasmtime with CPU epoch limits (10s) and memory caps (64MB). No filesystem or network access.
 - **Cryptographic Fencing** — HKDF-derived fence tokens prevent stale executors from overwriting results after leader failover.
 
 ---
@@ -32,17 +32,17 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────-┐
+┌───────────────────────────────────────────────────────┐
 │                    zenith-node                        │
 │           Orchestrator · CLI · REPL                   │
-├──────────┬──────────┬──────────┬────────────────────-─┤
-│zenith-api│zenith-net│ zenith-  │   zenith-system      │
-│  Axum    │  TCP/TLS │consensus │                      │
-│  REST    │  mTLS    │  Raft    │ Scheduler · KV       │
-│  JWT     │  MsgPack │  Leader  │ HashRing · Phi       │
-│  Rate    │  NAT     │  Log     │ Reputation           │
-│  Limit   │  Pool    │  Snap    │ Predictive AI        │
-├──────────┴──────────┴──────────┴────────────────────-─┤
+├──────────┬──────────┬──────────┬─────────────────────┤
+│zenith-api│zenith-net│ zenith-  │   zenith-system     │
+│  Axum    │  TCP/TLS │consensus │                     │
+│  REST    │  mTLS    │  Raft    │ Scheduler · KV      │
+│  JWT     │  MsgPack │  Leader  │ HashRing · Phi      │
+│  Rate    │  NAT     │  Log     │ Reputation          │
+│  Limit   │  Pool    │  Snap    │ Predictive AI       │
+├──────────┴──────────┴──────────┴─────────────────────┤
 │  zenith-core     │  zenith-security  │ zenith-storage │
 │  Task · Events   │  GridKey · mTLS   │ Chunks · EC    │
 │  NodeId · Cap    │  HKDF · Fencing   │ Reed-Solomon   │
@@ -75,10 +75,12 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 - Raft consensus with leader election, log replication, and heartbeats
 - Snapshot + log compaction (auto-triggers after threshold)
 - Persistent Raft state via SQLite
+- KV delete operations replicated across all nodes
 
 ### Networking
 - TCP transport with MessagePack wire protocol
 - mTLS mutual authentication (dev mode auto-generates certificates)
+- Persistent outbound connections per peer (handshake flood prevention)
 - UDP peer discovery (LAN broadcast)
 - NAT traversal: STUN binding + UDP hole punching
 - Connection pooling with semaphore-based backpressure
@@ -87,8 +89,8 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 ### Task Execution
 - Built-in functions: `ping`, `echo`, `sha256`, `upcase`, `base64`, `base64dec`, `len`, `wordcount`, `reverse`, `exec`, `sleep`, `version`, `wasm`, `sysinfo`, `hostname`, `time`, `env`, `http`, `calc`
 - Custom function registration at runtime
-- Pipeline execution (chained function composition)
-- WASM sandbox via wasmtime (cranelift JIT, epoch interruption)
+- Pipeline execution (chained function composition, max 10 steps)
+- WASM sandbox via wasmtime (cranelift JIT, epoch interruption, memory cap)
 - Cryptographic fence tokens prevent stale writes
 
 ### Storage
@@ -106,10 +108,11 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 
 ### Security
 - JWT authentication with scope-based authorization
-- Per-IP token bucket rate limiting
+- Per-IP token bucket rate limiting (100 burst, 10/sec refill)
 - HKDF grid key derivation for per-task fence tokens
 - mTLS for all node-to-node communication
 - RBAC: Admin / Operator / Viewer roles
+- Audit logging (all endpoints, persistent, REST API)
 
 ### AI & Prediction
 - Metrics ring buffer (360 samples — 1 hour @ 10s intervals)
@@ -119,8 +122,8 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 
 ### Enterprise Edition
 - Web monitoring dashboard (dark/light mode, TR/EN)
-- Real-time cluster visualization
-- Audit logging (persistent, REST API)
+- Real-time cluster visualization with CPU/RAM metrics
+- Audit logging (14 event types, REST API)
 - RBAC endpoint-level access control
 
 ### Deployment
@@ -130,13 +133,66 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 
 ---
 
+## Verified Results
+
+### Docker Cluster (3 nodes)
+
+```bash
+docker compose up --build
+```
+
+```
+# Leader election
+INFO zenith_consensus::node: became leader term=1
+
+# KV replication — write to node 1, read from node 2 and 3
+PUT /v1/kv/test-key  →  { "status": "ok", "replicated": true }
+GET /v1/kv/test-key  →  { "value": "zenith-replication-works", "revision": 1 }
+```
+
+### Physical Multi-Machine Test
+
+Tested on **2 physical machines over WiFi** (Ankara, Turkey — June 2026):
+
+| Machine | CPU | RAM | IP |
+|---|---|---|---|
+| PC1 | Intel i7-13620H (16 cores) | 16 GB | 192.168.1.110 |
+| PC2 | 4 cores | 4 GB | 192.168.1.103 |
+
+**Results:**
+
+| Test | Result |
+|---|---|
+| KV replication across machines | ✅ |
+| KV delete replication | ✅ |
+| 20 concurrent KV writes (revision consistent) | ✅ |
+| Task scheduling — submit on PC1, execute on PC2 | ✅ |
+| Load balancing — 200 tasks distributed by capability | ✅ |
+| Fault tolerance — PC2 down, PC1 continues | ✅ |
+| Node rejoin — PC2 rejoins cluster automatically | ✅ |
+| Pipeline execution (echo → upcase → sha256) | ✅ |
+| Pipeline limit enforcement (max 10 steps) | ✅ |
+| 20 concurrent pipelines | ✅ |
+| WASM sandbox execution | ✅ |
+| WASM CPU limit (infinite loop terminated) | ✅ |
+| WASM memory limit (128MB → OOM, task failed) | ✅ |
+| WASM filesystem isolation (host protected) | ✅ |
+| WASM + pipeline (wasm → sha256 → upcase) | ✅ |
+| Audit logging (all operations recorded) | ✅ |
+| Rate limiting (429 after burst) | ✅ |
+| Chaos test (5x rapid restart, cluster stable) | ✅ |
+| Gossip anti-entropy (consistency after chaos) | ✅ |
+| 200 tasks in 1.16 seconds | ✅ |
+
+---
+
 ## Quick Start
 
 ### Single Node
 
 ```bash
 cargo build --release
-./target/release/zenith-node --config config/node.toml
+./target/release/zenith-node start --config config/node.toml
 ```
 
 ### 3-Node Docker Cluster
@@ -145,13 +201,9 @@ cargo build --release
 docker compose up --build
 ```
 
-Verify the cluster:
-
 ```bash
 # Health check (no auth needed)
 curl http://localhost:9081/health
-curl http://localhost:9082/health
-curl http://localhost:9083/health
 
 # Get JWT token from node logs
 TOKEN=$(docker compose logs node1 2>&1 \
@@ -178,7 +230,34 @@ curl -s http://localhost:9082/v1/kv/hello \
 curl -s -X POST http://localhost:9081/v1/tasks \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"function": "ping", "input": "hello"}' | jq .
+  -d '{"command": "ping hello"}' | jq .
+
+# Pipeline
+curl -s -X POST http://localhost:9081/v1/pipelines \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"steps": ["echo hello world", "upcase", "sha256"]}' | jq .
+```
+
+### Two Physical Machines
+
+```toml
+# config/node-pc1.toml
+node_name = "zenith-pc1"
+bind_addr = "0.0.0.0"
+advertise_addr = "192.168.1.10"
+comm_port = 7000
+api_port = 8080
+discovery_port = 5005
+seed_peers = ["192.168.1.11:7000"]
+jwt_secret = "your-shared-secret-min-32-chars"
+
+[tls]
+mode = "dev"
+```
+
+```bash
+./target/release/zenith-node start --config config/node-pc1.toml
 ```
 
 ---
@@ -190,15 +269,16 @@ curl -s -X POST http://localhost:9081/v1/tasks \
 | `GET` | `/health` | Health check (public) |
 | `GET` | `/v1/cluster` | Cluster status + alive nodes |
 | `POST` | `/v1/tasks` | Submit a task |
-| `GET` | `/v1/tasks/{id}` | Get task status |
-| `GET` | `/v1/tasks/{id}/result` | Get task result |
+| `GET` | `/v1/tasks/{id}` | Get task status + result |
 | `GET` | `/v1/functions` | List available functions |
-| `POST` | `/v1/pipelines` | Submit a pipeline |
+| `POST` | `/v1/pipelines` | Submit a pipeline (max 10 steps) |
 | `GET` | `/v1/kv/{key}` | Read KV entry |
 | `PUT` | `/v1/kv/{key}` | Write KV entry (Raft replicated) |
-| `DELETE` | `/v1/kv/{key}` | Delete KV entry |
-| `GET` | `/v1/kv?prefix=` | List KV entries |
+| `DELETE` | `/v1/kv/{key}` | Delete KV entry (Raft replicated) |
+| `GET` | `/v1/kv?prefix=` | List KV entries by prefix |
 | `GET` | `/v1/audit` | Audit log (admin only) |
+| `PUT` | `/v1/files/{path}` | Upload file |
+| `GET` | `/v1/files/{path}/download` | Download file |
 
 ---
 
@@ -214,7 +294,7 @@ cargo clippy --workspace -- -D warnings
 # Format check
 cargo fmt --all -- --check
 
-# Docker 3-node cluster
+# Docker 3-node cluster smoke test
 docker compose up -d && sleep 30
 curl -sf http://localhost:9081/health
 curl -sf http://localhost:9082/health
@@ -226,6 +306,24 @@ curl -sf http://localhost:9083/health
 ## Benchmarks
 
 Run with `cargo run --release -p zenith-bench`:
+
+### Intel i7-13620H · 16GB RAM · Zorin OS 18.1
+
+| Component | Operation | Throughput | Latency |
+|---|---|---|---|
+| Hash Ring | lookup (10 nodes) | 13.65M ops/sec | 73ns |
+| Hash Ring | lookup_n(3) replicas | 7.16M ops/sec | 140ns |
+| KV Store | get (1000 keys) | 13.64M ops/sec | 73ns |
+| KV Store | put | 7.19M ops/sec | 139ns |
+| Raft Log | append | 27.14M ops/sec | p99=74ns |
+| Predictive Scheduler | forecast (10 nodes) | 86K ops/sec | 11.7µs |
+| Predictive Scheduler | record metrics | 37.51M ops/sec | 27ns |
+| Task Queue | push | 1.58M ops/sec | 632ns |
+| Task Queue | pop | 4.18M ops/sec | 239ns |
+| Erasure Coding | encode 64KB | 16K ops/sec | 61.5µs |
+| Erasure Coding | decode 64KB (2 missing) | 32K ops/sec | 31.6µs |
+
+### Intel i3-1005G1 · 4GB RAM · Zorin OS 18.1
 
 | Component | Operation | Throughput | Latency |
 |---|---|---|---|
@@ -241,13 +339,11 @@ Run with `cargo run --release -p zenith-bench`:
 | Erasure Coding | encode 64KB | 8K ops/sec | 119.3µs |
 | Erasure Coding | decode 64KB (2 missing) | 18K ops/sec | 54.3µs |
 
-*Measured on Intel i3-1005G1, 4GB RAM, Zorin OS*
-
 ---
 
 ## CI/CD
 
-GitHub Actions — 6 jobs:
+GitHub Actions — 5 active jobs:
 
 | Job | Description |
 |---|---|
@@ -255,8 +351,7 @@ GitHub Actions — 6 jobs:
 | `clippy` | `cargo clippy -- -D warnings` |
 | `fmt` | `cargo fmt -- --check` |
 | `cross-arm64` | Cross-compile for `aarch64-unknown-linux-gnu` |
-| `windows` | Build + test on Windows |
-| `docker` | Build + 3-node cluster smoke test |
+| `docker` | Build + 3-node cluster smoke test (self-hosted runner) |
 
 ---
 
@@ -266,14 +361,20 @@ GitHub Actions — 6 jobs:
 - [x] Reed-Solomon erasure coding
 - [x] mTLS mutual authentication
 - [x] JWT auth + RBAC + audit logging
-- [x] WASM plugin sandbox
+- [x] WASM plugin sandbox (CPU + memory + filesystem isolation)
 - [x] NAT traversal (STUN + UDP hole punching)
 - [x] AI predictive scheduler (Holt's smoothing)
 - [x] Gossip v2 anti-entropy
 - [x] Consistent hashing + phi failure detector
 - [x] Docker + Kubernetes Helm chart
-- [x] ARM64 + Windows cross-platform support
+- [x] ARM64 cross-platform support
 - [x] 3-node Docker cluster verified (KV replication end-to-end)
+- [x] 2-machine physical cluster verified (WiFi, real hardware)
+- [x] Chaos testing (cluster stable under rapid node restart)
+- [ ] Node registry cleanup (stale nodes auto-removed)
+- [ ] Large KV payload support (>16KB)
+- [ ] File metadata replication via Raft
+- [ ] Viewer/operator token generation endpoint
 - [ ] GPU resource sharing across nodes
 - [ ] Public source release (after security audit)
 - [ ] Academic paper on distributed resource aggregation
