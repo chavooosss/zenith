@@ -878,6 +878,9 @@ pub async fn upload_file(
 
             // Metadata KV store'a yaz — Raft ile tüm node'lara replicate olur.
             // chunk_key de metadata'ya eklenir — download sırasında peer'dan istemek için.
+            // Metadata KV store'a yaz — Raft ile tüm node'lara replicate olur.
+            // Öğrenme notu: Sadece Raft lideri KV'ye yazabilir.
+            // Bu node lider değilse, peer'lara sırayla dene — biri liderdir.
             if let Some(raft) = state.raft_handle() {
                 let meta_key = format!("__file_meta__:{}", path);
                 let mut meta_val = serde_json::to_value(&result).unwrap_or_default();
@@ -886,10 +889,46 @@ pub async fn upload_file(
                 }
                 let meta_json = serde_json::to_vec(&meta_val).unwrap_or_default();
                 let cmd = zenith_system::KvCommand::Put {
-                    key: meta_key,
-                    value: meta_json,
+                    key: meta_key.clone(),
+                    value: meta_json.clone(),
                 };
-                let _ = propose_kv_command(raft, &cmd).await;
+                match propose_kv_command(raft, &cmd).await {
+                    Ok(idx) => {
+                        tracing::info!(path = %path, idx, "file metadata KV'ye yazıldı");
+                    }
+                    Err(KvProposeError::NotLeader) => {
+                        tracing::warn!(path = %path, "bu node lider degil, peer'lara denenecek");
+                        if let (Some(peers), Some(secret)) =
+                            (state.peer_registry(), state.jwt_secret())
+                        {
+                            let peer_list = peers.list().await;
+                            for peer in &peer_list {
+                                let peer_ip = peer.addr.ip();
+                                let api_url = format!("http://{}:8080/v1/kv/{}", peer_ip, meta_key);
+                                use crate::auth::generate_token;
+                                let tok = match generate_token("internal", vec!["admin".into()], 300, &secret) {
+                                    Ok(t) => t,
+                                    Err(_) => continue,
+                                };
+                                let kv_body = serde_json::json!({"value": String::from_utf8_lossy(&meta_json)});
+                                let client = reqwest::Client::builder()
+                                    .timeout(std::time::Duration::from_secs(3))
+                                    .build()
+                                    .unwrap_or_default();
+                                match client.put(&api_url).bearer_auth(&tok).json(&kv_body).send().await {
+                                    Ok(resp) if resp.status().is_success() => {
+                                        tracing::info!(path = %path, peer = %peer_ip, "file metadata peer uzerinden KV'ye yazildi");
+                                        break;
+                                    }
+                                    _ => continue,
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(path = %path, error = ?e, "file metadata KV yazılamadı");
+                    }
+                }
             }
             Json(serde_json::json!(result)).into_response()
         }
