@@ -76,6 +76,7 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 - Snapshot + log compaction (auto-triggers after threshold)
 - Persistent Raft state via SQLite
 - KV delete operations replicated across all nodes
+- File metadata replicated via Raft (all nodes see uploaded files)
 
 ### Networking
 - TCP transport with MessagePack wire protocol
@@ -85,6 +86,7 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 - NAT traversal: STUN binding + UDP hole punching
 - Connection pooling with semaphore-based backpressure
 - Gossip v2 anti-entropy (Merkle digest sync)
+- Dead node cleanup (stale nodes removed after 2 minutes)
 
 ### Task Execution
 - Built-in functions: `ping`, `echo`, `sha256`, `upcase`, `base64`, `base64dec`, `len`, `wordcount`, `reverse`, `exec`, `sleep`, `version`, `wasm`, `sysinfo`, `hostname`, `time`, `env`, `http`, `calc`
@@ -97,10 +99,13 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 - Content-addressed chunk store (SHA-256 keyed)
 - Reed-Solomon erasure coding (5 data + 4 parity shards)
 - Automatic replication to peers
-- File transfer protocol (chunk push/pull)
+- File upload up to 100MB
+- File metadata replicated via KV store (Raft consensus)
 
 ### Distributed Systems
-- Distributed KV store with Raft replication
+- Distributed KV store with Raft replication (64KB value limit)
+- KV payload size enforcement (prevents Raft timeout)
+- Raft propose timeout (5 seconds — prevents hanging requests)
 - Consistent hashing (virtual nodes, minimal disruption on membership change)
 - Phi accrual failure detector (adaptive, CDF-based)
 - Dynamic cluster membership (join/leave without restart)
@@ -108,7 +113,8 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 
 ### Security
 - JWT authentication with scope-based authorization
-- Per-IP token bucket rate limiting (100 burst, 10/sec refill)
+- Token generation endpoint (`POST /v1/auth/token`) — admin can issue viewer/operator tokens
+- Per-IP token bucket rate limiting (1000 burst, 200/sec refill)
 - HKDF grid key derivation for per-task fence tokens
 - mTLS for all node-to-node communication
 - RBAC: Admin / Operator / Viewer roles
@@ -237,6 +243,12 @@ curl -s -X POST http://localhost:9081/v1/pipelines \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"steps": ["echo hello world", "upcase", "sha256"]}' | jq .
+
+# Generate operator token
+curl -s -X POST http://localhost:9081/v1/auth/token \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"subject": "my-service", "scopes": ["operator"], "expires_in_secs": 3600}' | jq .
 ```
 
 ### Two Physical Machines
@@ -268,16 +280,18 @@ mode = "dev"
 |---|---|---|
 | `GET` | `/health` | Health check (public) |
 | `GET` | `/v1/cluster` | Cluster status + alive nodes |
+| `POST` | `/v1/auth/token` | Generate viewer/operator token (admin only) |
 | `POST` | `/v1/tasks` | Submit a task |
 | `GET` | `/v1/tasks/{id}` | Get task status + result |
 | `GET` | `/v1/functions` | List available functions |
 | `POST` | `/v1/pipelines` | Submit a pipeline (max 10 steps) |
 | `GET` | `/v1/kv/{key}` | Read KV entry |
-| `PUT` | `/v1/kv/{key}` | Write KV entry (Raft replicated) |
+| `PUT` | `/v1/kv/{key}` | Write KV entry (Raft replicated, max 64KB) |
 | `DELETE` | `/v1/kv/{key}` | Delete KV entry (Raft replicated) |
 | `GET` | `/v1/kv?prefix=` | List KV entries by prefix |
 | `GET` | `/v1/audit` | Audit log (admin only) |
-| `PUT` | `/v1/files/{path}` | Upload file |
+| `PUT` | `/v1/files/{path}` | Upload file (max 100MB) |
+| `GET` | `/v1/files/{path}` | File metadata (checks KV if not local) |
 | `GET` | `/v1/files/{path}/download` | Download file |
 
 ---
@@ -371,10 +385,14 @@ GitHub Actions — 5 active jobs:
 - [x] 3-node Docker cluster verified (KV replication end-to-end)
 - [x] 2-machine physical cluster verified (WiFi, real hardware)
 - [x] Chaos testing (cluster stable under rapid node restart)
-- [ ] Node registry cleanup (stale nodes auto-removed)
-- [ ] Large KV payload support (>16KB)
-- [ ] File metadata replication via Raft
-- [ ] Viewer/operator token generation endpoint
+- [x] Dead node registry cleanup (stale nodes auto-removed after 2 minutes)
+- [x] KV payload size limit (64KB — prevents Raft timeout)
+- [x] Raft propose timeout (5 seconds)
+- [x] File metadata replication via KV store (Raft consensus)
+- [x] Viewer/operator token generation endpoint
+- [x] Rate limiter tuning (1000 burst, 200 req/sec)
+- [x] Large file upload support (up to 100MB)
+- [ ] File chunk replication across nodes (data availability)
 - [ ] GPU resource sharing across nodes
 - [ ] Public source release (after security audit)
 - [ ] Academic paper on distributed resource aggregation
