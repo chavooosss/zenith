@@ -29,8 +29,10 @@ pub struct RateLimitConfig {
 impl Default for RateLimitConfig {
     fn default() -> Self {
         Self {
-            capacity: 100,
-            refill_rate: 10.0,
+            // 1000 burst — yüksek hacim KV/task operasyonlarını karşılar
+            capacity: 1000,
+            // Saniyede 200 token — 200 req/sn sustained throughput
+            refill_rate: 200.0,
         }
     }
 }
@@ -105,7 +107,6 @@ impl RateLimiter {
 
 /// Axum middleware — rate limit aşıldığında 429 döner.
 pub async fn rate_limit_middleware(request: Request<axum::body::Body>, next: Next) -> Response {
-    // Extension'dan RateLimiter al.
     let limiter = request.extensions().get::<RateLimiter>().cloned();
 
     let ip = request
@@ -169,21 +170,35 @@ mod tests {
 
         assert!(limiter.check(ip1).await);
         assert!(!limiter.check(ip1).await);
-        assert!(limiter.check(ip2).await); // farklı IP, farklı bucket
+        assert!(limiter.check(ip2).await);
     }
 
     #[tokio::test]
     async fn refill_restores_tokens() {
         let limiter = RateLimiter::new(RateLimitConfig {
             capacity: 2,
-            refill_rate: 1000.0, // çok hızlı refill
+            refill_rate: 1000.0,
         });
         let ip = IpAddr::V4(std::net::Ipv4Addr::new(1, 2, 3, 4));
 
         assert!(limiter.check(ip).await);
         assert!(limiter.check(ip).await);
-        // Kısa bekleme sonrası refill olmalı.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         assert!(limiter.check(ip).await);
+    }
+
+    #[tokio::test]
+    async fn default_config_allows_high_volume() {
+        let limiter = RateLimiter::new(RateLimitConfig::default());
+        let ip = IpAddr::V4(std::net::Ipv4Addr::new(1, 2, 3, 4));
+
+        // Default 1000 burst — 1000 request geçmeli
+        let mut allowed = 0;
+        for _ in 0..1000 {
+            if limiter.check(ip).await {
+                allowed += 1;
+            }
+        }
+        assert_eq!(allowed, 1000, "default config 1000 burst'e izin vermeli");
     }
 }

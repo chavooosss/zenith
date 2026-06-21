@@ -689,6 +689,14 @@ pub async fn kv_put(
             })),
         )
             .into_response(),
+        Err(KvProposeError::Timeout) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "raft propose timed out — cluster may be under load",
+                "hint": "retry after a moment"
+            })),
+        )
+            .into_response(),
         Err(KvProposeError::Internal(msg)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("raft propose failed: {msg}")})),
@@ -741,6 +749,14 @@ pub async fn kv_delete(
             })),
         )
             .into_response(),
+        Err(KvProposeError::Timeout) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "raft propose timed out — cluster may be under load",
+                "hint": "retry after a moment"
+            })),
+        )
+            .into_response(),
         Err(KvProposeError::Internal(msg)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("raft propose failed: {msg}")})),
@@ -753,6 +769,7 @@ pub async fn kv_delete(
 #[derive(Debug)]
 enum KvProposeError {
     NotLeader,
+    Timeout,
     Internal(String),
 }
 
@@ -775,10 +792,18 @@ async fn propose_kv_command(
     wire.push(0x01u8); // KV komut tag'i
     wire.extend_from_slice(&payload);
 
-    match raft.propose(wire).await {
-        Ok(index) => Ok(index),
-        Err(zenith_consensus::ConsensusError::NotLeader { .. }) => Err(KvProposeError::NotLeader),
-        Err(e) => Err(KvProposeError::Internal(e.to_string())),
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        raft.propose(wire),
+    )
+    .await
+    {
+        Ok(Ok(index)) => Ok(index),
+        Ok(Err(zenith_consensus::ConsensusError::NotLeader { .. })) => {
+            Err(KvProposeError::NotLeader)
+        }
+        Ok(Err(e)) => Err(KvProposeError::Internal(e.to_string())),
+        Err(_elapsed) => Err(KvProposeError::Timeout),
     }
 }
 
