@@ -32,6 +32,7 @@ pub enum AuditAction {
     PluginUnload { name: String },
     AuthLogin { user: String },
     AuthFailure { reason: String },
+    TokenGenerated { subject: String, scopes: Vec<String> },
 }
 
 impl AuditAction {
@@ -49,6 +50,7 @@ impl AuditAction {
             Self::PluginUnload { .. } => "plugin_unload",
             Self::AuthLogin { .. } => "auth_login",
             Self::AuthFailure { .. } => "auth_failure",
+            Self::TokenGenerated { .. } => "token_generated",
         }
     }
 }

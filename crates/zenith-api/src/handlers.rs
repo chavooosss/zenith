@@ -1061,6 +1061,124 @@ pub struct UploadPluginRequest {
 }
 
 // ---------------------------------------------------------------------------
+// Token üretimi (Admin only)
+// ---------------------------------------------------------------------------
+
+/// `POST /v1/auth/token` — Yeni JWT token üret (admin only).
+///
+/// Admin bu endpoint ile operator veya viewer token'ları üretebilir.
+/// Öğrenme notu: RBAC'ın çalışması için farklı roller farklı token'lara
+/// ihtiyaç duyar. Admin token'ı ile bu endpoint'i çağırarak
+/// kısıtlı scope'lu token'lar üretilebilir.
+///
+/// Request body:
+/// ```json
+/// {
+///   "subject": "my-service",
+///   "scopes": ["operator"],
+///   "expires_in_secs": 3600
+/// }
+/// ```
+pub async fn generate_token_handler(
+    State(state): State<ApiState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(secret) = state.jwt_secret() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "auth not configured"})),
+        )
+            .into_response();
+    };
+
+    let subject = match body.get("subject").and_then(|v| v.as_str()) {
+        Some(s) => s.to_string(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "missing 'subject' field"})),
+            )
+                .into_response();
+        }
+    };
+
+    let scopes: Vec<String> = match body.get("scopes") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "missing or invalid 'scopes' array"})),
+            )
+                .into_response();
+        }
+    };
+
+    // Güvenlik: admin scope'u olan token sadece admin üretebilir,
+    // bu zaten RBAC middleware tarafından kontrol ediliyor.
+    // Burada ek olarak geçersiz scope'ları filtrele.
+    let valid_scopes = ["admin", "operator", "viewer"];
+    let invalid: Vec<&str> = scopes
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| !valid_scopes.contains(s))
+        .collect();
+
+    if !invalid.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("invalid scopes: {:?}", invalid),
+                "valid_scopes": valid_scopes,
+            })),
+        )
+            .into_response();
+    }
+
+    let expires_in_secs = body
+        .get("expires_in_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(86400); // default: 24 saat
+
+    // Max 30 gün
+    let expires_in_secs = expires_in_secs.min(30 * 24 * 3600);
+
+    match crate::auth::generate_token(&subject, scopes.clone(), expires_in_secs, &secret) {
+        Ok(token) => {
+            // Audit log.
+            if let Some(audit) = state.audit_logger() {
+                audit
+                    .log(
+                        zenith_enterprise::AuditAction::TokenGenerated {
+                            subject: subject.clone(),
+                            scopes: scopes.clone(),
+                        },
+                        "api",
+                        Some("authenticated-user"),
+                        "POST /v1/auth/token",
+                        200,
+                    )
+                    .await;
+            }
+            Json(serde_json::json!({
+                "token": token,
+                "subject": subject,
+                "scopes": scopes,
+                "expires_in_secs": expires_in_secs,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("token generation failed: {e}")})),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Audit logging (Enterprise)
 // ---------------------------------------------------------------------------
 
@@ -1246,6 +1364,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/pipelines", post(submit_pipeline))
         .route("/v1/kv", get(kv_list))
         .route("/v1/kv/{key}", get(kv_get).put(kv_put).delete(kv_delete))
+        .route("/v1/auth/token", post(generate_token_handler))
         .route("/v1/audit", get(audit_logs))
         .route("/v1/plugins", get(list_plugins).post(upload_plugin))
         .route("/v1/plugins/{name}", axum::routing::delete(delete_plugin))
