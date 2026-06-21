@@ -952,15 +952,37 @@ pub async fn download_file(
             .into_response();
     };
 
-    // Metadata al (content-type için).
+    // Metadata al (content-type için) — önce local, yoksa KV'den.
     let content_type = match fs.get_metadata(&path).await {
         Ok(meta) => meta.content_type,
         Err(_) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
-            )
-                .into_response();
+            // Local'de yok — KV'den content_type al.
+            if let Some(kv) = state.kv_store() {
+                let meta_key = format!("__file_meta__:{}", path);
+                if let Some(entry) = kv.get(&meta_key).await {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&entry.value) {
+                        v.get("content_type")
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("application/octet-stream")
+                            .to_string()
+                    } else {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+                        ).into_response();
+                    }
+                } else {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+                    ).into_response();
+                }
+            } else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({"error": format!("file '{}' not found", path)})),
+                ).into_response();
+            }
         }
     };
 
