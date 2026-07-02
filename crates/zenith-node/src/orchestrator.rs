@@ -60,6 +60,17 @@ impl NodeOrchestrator {
         })?;
         info!(%node_id, %listen, "zenith node starting");
 
+        // Kalıcı veri dizinlerini oluştur — persistence'ın çalışması için şart.
+        // Eskiden yollar koda gömülüydü (/data) ve Docker dışında dizin
+        // bulunamadığından persistence sessizce in-memory'e düşüyordu.
+        let data_dir = self.ctx.config().data_dir.clone();
+        let raft_dir = self.ctx.config().raft_dir();
+        if let Err(e) = std::fs::create_dir_all(&raft_dir) {
+            warn!(dir = %raft_dir.display(), error = %e, "veri dizini oluşturulamadı — persistence devre dışı kalabilir");
+        } else {
+            info!(data_dir = %data_dir.display(), "kalıcı veri dizini hazır");
+        }
+
         let limits = ResourceLimits::default();
 
         let (sys_shutdown_tx, sys_shutdown_rx) = watch::channel(false);
@@ -75,7 +86,7 @@ impl NodeOrchestrator {
         let metrics = Arc::clone(&system.metrics);
 
         let storage = local_manager(
-            StorageConfig::new("data/storage", limits.max_chunk_bytes),
+            StorageConfig::new(self.ctx.config().storage_dir(), limits.max_chunk_bytes),
             self.ctx.events().clone(),
             node_id,
             Some(Arc::clone(&metrics)),
@@ -117,20 +128,18 @@ impl NodeOrchestrator {
         // Gelen TCP mesajlarını Raft + Key + Task + Load handler'larına yönlendir.
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
 
-        // SQLite persistent storage — /data/raft-state/tasks.db
-        let task_store =
-            match zenith_system::TaskStore::open(std::path::Path::new("/data/raft-state/tasks.db"))
-            {
-                Ok(store) => {
-                    let store = Arc::new(store);
-                    info!(count = store.count(), "SQLite task store yüklendi");
-                    Some(store)
-                }
-                Err(e) => {
-                    warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
-                    None
-                }
-            };
+        // SQLite persistent storage — <data_dir>/raft-state/tasks.db
+        let task_store = match zenith_system::TaskStore::open(&raft_dir.join("tasks.db")) {
+            Ok(store) => {
+                let store = Arc::new(store);
+                info!(count = store.count(), "SQLite task store yüklendi");
+                Some(store)
+            }
+            Err(e) => {
+                warn!(error = %e, "SQLite task store açılamadı — in-memory mod");
+                None
+            }
+        };
 
         let task_tracker = if let Some(store) = task_store {
             TaskTracker::with_store(store)
@@ -528,9 +537,8 @@ impl NodeOrchestrator {
         let api_state = api_state.with_peers(Arc::clone(&peers));
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
 
-        // KV store — distributed key-value.
-        // KV store — SQLite ile kalıcı depolama.
-        let kv_path = std::path::PathBuf::from("/data/kv.db");
+        // KV store — distributed key-value, SQLite ile kalıcı depolama.
+        let kv_path = self.ctx.config().kv_db_path();
         let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
             zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
@@ -576,8 +584,19 @@ impl NodeOrchestrator {
         let api_state = api_state.with_plugin_manager(Arc::clone(&plugin_manager));
         info!(%node_id, "plugin manager hazır");
 
-        // Distributed file store (100MB limit per file).
-        let file_store = zenith_system::FileStore::new(100 * 1024 * 1024);
+        // Distributed file store (100MB limit per file) — SQLite ile kalıcı.
+        // Böylece dosya metadata'sı (+ origin node'da veri) restart'ı atlatır.
+        let files_db = self.ctx.config().files_db_path();
+        let file_store = match zenith_system::FileStore::open(&files_db, 100 * 1024 * 1024) {
+            Ok(fs) => {
+                info!(%node_id, path = %files_db.display(), "file store SQLite ile açıldı");
+                fs
+            }
+            Err(e) => {
+                warn!(error = %e, "file store SQLite açılamadı — in-memory kullanılıyor");
+                zenith_system::FileStore::new(100 * 1024 * 1024)
+            }
+        };
         let api_state = api_state.with_file_store(Arc::clone(&file_store));
         info!(%node_id, "file store hazır");
         // Fonksiyon listesini API'ye bağla.

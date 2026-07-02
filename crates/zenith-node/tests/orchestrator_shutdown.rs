@@ -21,6 +21,7 @@ fn test_config(drain_timeout_ms: u64) -> NodeConfig {
         drain_timeout_ms,
         jwt_secret: None,
         seed_peers: vec![],
+        data_dir: std::path::PathBuf::from("data"),
     }
 }
 

@@ -16,7 +16,7 @@ use super::repl;
 /// İlk boot'ta yeni ID oluşturulur ve kaydedilir.
 /// Sonraki boot'larda aynı ID kullanılır.
 fn persist_node_id(config: &mut zenith_infra::NodeConfig) {
-    let id_path = std::path::PathBuf::from("/data/raft-state/node-id");
+    let id_path = config.raft_dir().join("node-id");
 
     // Dizin yoksa oluştur.
     if let Some(parent) = id_path.parent() {

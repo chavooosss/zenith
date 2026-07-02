@@ -46,6 +46,16 @@ pub struct NodeConfigFile {
     /// Docker gibi broadcast'ın çalışmadığı ortamlar için.
     #[serde(default)]
     pub seed_peers: Vec<String>,
+    /// Kalıcı veri kök dizini (chunk'lar, raft state, kv, dosya metadata).
+    /// Ayarlanmazsa `data` (çalışma dizinine göreli). Docker'da `/data`.
+    /// Önceden bu yollar koda gömülüydü (`/data/...`) ve Docker dışında
+    /// dizin bulunamadığı için persistence sessizce devre dışı kalıyordu.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+}
+
+fn default_data_dir() -> PathBuf {
+    PathBuf::from("data")
 }
 
 fn default_bind_addr() -> IpAddr {
@@ -78,6 +88,34 @@ pub struct NodeConfig {
     pub jwt_secret: Option<String>,
     /// Seed peer adresleri (host:port).
     pub seed_peers: Vec<SocketAddr>,
+    /// Kalıcı veri kök dizini.
+    pub data_dir: PathBuf,
+}
+
+impl NodeConfig {
+    /// Chunk storage kök dizini (`<data_dir>/storage`).
+    #[must_use]
+    pub fn storage_dir(&self) -> PathBuf {
+        self.data_dir.join("storage")
+    }
+
+    /// Raft state dizini (`<data_dir>/raft-state`).
+    #[must_use]
+    pub fn raft_dir(&self) -> PathBuf {
+        self.data_dir.join("raft-state")
+    }
+
+    /// KV store veritabanı yolu (`<data_dir>/kv.db`).
+    #[must_use]
+    pub fn kv_db_path(&self) -> PathBuf {
+        self.data_dir.join("kv.db")
+    }
+
+    /// Dosya metadata veritabanı yolu (`<data_dir>/files.db`).
+    #[must_use]
+    pub fn files_db_path(&self) -> PathBuf {
+        self.data_dir.join("files.db")
+    }
 }
 
 impl NodeConfig {
@@ -163,6 +201,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             drain_timeout_ms: file.drain_timeout_ms,
             jwt_secret: file.jwt_secret,
             seed_peers,
+            data_dir: file.data_dir,
         })
     }
 }
