@@ -1,21 +1,31 @@
 # Zenith Grid OS
 
-Rust ile sıfırdan yazılmış dağıtık hesaplama platformu. Zenith, farklı cihazların CPU, RAM ve depolama kaynaklarını birleştirerek tek bir birleşik grid oluşturur — bir **dağıtık dijital organizma**.
+**Zaten sahip olduğun cihazları tek bir dayanıklı kişisel bulut'a dönüştür.** Zenith, eski laptop ve masaüstü bilgisayarlarının CPU, RAM ve depolamasını tek bir grid'de birleştirir: dosyalar erasure coding ile cihazlara dağılır — bir makine ölse hiçbir şey kaybolmaz — ve ağır işler en boştaki node'da çalışır.
 
-**277 test · 11 crate · ~30.000 satır Rust · 19 yerleşik fonksiyon · clippy temiz**
+**309 test · 11 crate · ~33.000 satır Rust · clippy temiz**
+
+```bash
+# 60 saniyelik kanıt — Docker gerekmez:
+./scripts/killer-demo.sh
+# 3 node'luk grid kurar, dosya yükler, bir node'u ÖLDÜRÜR,
+# 9 shard'dan 3'ünü diskten SİLER — ve dosyayı yine de
+# bit-perfect indirir, SHA-256 doğrulamalı.
+```
 
 ---
 
 ## Zenith Nedir?
 
-Zenith, herhangi bir makine koleksiyonunu — bulut sunucuları, ev bilgisayarları, Raspberry Pi'ler — birleşik bir hesaplama grid'ine dönüştüren eşler arası (P2P) dağıtık hesaplama platformudur. Node'lar birbirini otomatik keşfeder, Raft konsensüs ile lider seçer ve görevleri gerçek zamanlı yetenek ve tahminli gelecek yüke göre dağıtır.
+Zenith, herhangi bir makine koleksiyonunu — çekmecede tozlanan eski laptop'lar dahil — birleşik bir hesaplama ve depolama grid'ine dönüştüren eşler arası (P2P) dağıtık platformdur. Node'lar birbirini otomatik keşfeder, Raft konsensüs ile lider seçer ve görevleri gerçek zamanlı yetenek ve tahminli gelecek yüke göre dağıtır.
+
+Datacenter orkestratörlerinin (Kubernetes, Nomad) aksine Zenith, insanların evde gerçekten sahip olduğu makineler için tasarlandı: karışık işletim sistemleri ve mimariler, güvenilmez erişilebilirlik, NAT arkasındaki ev ağları. NAT traversal, peer itibar sistemi ve erasure-coded depolamanın sebebi bu — bir raf dolusu güvenilir sunucu varsayımı yok.
 
 ### Zenith'i Benzersiz Yapan Özellikler
 
 - **Sıfır Konfigürasyon Mesh Ağı** — STUN/UDP hole punching ile NAT traversal. Ev modeminin arkasındaki node'lar port yönlendirme olmadan global mesh'e katılır.
 - **Yapay Zeka Destekli Zamanlama** — Holt'un çift üstel düzleştirme algoritması ile node yükünü 5 dakika önceden tahmin eder. Veri, görev gelmeden *önce* hedef node'a kaydırılır.
 - **WASM Sandbox** — Güvenilmeyen iş yükleri wasmtime içinde CPU zaman limiti (10s) ve bellek sınırı (64MB) ile çalışır. Dosya sistemi ve ağ erişimi yok.
-- **Erasure Coding** — Reed-Solomon 5+4 kodlama. 9 parçadan 4'ünü kaybedin, yine de tam veriyi kurtarın.
+- **Erasure Coding** — Yüklenen her dosya Reed-Solomon RS(6,3) ile 9 shard'a bölünür (6 veri + 3 parite) ve node'lara dağılır. Herhangi 6 shard dosyayı kurtarır: node ölsün, shard silinsin — veri yaşar. Her indirmede SHA-256 bütünlük doğrulaması yapılır.
 - **Kriptografik Çitler** — HKDF türetilmiş fence token'ları, lider değişikliğinden sonra eski executor'ların sonuçları üzerine yazmasını engeller.
 
 ### Gelecek Vizyon
@@ -89,8 +99,9 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 
 ### Depolama
 - İçerik adresli chunk deposu (SHA-256 anahtarlı)
-- Reed-Solomon erasure coding (5 veri + 4 parite parçası)
-- Eşlere otomatik replikasyon
+- Reed-Solomon RS(6,3) erasure coding (6 veri + 3 parite shard'ı, herhangi 6'sı yeterli)
+- İndirmede shard'lar lokal store'dan veya peer'lardan toplanır (HTTP peer-fetch), decode edilir, SHA-256 doğrulanır
+- Eşlere otomatik shard replikasyonu
 - Dosya transfer protokolü (chunk gönder/al)
 
 ### Dağıtık Sistemler
@@ -116,6 +127,14 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 ---
 
 ## Hızlı Başlangıç
+
+### Killer Demo (önerilen ilk çalıştırma)
+
+Tek komut, Docker gerekmez. Localhost'ta 3 node'luk grid kurar, 2MB dosya yükler (9 shard'a erasure-code edilir), dosyayı yükleyen node'u öldürür, bir survivor'ın diskinden 3 shard siler ve dosyayı geri indirir — bit-perfect, SHA-256 doğrulamalı:
+
+```bash
+./scripts/killer-demo.sh
+```
 
 ### Tek Node
 

@@ -7,20 +7,30 @@
 [![Lines](https://img.shields.io/badge/lines-~33K%20Rust-informational.svg)]()
 [🇹🇷 Türkçe README](README.tr.md)
 
-A distributed computing platform written from scratch in Rust. Zenith merges CPU, RAM, and storage across multiple devices into a single unified grid.
+**Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
 
 **309 tests · 11 crates · ~33,000 lines of Rust · clippy clean**
+
+```bash
+# The 60-second proof — no Docker needed:
+./scripts/killer-demo.sh
+# Spins up a 3-node grid, uploads a file, KILLS a node,
+# DELETES 3 of 9 shards from disk — and still downloads
+# the file bit-perfect, SHA-256 verified.
+```
 
 ---
 
 ## What is Zenith?
 
-Zenith is a peer-to-peer distributed computing platform that turns any collection of machines into a unified compute grid. Nodes discover each other automatically, elect a leader via Raft consensus, and distribute tasks across the cluster based on real-time capability and predicted future load.
+Zenith is a peer-to-peer distributed computing platform that turns any collection of machines — including the mismatched ones gathering dust in a drawer — into a unified compute and storage grid. Nodes discover each other automatically, elect a leader via Raft consensus, and distribute tasks across the cluster based on real-time capability and predicted future load.
+
+Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the machines people actually have at home: heterogeneous OSes and architectures, flaky availability, NAT'd home networks. That's why it ships NAT traversal, a peer reputation system, and erasure-coded storage instead of assuming a rack of reliable servers.
 
 ### Key Features
 
 - **Raft Consensus** — Automatic leader election. If the leader crashes, remaining nodes elect a new one within seconds.
-- **Reed-Solomon Erasure Coding** — Data split into 9 chunks (5 data + 4 parity). Lose up to 4 chunks and still recover full data.
+- **Reed-Solomon Erasure Coding** — Every uploaded file is split into 9 shards (6 data + 3 parity), spread across nodes. Any 6 shards recover the file: lose a node, delete shards, the data survives — with SHA-256 integrity verification on every download.
 - **mTLS Mutual Authentication** — Every node-to-node connection is encrypted and authenticated. Dev mode auto-generates certificates.
 - **NAT Traversal** — STUN binding + UDP hole punching. Nodes behind home routers can join the mesh without port forwarding.
 - **AI-Driven Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead. Tasks are routed to the most capable node automatically.
@@ -97,8 +107,9 @@ Zenith is a peer-to-peer distributed computing platform that turns any collectio
 
 ### Storage
 - Content-addressed chunk store (SHA-256 keyed)
-- Reed-Solomon erasure coding (5 data + 4 parity shards)
-- Automatic replication to peers
+- Reed-Solomon RS(6,3) erasure coding — files split into 6 data + 3 parity shards, any 6 recover the file
+- Automatic shard replication to peers
+- Download gathers shards from local store or peers (HTTP peer-fetch), decodes, and verifies SHA-256
 - File upload up to 100MB
 - File metadata replicated via KV store (Raft consensus)
 
@@ -193,6 +204,14 @@ Tested on **2 physical machines over WiFi** (Ankara, Turkey — June 2026):
 ---
 
 ## Quick Start
+
+### The Killer Demo (recommended first run)
+
+One command, no Docker. Builds a 3-node grid on localhost, uploads a 2MB file (erasure-coded into 9 shards), kills the node that uploaded it, deletes 3 shards from a survivor's disk, and downloads the file back — bit-perfect, SHA-256 verified:
+
+```bash
+./scripts/killer-demo.sh
+```
 
 ### Single Node
 
