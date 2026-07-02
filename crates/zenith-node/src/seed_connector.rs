@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
-use zenith_core::NodeInfo;
+use zenith_core::{EventBus, NodeEvent, NodeInfo, PeerAddress};
 use zenith_net::{connect_and_get_info, PeerRegistry, WireTransport};
 
 /// Retry aralığı.
@@ -27,6 +27,7 @@ pub fn spawn_seed_connector(
     local_info: NodeInfo,
     peers: Arc<PeerRegistry>,
     transport: WireTransport,
+    events: EventBus,
     mut shutdown: watch::Receiver<bool>,
 ) {
     if seeds.is_empty() {
@@ -52,6 +53,19 @@ pub fn spawn_seed_connector(
                     Ok(remote_info) => {
                         let remote_id = remote_info.id;
                         peers.upsert(remote_info, addr).await;
+                        // UDP discovery ile aynı event — Raft peer watcher ve
+                        // ClusterRegistry bunu dinler. Bu olmadan seed'le gelen
+                        // peer'lar Raft'a hiç ulaşmaz (discovery yoksa her node
+                        // kendini tek-node cluster sanıp lider seçer).
+                        events
+                            .publish_typed(NodeEvent::PeerDiscovered {
+                                peer: PeerAddress {
+                                    node_id: remote_id,
+                                    addr,
+                                },
+                                at: zenith_core::now_epoch_millis(),
+                            })
+                            .ok();
                         info!(%addr, %remote_id, "seed peer bağlantısı kuruldu");
                         connected.push(addr);
                     }
