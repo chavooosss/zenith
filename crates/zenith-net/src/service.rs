@@ -48,7 +48,10 @@ impl NetworkConfig {
         security: Option<Arc<SecurityContext>>,
     ) -> Self {
         let discovery_bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, discovery_port));
-        let discovery_broadcast = SocketAddr::from((Ipv4Addr::BROADCAST, 5005));
+        // Broadcast hedefi node'un kendi discovery portudur: LAN'daki tüm
+        // node'lar aynı portu dinler varsayımı. Sabit :5005 kullanmak, farklı
+        // port kullanan kurulumlarda discovery'yi sessizce köreltiyordu.
+        let discovery_broadcast = SocketAddr::from((Ipv4Addr::BROADCAST, discovery_port));
 
         Self {
             listen_addr,

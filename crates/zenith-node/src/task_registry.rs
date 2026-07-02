@@ -96,28 +96,19 @@ impl TaskRegistry {
 
 /// Varsayılan built-in fonksiyonları kaydeder.
 pub async fn register_builtins(registry: &TaskRegistry) {
-    // ping → terminal benzeri ping çıktısı
+    // ping → canlılık kontrolü; girdi varsa yanıtta yankılanır.
+    // Gerçek ICMP/ağ ölçümü YAPMAZ — görev sisteminin uçtan uca çalıştığını
+    // kanıtlayan basit bir yanıttır. (Önceki sürüm sahte RTT istatistikleri
+    // üretiyordu — yanıltıcıydı, kaldırıldı.)
     registry
         .register("ping", |input| async move {
             let target = String::from_utf8_lossy(&input);
             let target = target.trim();
             if target.is_empty() {
-                return Ok(b"pong".to_vec());
+                Ok(b"pong".to_vec())
+            } else {
+                Ok(format!("pong {target}").into_bytes())
             }
-            // Terminal benzeri ping simülasyonu
-            let mut out = format!("PING {} — zenith grid network\n", target);
-            for i in 1..=4 {
-                let ms = 1.0 + (i as f64 * 0.7) + (i as f64 * 0.3);
-                out.push_str(&format!(
-                    "reply from {}: seq={} time={:.1}ms\n",
-                    target, i, ms
-                ));
-            }
-            out.push_str(&format!(
-                "\n--- {} ping statistics ---\n4 packets transmitted, 4 received, 0% loss\nrtt min/avg/max = 1.7/2.8/3.8 ms\n",
-                target
-            ));
-            Ok(out.into_bytes())
         })
         .await;
 
@@ -174,40 +165,46 @@ pub async fn register_builtins(registry: &TaskRegistry) {
         })
         .await;
 
-    // exec → shell komutu çalıştır, stdout döndür
-    // Güvenlik: trusted ortam için. Untrusted kod WASM sandbox gerektirir.
-    registry
-        .register("exec", |input| async move {
-            let cmd_str = String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
-            let cmd_str = cmd_str.trim();
-            if cmd_str.is_empty() {
-                return Err("boş komut".to_string());
-            }
-
-            // Shell komutu çalıştır — timeout execution lease tarafından kontrol edilir.
-            let output = tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(cmd_str)
-                .output()
-                .await
-                .map_err(|e| format!("exec error: {e}"))?;
-
-            if output.status.success() {
-                // stdout + stderr birleştir (max 1MB).
-                let mut result = output.stdout;
-                if !output.stderr.is_empty() {
-                    result.extend_from_slice(b"\n--- stderr ---\n");
-                    result.extend_from_slice(&output.stderr);
+    // exec → shell komutu çalıştır, stdout döndür — VARSAYILAN KAPALI.
+    // Ağdan gelen bir task'a tam shell vermek uzaktan kod çalıştırmadır (RCE)
+    // ve WASM sandbox güvenlik modelini geçersiz kılar. Yalnızca tamamen
+    // güvenilen, izole ortamlarda ZENITH_ENABLE_EXEC=1 ile açılmalı.
+    if std::env::var("ZENITH_ENABLE_EXEC").as_deref() == Ok("1") {
+        tracing::warn!("exec builtin AKTİF — ağdan gelen task'lar shell çalıştırabilir");
+        registry
+            .register("exec", |input| async move {
+                let cmd_str =
+                    String::from_utf8(input).map_err(|_| "input UTF-8 değil".to_string())?;
+                let cmd_str = cmd_str.trim();
+                if cmd_str.is_empty() {
+                    return Err("boş komut".to_string());
                 }
-                result.truncate(1_048_576); // 1MB limit
-                Ok(result)
-            } else {
-                let code = output.status.code().unwrap_or(-1);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(format!("exit code {code}: {stderr}"))
-            }
-        })
-        .await;
+
+                // Shell komutu çalıştır — timeout execution lease tarafından kontrol edilir.
+                let output = tokio::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(cmd_str)
+                    .output()
+                    .await
+                    .map_err(|e| format!("exec error: {e}"))?;
+
+                if output.status.success() {
+                    // stdout + stderr birleştir (max 1MB).
+                    let mut result = output.stdout;
+                    if !output.stderr.is_empty() {
+                        result.extend_from_slice(b"\n--- stderr ---\n");
+                        result.extend_from_slice(&output.stderr);
+                    }
+                    result.truncate(1_048_576); // 1MB limit
+                    Ok(result)
+                } else {
+                    let code = output.status.code().unwrap_or(-1);
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    Err(format!("exit code {code}: {stderr}"))
+                }
+            })
+            .await;
+    }
 
     // base64 → input'u base64 encode et
     registry
