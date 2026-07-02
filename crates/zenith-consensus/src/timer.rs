@@ -12,6 +12,11 @@ pub const ELECTION_TIMEOUT_MAX_MS: u64 = 800;
 /// Heartbeat aralığı — election timeout'tan küçük olmalı.
 pub const HEARTBEAT_INTERVAL_MS: u64 = 100;
 
+/// Bootstrap grace period (ms) — peer listesi boşken node bu süre boyunca
+/// kendini tek-node cluster sanıp lider seçmez. Seed bağlantısı (5s retry)
+/// ve UDP discovery (3s announce) için yeterli pay bırakır.
+pub const BOOTSTRAP_GRACE_MS: u64 = 10_000;
+
 /// Rastgele bir election timeout üretir.
 #[must_use]
 pub fn random_election_timeout() -> Duration {

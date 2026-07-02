@@ -105,8 +105,14 @@ impl NodeOrchestrator {
         let key_store = GridKeyStore::new();
         let key_distributor = Arc::new(KeyDistributor::new(node_id, Arc::clone(&key_store)));
 
-        let (raft_node, raft_handle, raft_cmd_rx) =
+        let (mut raft_node, raft_handle, raft_cmd_rx) =
             RaftNode::new(node_id, vec![], raft_msg_tx, raft_event_tx);
+        // Peer listesi seed/discovery ile sonradan dolar — grace period olmadan
+        // her node açılışta kendini tek-node cluster sanıp lider seçer
+        // (bootstrap split-brain, ZENITH-CONSENSUS-002).
+        raft_node.set_bootstrap_grace(std::time::Duration::from_millis(
+            zenith_consensus::BOOTSTRAP_GRACE_MS,
+        ));
 
         // Gelen TCP mesajlarını Raft + Key + Task + Load handler'larına yönlendir.
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());

@@ -15,5 +15,6 @@ pub use node::{ConsensusEvent, RaftCommand, RaftHandle, RaftNode};
 pub use state::Role;
 pub use storage::{FileRaftStorage, HardState, MemoryStorage, RaftStorage, SnapshotMeta};
 pub use timer::{
-    ElectionTimer, ELECTION_TIMEOUT_MAX_MS, ELECTION_TIMEOUT_MIN_MS, HEARTBEAT_INTERVAL_MS,
+    ElectionTimer, BOOTSTRAP_GRACE_MS, ELECTION_TIMEOUT_MAX_MS, ELECTION_TIMEOUT_MIN_MS,
+    HEARTBEAT_INTERVAL_MS,
 };

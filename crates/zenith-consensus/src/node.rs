@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch, Mutex};
-use tokio::time::{interval, Duration};
+use tokio::time::{interval, Duration, Instant};
 use tracing::{debug, info, warn};
 use zenith_core::NodeId;
 
@@ -129,6 +129,9 @@ pub struct RaftNode {
     shared_term: Arc<Mutex<u64>>,
     /// Persistent storage backend.
     storage: Box<dyn RaftStorage>,
+    /// Bootstrap grace deadline — peer listesi boşken bu ana kadar seçim
+    /// başlatılmaz. `None` = grace yok (tek-node anında lider olabilir).
+    bootstrap_deadline: Option<Instant>,
 }
 
 impl std::fmt::Debug for RaftNode {
@@ -188,9 +191,21 @@ impl RaftNode {
             shared_role,
             shared_term,
             storage,
+            bootstrap_deadline: None,
         };
 
         (node, handle, cmd_rx)
+    }
+
+    /// Bootstrap grace period ayarlar.
+    ///
+    /// Dinamik üyelikte (seed/discovery ile peer'lar açılıştan sonra öğrenilir)
+    /// her node ilk milisaniyelerde kendini tek-node cluster sanır ve quorum'suz
+    /// lider seçer — aynı term'de birden fazla lider doğar (bootstrap split-brain,
+    /// ZENITH-CONSENSUS-002). Grace period boyunca peer listesi boşsa seçim
+    /// ertelenir; süre dolduğunda hâlâ peer yoksa gerçek tek-node kabul edilir.
+    pub fn set_bootstrap_grace(&mut self, grace: Duration) {
+        self.bootstrap_deadline = Some(Instant::now() + grace);
     }
 
     /// Storage'dan hard state ve log'u yükleyerek node'u restore eder.
@@ -404,6 +419,21 @@ impl RaftNode {
             return;
         }
 
+        // Bu noktada term == current_term (daha yüksek term handle_message'da
+        // düşürüldü). Aynı term'de başka bir lider heartbeat gönderiyorsa —
+        // bootstrap split-brain (iki node quorum'suz self-elect olabilir) —
+        // lider/candidate rolünden geri çekil. `voted_for` korunur: aynı
+        // term'de ikinci oy verilmesi Raft güvenliğini bozar.
+        if self.role != Role::Follower && leader_id != self.id {
+            warn!(
+                id = %self.id,
+                other_leader = %leader_id,
+                term,
+                "aynı term'de başka lider tespit edildi — follower'a dönülüyor (split-brain onarımı)"
+            );
+            self.step_down().await;
+        }
+
         let leader_is_new = self.current_leader != Some(leader_id);
         self.current_leader = Some(leader_id);
 
@@ -485,6 +515,20 @@ impl RaftNode {
     }
 
     async fn start_election(&mut self) {
+        // Peer yokken grace period içindeysek seçim başlatma — seed/discovery'nin
+        // peer'ları getirmesini bekle. Term artırılmaz, rol değişmez.
+        if self.peers.is_empty() {
+            if let Some(deadline) = self.bootstrap_deadline {
+                if Instant::now() < deadline {
+                    debug!(
+                        id = %self.id,
+                        "peer yok — bootstrap grace period içinde, seçim erteleniyor"
+                    );
+                    return;
+                }
+            }
+        }
+
         self.persistent.current_term += 1;
         self.role = Role::Candidate;
         self.persistent.voted_for = Some(self.id);
@@ -526,6 +570,24 @@ impl RaftNode {
         })
         .await;
         self.send_heartbeats().await;
+    }
+
+    /// Term'i değiştirmeden lider/candidate rolünden follower'a döner.
+    ///
+    /// `become_follower`'dan farkı: `voted_for` sıfırlanmaz ve term artmaz —
+    /// aynı term içinde geri çekilme için güvenli tek yol budur.
+    async fn step_down(&mut self) {
+        let was_leader = self.role == Role::Leader;
+        self.role = Role::Follower;
+        self.leader_state = None;
+        self.votes_received.clear();
+
+        if was_leader {
+            self.emit(ConsensusEvent::LostLeadership {
+                term: self.persistent.current_term,
+            })
+            .await;
+        }
     }
 
     async fn become_follower(&mut self, term: u64) {
@@ -711,5 +773,133 @@ impl RaftNode {
             current_term: self.persistent.current_term,
             voted_for: self.persistent.voted_for,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_node(peers: Vec<NodeId>) -> (RaftNode, mpsc::Receiver<ConsensusEvent>) {
+        let (msg_tx, _msg_rx) = mpsc::channel(64);
+        let (event_tx, event_rx) = mpsc::channel(64);
+        let (node, _handle, _cmd_rx) = RaftNode::new(NodeId::new(), peers, msg_tx, event_tx);
+        (node, event_rx)
+    }
+
+    fn drain_events(rx: &mut mpsc::Receiver<ConsensusEvent>) -> Vec<ConsensusEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn bootstrap_grace_defers_election_without_peers() {
+        let (mut node, _events) = test_node(vec![]);
+        node.set_bootstrap_grace(Duration::from_secs(60));
+
+        node.start_election().await;
+
+        assert_eq!(node.role, Role::Follower);
+        assert_eq!(node.persistent.current_term, 0);
+    }
+
+    #[tokio::test]
+    async fn election_proceeds_after_grace_expires() {
+        let (mut node, mut events) = test_node(vec![]);
+        node.bootstrap_deadline = Some(Instant::now() - Duration::from_millis(1));
+
+        node.start_election().await;
+
+        assert_eq!(node.role, Role::Leader);
+        assert_eq!(node.persistent.current_term, 1);
+        assert!(drain_events(&mut events)
+            .iter()
+            .any(|e| matches!(e, ConsensusEvent::BecameLeader { term: 1 })));
+    }
+
+    #[tokio::test]
+    async fn no_grace_single_node_elects_immediately() {
+        let (mut node, _events) = test_node(vec![]);
+
+        node.start_election().await;
+
+        assert_eq!(node.role, Role::Leader);
+    }
+
+    #[tokio::test]
+    async fn grace_does_not_block_election_with_peers() {
+        let other = NodeId::new();
+        let (mut node, _events) = test_node(vec![other]);
+        node.set_bootstrap_grace(Duration::from_secs(60));
+
+        node.start_election().await;
+
+        // Peer varken grace uygulanmaz — normal candidate akışı.
+        assert_eq!(node.role, Role::Candidate);
+        assert_eq!(node.persistent.current_term, 1);
+    }
+
+    #[tokio::test]
+    async fn same_term_second_leader_steps_down() {
+        let other = NodeId::new();
+        let (mut node, mut events) = test_node(vec![other]);
+
+        // Bootstrap split-brain'i simüle et: node kendini term 1'de lider sanıyor.
+        node.persistent.current_term = 1;
+        node.persistent.voted_for = Some(node.id);
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&node.peers, 0));
+        let voted_before = node.persistent.voted_for;
+
+        // Aynı term'de başka bir liderden heartbeat gelir.
+        node.handle_message(
+            other,
+            RaftMessage::AppendEntries {
+                term: 1,
+                leader_id: other,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![],
+                leader_commit: 0,
+            },
+        )
+        .await;
+
+        assert_eq!(node.role, Role::Follower);
+        assert!(node.leader_state.is_none());
+        assert_eq!(node.current_leader, Some(other));
+        // Raft güvenliği: aynı term'de voted_for sıfırlanmamalı.
+        assert_eq!(node.persistent.voted_for, voted_before);
+        assert!(drain_events(&mut events)
+            .iter()
+            .any(|e| matches!(e, ConsensusEvent::LostLeadership { term: 1 })));
+    }
+
+    #[tokio::test]
+    async fn candidate_steps_down_on_same_term_leader() {
+        let other = NodeId::new();
+        let (mut node, _events) = test_node(vec![other]);
+
+        node.start_election().await; // term 1, candidate
+        assert_eq!(node.role, Role::Candidate);
+
+        node.handle_message(
+            other,
+            RaftMessage::AppendEntries {
+                term: 1,
+                leader_id: other,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![],
+                leader_commit: 0,
+            },
+        )
+        .await;
+
+        assert_eq!(node.role, Role::Follower);
+        assert_eq!(node.current_leader, Some(other));
     }
 }
