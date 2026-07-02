@@ -271,6 +271,22 @@ where
         "handshake complete"
     );
 
+    // Handshake'i handler'a ilet — gelen peer'ın registry'ye kaydı ve
+    // PeerDiscovered yayını burada tetiklenir. Bu olmadan PeerLost sonrası
+    // geri dönen bir node (UDP discovery'siz ortamda: seed/NAT) bir daha
+    // asla peer listesine giremiyordu → Raft election livelock.
+    if let Err(e) = handler
+        .handle(
+            peer,
+            WireMessage::Handshake {
+                info: peer_info.clone(),
+            },
+        )
+        .await
+    {
+        warn!(%peer, error = %e, "handshake handler hatası");
+    }
+
     loop {
         let message: WireMessage = read_frame(&mut reader).await?;
 

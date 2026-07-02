@@ -29,6 +29,10 @@ const MIN_STD_DEV_MS: f64 = 100.0;
 /// Varsayılan ilk inter-arrival tahmini (ms).
 const INITIAL_HEARTBEAT_INTERVAL_MS: f64 = 1000.0;
 
+/// Phi hesabı için gereken minimum inter-arrival örneği.
+/// Altındayken phi 0 döner (karar yok) — sabit timeout fallback devrede.
+const MIN_SAMPLES: usize = 5;
+
 /// Tek bir node için heartbeat istatistikleri.
 #[derive(Debug, Clone)]
 struct HeartbeatHistory {
@@ -72,9 +76,15 @@ impl HeartbeatHistory {
     }
 
     /// Standart sapma (ms).
+    ///
+    /// Taban ortalamayla orantılı (`mean * 0.25`, en az `MIN_STD_DEV_MS`):
+    /// sabit 100ms tabanla 5sn'lik heartbeat aralığında 1sn'lik jitter bile
+    /// phi'yi tavana fırlatıyordu (anında false-positive). Orantılı taban,
+    /// seyrek heartbeat akışlarında birkaç kaçan mesajı tolere eder.
     fn std_dev(&self) -> f64 {
+        let floor = MIN_STD_DEV_MS.max(self.mean() * 0.25);
         if self.intervals.len() < 2 {
-            return MIN_STD_DEV_MS;
+            return floor;
         }
         let mean = self.mean();
         let variance = self
@@ -83,7 +93,7 @@ impl HeartbeatHistory {
             .map(|x| (x - mean).powi(2))
             .sum::<f64>()
             / (self.intervals.len() - 1) as f64;
-        variance.sqrt().max(MIN_STD_DEV_MS)
+        variance.sqrt().max(floor)
     }
 
     /// Son heartbeat'ten bu yana geçen süre (ms).
@@ -96,6 +106,13 @@ impl HeartbeatHistory {
 
     /// Phi değerini hesapla.
     fn phi(&self) -> f64 {
+        // Yeterli örnek yokken karar verme — bootstrap'ta 1-2 mesajlık
+        // history varsayılan aralık tahminiyle (1sn) anında phi=16 üretip
+        // sağlıklı node'u ölü ilan ediyordu (canlıda gözlendi). Örnek
+        // birikene kadar 0 dön; sabit 120sn timeout fallback zaten devrede.
+        if self.intervals.len() < MIN_SAMPLES {
+            return 0.0;
+        }
         let elapsed = self.time_since_last();
         let mean = self.mean();
         let std_dev = self.std_dev();
@@ -310,5 +327,21 @@ mod tests {
         detector.heartbeat(n1);
         detector.heartbeat(n2);
         assert_eq!(detector.all_phi().len(), 2);
+    }
+
+    #[test]
+    fn few_samples_never_fail() {
+        // Bootstrap false-positive regresyonu: MIN_SAMPLES'tan az örnekle
+        // phi 0 kalmalı — 1-2 mesaj atmış node ne kadar sussa da phi
+        // yoluyla ölü ilan edilmemeli (canlıda gözlenen bug).
+        let mut detector = PhiDetector::new();
+        let id = NodeId::new();
+        for _ in 0..MIN_SAMPLES {
+            // MIN_SAMPLES heartbeat = MIN_SAMPLES-1 inter-arrival örneği —
+            // hâlâ eşiğin altında.
+            detector.heartbeat(id);
+        }
+        assert_eq!(detector.phi(id), 0.0);
+        assert!(!detector.is_failed(id));
     }
 }

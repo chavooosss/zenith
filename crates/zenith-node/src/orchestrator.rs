@@ -171,6 +171,12 @@ impl NodeOrchestrator {
         // Plugin manager — WASM plugin'lerini yönetir.
         let plugin_manager = zenith_system::PluginManager::new();
 
+        // Phi accrual failure detector — gelen mesajlarla beslenir
+        // (key_transport), heartbeat monitor phi eşiğini denetler.
+        let phi_detector = Arc::new(tokio::sync::RwLock::new(
+            zenith_system::PhiDetector::new(),
+        ));
+
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
             node_id,
             Arc::clone(&key_distributor),
@@ -184,6 +190,8 @@ impl NodeOrchestrator {
             Some(Arc::clone(&task_state_view)),
             Some(Arc::clone(&plugin_manager)),
             Some(Arc::clone(&storage)),
+            Some(Arc::clone(&phi_detector)),
+            Some(self.ctx.events().clone()),
         );
 
         // Node capability'sini tespit et — discovery announce'a eklenecek.
@@ -399,12 +407,14 @@ impl NodeOrchestrator {
             ));
         }
 
-        // Heartbeat Monitor — ölü peer'ları tespit edip PeerLost event'i yayar.
+        // Heartbeat Monitor — ölü peer'ları tespit edip PeerLost event'i yayar
+        // (phi accrual adaptif tespit + 120sn sabit timeout fallback).
         {
             let hb_peers = net_handle.service().peers();
+            let hb_phi = Arc::clone(&phi_detector);
             let hb_events = self.ctx.events().clone();
             let hb_shutdown = raft_shutdown_rx.clone();
-            tokio::spawn(run_heartbeat_monitor(hb_peers, hb_events, hb_shutdown));
+            tokio::spawn(run_heartbeat_monitor(hb_peers, hb_phi, hb_events, hb_shutdown));
         }
 
         // Load Broadcaster — her 5 saniyede yük bilgisi yayınlar.

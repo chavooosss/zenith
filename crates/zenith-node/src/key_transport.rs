@@ -99,6 +99,10 @@ pub struct ComposedKeyHandler {
     task_state_view: Option<Arc<zenith_system::TaskStateView>>,
     /// Chunk storage — gelen ChunkPush mesajlarını diske yazar.
     chunk_storage: Option<Arc<zenith_storage::ChunkManager>>,
+    /// Phi accrual failure detector — her gelen mesaj heartbeat sayılır.
+    phi: Option<Arc<tokio::sync::RwLock<zenith_system::PhiDetector>>>,
+    /// Event bus — inbound handshake'te PeerDiscovered yaymak için.
+    events: Option<zenith_core::EventBus>,
     inner: DefaultMessageHandler,
 }
 
@@ -118,6 +122,8 @@ impl ComposedKeyHandler {
         task_state_view: Option<Arc<zenith_system::TaskStateView>>,
         plugin_manager: Option<Arc<zenith_system::PluginManager>>,
         chunk_storage: Option<Arc<zenith_storage::ChunkManager>>,
+        phi: Option<Arc<tokio::sync::RwLock<zenith_system::PhiDetector>>>,
+        events: Option<zenith_core::EventBus>,
     ) -> Arc<Self> {
         let mut executor = TaskExecutor::new(local_id, Arc::clone(&peers), Arc::clone(&peer_conns));
         if let Some(tracker) = task_tracker {
@@ -140,6 +146,8 @@ impl ComposedKeyHandler {
             cluster_registry,
             task_state_view,
             chunk_storage,
+            phi,
+            events,
             inner: DefaultMessageHandler::new(),
         })
     }
@@ -162,10 +170,44 @@ impl MessageHandler for ComposedKeyHandler {
         };
         if let Some(node_id) = sender {
             self.peers.touch(node_id).await;
+            // Phi accrual: her gelen mesaj heartbeat sinyalidir.
+            if let Some(phi) = &self.phi {
+                phi.write().await.heartbeat(node_id);
+            }
         }
 
         match &message {
             WireMessage::RaftConsensus { .. } => self.raft.handle(peer, message).await,
+
+            // Inbound handshake — gelen peer'ı kaydet ve PeerDiscovered yay.
+            // PeerLost sonrası dönen node'un tek geri dönüş yolu bu (UDP
+            // discovery'siz ortamda). Zaten kayıtlıysa upsert zararsızdır.
+            WireMessage::Handshake { info } => {
+                if info.id == self.local_id {
+                    return Ok(());
+                }
+                // listen_addr 0.0.0.0 ise gözlenen IP + bildirilen port kullan.
+                let addr = if info.listen_addr.ip().is_unspecified() {
+                    std::net::SocketAddr::new(peer.ip(), info.listen_addr.port())
+                } else {
+                    info.listen_addr
+                };
+                let remote_id = info.id;
+                self.peers.upsert(info.clone(), addr).await;
+                if let Some(events) = &self.events {
+                    events
+                        .publish_typed(zenith_core::NodeEvent::PeerDiscovered {
+                            peer: zenith_core::PeerAddress {
+                                node_id: remote_id,
+                                addr,
+                            },
+                            at: zenith_core::now_epoch_millis(),
+                        })
+                        .ok();
+                }
+                debug!(%remote_id, %addr, "inbound handshake — peer kaydedildi");
+                Ok(())
+            }
 
             WireMessage::KeyRequest { from } => {
                 let from = *from;
