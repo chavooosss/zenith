@@ -2,7 +2,7 @@
 //!
 //! İki görev:
 //!
-//! **Leader tarafı** (`KeyRequestHandler`):
+//! **Leader tarafı** (`ComposedKeyHandler`):
 //!   - Gelen `WireMessage::KeyRequest`'i yakalar.
 //!   - `KeyDistributor::handle_key_request()` ile key'i alır.
 //!   - `WireMessage::KeyResponse` olarak geri gönderir.
@@ -17,102 +17,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use tracing::{debug, info, warn};
-use zenith_core::{NodeId, NodeInfo};
+use zenith_core::NodeId;
 use zenith_net::{
-    send_wire_message, DefaultMessageHandler, MessageHandler, PeerRegistry, WireMessage,
-    WireTransport,
+    DefaultMessageHandler, MessageHandler, PeerConnManager, PeerRegistry, WireMessage,
 };
 use zenith_security::{GridKey, GridKeyStore, KeyDistributor};
 
 use crate::consensus_transport::PeerRegistryExt;
-
-// ---------------------------------------------------------------------------
-// Leader tarafı — inbound handler
-// ---------------------------------------------------------------------------
-
-/// `KeyRequest` mesajlarını yakalar, key'i döner.
-/// Diğer mesaj tiplerini `DefaultMessageHandler`'a devreder.
-#[derive(Debug)]
-pub struct KeyRequestHandler {
-    distributor: Arc<KeyDistributor>,
-    local_id: NodeId,
-    node_info: NodeInfo,
-    peers: Arc<PeerRegistry>,
-    transport: WireTransport,
-    inner: DefaultMessageHandler,
-}
-
-impl KeyRequestHandler {
-    #[must_use]
-    pub fn new(
-        distributor: Arc<KeyDistributor>,
-        local_id: NodeId,
-        node_info: NodeInfo,
-        peers: Arc<PeerRegistry>,
-        transport: WireTransport,
-    ) -> Self {
-        Self {
-            distributor,
-            local_id,
-            node_info,
-            peers,
-            transport,
-            inner: DefaultMessageHandler::new(),
-        }
-    }
-
-    pub fn into_arc(self) -> Arc<Self> {
-        Arc::new(self)
-    }
-}
-
-#[async_trait]
-impl MessageHandler for KeyRequestHandler {
-    async fn handle(&self, peer: SocketAddr, message: WireMessage) -> zenith_core::Result<()> {
-        match message {
-            WireMessage::KeyRequest { from } => {
-                debug!(%peer, %from, "grid key isteği alındı");
-
-                let Some(key) = self.distributor.handle_key_request(from).await else {
-                    warn!(%peer, %from, "key isteği karşılanamadı — key henüz yok");
-                    return Ok(());
-                };
-
-                // Hedef adresini bul.
-                let Some(target_addr) = self.peers.get_addr(from).await else {
-                    warn!(%peer, %from, "key requester peer registry'de yok");
-                    return Ok(());
-                };
-
-                let response = WireMessage::KeyResponse {
-                    from: self.local_id,
-                    key_bytes: key.to_vec(),
-                };
-
-                let ni = self.node_info.clone();
-                let transport = self.transport.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = send_wire_message(target_addr, ni, response, &transport).await {
-                        warn!(%from, error = %e, "key response gönderilemedi");
-                    } else {
-                        info!(%from, "grid key gönderildi");
-                    }
-                });
-
-                Ok(())
-            }
-
-            WireMessage::KeyResponse { from, key_bytes: _ } => {
-                // Bu handler leader'da çalışır; follower key_receiver'da handle eder.
-                // Leader'a da KeyResponse gelebilir (restart senaryosu) — yok say.
-                debug!(%peer, %from, "leader'a key response geldi (görmezden gelindi)");
-                Ok(())
-            }
-
-            other => self.inner.handle(peer, other).await,
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Follower tarafı — key alma görevi
@@ -125,10 +36,9 @@ impl MessageHandler for KeyRequestHandler {
 pub async fn request_grid_key(
     local_id: NodeId,
     leader_id: NodeId,
-    node_info: NodeInfo,
     peers: Arc<PeerRegistry>,
     store: Arc<GridKeyStore>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
 ) {
     // Zaten key var mı?
     if store.has_key().await {
@@ -148,15 +58,16 @@ pub async fn request_grid_key(
     for attempt in 1..=3u32 {
         debug!(%local_id, %leader_id, attempt, "grid key isteği gönderiliyor");
 
-        match send_wire_message(leader_addr, node_info.clone(), request.clone(), &transport).await {
+        match peer_conns.send(leader_addr, &request).await {
             Ok(()) => {
                 info!(%local_id, %leader_id, "grid key isteği gönderildi");
-                // Response `KeyResponseHandler` tarafından yakalanır —
+                // Response `ComposedKeyHandler` tarafından yakalanır —
                 // burada sadece isteği gönderiyoruz.
                 return;
             }
             Err(e) => {
                 warn!(%local_id, %leader_id, attempt, error = %e, "key isteği gönderilemedi");
+                peer_conns.evict(leader_addr).await;
                 if attempt < 3 {
                     tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
                 }
@@ -165,57 +76,6 @@ pub async fn request_grid_key(
     }
 
     warn!(%local_id, %leader_id, "3 denemede key isteği başarısız");
-}
-
-// ---------------------------------------------------------------------------
-// Inbound KeyResponse handler — follower tarafı
-// ---------------------------------------------------------------------------
-
-/// Gelen `KeyResponse`'u yakalar ve `GridKeyStore`'a yazar.
-///
-/// `KeyRequestHandler` ile birleştirilebilir ama ayrı tutmak
-/// leader/follower sorumluluklarını net ayırır.
-#[derive(Debug)]
-pub struct KeyResponseHandler {
-    store: Arc<GridKeyStore>,
-    local_id: NodeId,
-    inner: DefaultMessageHandler,
-}
-
-impl KeyResponseHandler {
-    #[must_use]
-    pub fn new(local_id: NodeId, store: Arc<GridKeyStore>) -> Arc<Self> {
-        Arc::new(Self {
-            store,
-            local_id,
-            inner: DefaultMessageHandler::new(),
-        })
-    }
-}
-
-#[async_trait]
-impl MessageHandler for KeyResponseHandler {
-    async fn handle(&self, peer: SocketAddr, message: WireMessage) -> zenith_core::Result<()> {
-        match message {
-            WireMessage::KeyResponse { from, key_bytes } => {
-                match GridKey::from_vec(key_bytes) {
-                    Ok(key) => {
-                        self.store.receive_key(key).await;
-                        info!(
-                            id = %self.local_id,
-                            %from,
-                            "grid key alındı ve kaydedildi"
-                        );
-                    }
-                    Err(e) => {
-                        warn!(id = %self.local_id, %from, error = %e, "geçersiz key bytes");
-                    }
-                }
-                Ok(())
-            }
-            other => self.inner.handle(peer, other).await,
-        }
-    }
 }
 
 use crate::consensus_transport::RaftMessageHandler;
@@ -231,9 +91,8 @@ pub struct ComposedKeyHandler {
     distributor: Arc<KeyDistributor>,
     store: Arc<GridKeyStore>,
     local_id: NodeId,
-    node_info: NodeInfo,
     peers: Arc<PeerRegistry>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     raft: RaftMessageHandler,
     executor: TaskExecutor,
     cluster_registry: Option<Arc<zenith_system::ClusterRegistry>>,
@@ -248,11 +107,10 @@ impl ComposedKeyHandler {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         local_id: NodeId,
-        node_info: NodeInfo,
         distributor: Arc<KeyDistributor>,
         store: Arc<GridKeyStore>,
         peers: Arc<PeerRegistry>,
-        transport: WireTransport,
+        peer_conns: Arc<PeerConnManager>,
         raft_handle: zenith_consensus::RaftHandle,
         task_tracker: Option<Arc<zenith_system::TaskTracker>>,
         cluster_registry: Option<Arc<zenith_system::ClusterRegistry>>,
@@ -261,12 +119,7 @@ impl ComposedKeyHandler {
         plugin_manager: Option<Arc<zenith_system::PluginManager>>,
         chunk_storage: Option<Arc<zenith_storage::ChunkManager>>,
     ) -> Arc<Self> {
-        let mut executor = TaskExecutor::new(
-            local_id,
-            node_info.clone(),
-            Arc::clone(&peers),
-            transport.clone(),
-        );
+        let mut executor = TaskExecutor::new(local_id, Arc::clone(&peers), Arc::clone(&peer_conns));
         if let Some(tracker) = task_tracker {
             executor = executor.with_tracker(tracker);
         }
@@ -280,9 +133,8 @@ impl ComposedKeyHandler {
             distributor,
             store,
             local_id,
-            node_info,
             peers,
-            transport,
+            peer_conns,
             raft: RaftMessageHandler::new(raft_handle),
             executor,
             cluster_registry,
@@ -329,11 +181,11 @@ impl MessageHandler for ComposedKeyHandler {
                     from: self.local_id,
                     key_bytes: key.to_vec(),
                 };
-                let ni = self.node_info.clone();
-                let t = self.transport.clone();
+                let pc = Arc::clone(&self.peer_conns);
                 tokio::spawn(async move {
-                    if let Err(e) = send_wire_message(addr, ni, response, &t).await {
+                    if let Err(e) = pc.send(addr, &response).await {
                         warn!(%from, error = %e, "key response gönderilemedi");
+                        pc.evict(addr).await;
                     }
                 });
                 Ok(())
@@ -425,13 +277,10 @@ impl MessageHandler for ComposedKeyHandler {
                             tasks: sync_tasks,
                         };
                         if let Some(peer_entry) = self.peers.get(*from).await {
-                            let _ = zenith_net::send_wire_message(
-                                peer_entry.addr,
-                                self.node_info.clone(),
-                                msg,
-                                &self.transport,
-                            )
-                            .await;
+                            if let Err(e) = self.peer_conns.send(peer_entry.addr, &msg).await {
+                                debug!(%from, error = %e, "anti-entropy sync gönderilemedi");
+                                self.peer_conns.evict(peer_entry.addr).await;
+                            }
                         }
                     }
                 }

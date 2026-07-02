@@ -142,11 +142,10 @@ impl NodeOrchestrator {
 
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
             node_id,
-            self.ctx.node_info(),
             Arc::clone(&key_distributor),
             Arc::clone(&key_store),
             Arc::clone(&shared_peers),
-            transport.clone(),
+            Arc::clone(&peer_conns),
             raft_handle.clone(),
             Some(Arc::clone(&task_tracker)),
             Some(Arc::clone(&cluster_registry)),
@@ -252,8 +251,7 @@ impl NodeOrchestrator {
             let key_dist = Arc::clone(&key_distributor);
             let key_st = Arc::clone(&key_store);
             let peers_clone = Arc::clone(&peers);
-            let node_info = self.ctx.node_info();
-            let transport_clone = transport.clone();
+            let key_peer_conns = Arc::clone(&peer_conns);
             let mut event_rx = raft_event_broadcast.subscribe();
             let mut consensus_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(async move {
@@ -276,11 +274,10 @@ impl NodeOrchestrator {
                                     if leader_id != node_id && !key_st.has_key().await {
                                         info!(%leader_id, term, "lider bulundu — key isteği gönderiliyor");
                                         let st = Arc::clone(&key_st);
-                                        let pc = Arc::clone(&peers_clone);
-                                        let ni = node_info.clone();
-                                        let tc = transport_clone.clone();
+                                        let pr = Arc::clone(&peers_clone);
+                                        let pc = Arc::clone(&key_peer_conns);
                                         tokio::spawn(async move {
-                                            request_grid_key(node_id, leader_id, ni, pc, st, tc).await;
+                                            request_grid_key(node_id, leader_id, pr, st, pc).await;
                                         });
                                     }
                                 }
@@ -373,16 +370,13 @@ impl NodeOrchestrator {
         // Load Broadcaster — her 5 saniyede yük bilgisi yayınlar.
         {
             let lb_peers = net_handle.service().peers();
-            let lb_info = self.ctx.node_info();
-            let lb_transport = transport.clone();
             let lb_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(run_load_broadcaster(
                 node_id,
-                lb_info,
                 Arc::clone(&metrics),
                 lb_peers,
                 Arc::clone(&cluster_registry),
-                lb_transport,
+                Arc::clone(&peer_conns),
                 lb_shutdown,
             ));
         }
@@ -394,15 +388,12 @@ impl NodeOrchestrator {
         // Reactive State Gossip — task state değiştiğinde anında peer'lara push.
         {
             let sg_peers = net_handle.service().peers();
-            let sg_info = self.ctx.node_info();
-            let sg_transport = transport.clone();
             let sg_shutdown = raft_shutdown_rx.clone();
             let sg_rx = task_tracker.subscribe_changes();
             tokio::spawn(run_state_gossip(
                 node_id,
-                sg_info,
                 sg_peers,
-                sg_transport,
+                Arc::clone(&peer_conns),
                 Arc::clone(&task_state_view),
                 sg_rx,
                 sg_shutdown,
@@ -420,14 +411,11 @@ impl NodeOrchestrator {
         // Anti-entropy — periyodik digest karşılaştırma ile consistency.
         {
             let ae_peers = Arc::clone(&peers);
-            let ae_info = self.ctx.node_info();
-            let ae_transport = transport.clone();
             let ae_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(crate::anti_entropy::run_anti_entropy(
                 node_id,
-                ae_info,
                 ae_peers,
-                ae_transport,
+                Arc::clone(&peer_conns),
                 Arc::clone(&task_state_view),
                 ae_shutdown,
             ));
@@ -441,7 +429,6 @@ impl NodeOrchestrator {
             let disp_peers = net_handle.service().peers();
             let disp_handler = Arc::clone(&combined_handler);
             let disp_info = self.ctx.node_info();
-            let disp_transport = transport.clone();
             let disp_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(run_task_dispatcher(
                 disp_queue,
@@ -450,7 +437,7 @@ impl NodeOrchestrator {
                 disp_peers,
                 disp_handler,
                 disp_info,
-                disp_transport,
+                Arc::clone(&peer_conns),
                 Arc::clone(&key_store),
                 disp_shutdown,
             ));

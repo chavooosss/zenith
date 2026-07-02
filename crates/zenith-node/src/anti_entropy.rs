@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tracing::{debug, info};
-use zenith_core::{NodeId, NodeInfo};
-use zenith_net::{send_wire_message, PeerRegistry, WireMessage, WireTransport};
+use zenith_core::NodeId;
+use zenith_net::{PeerConnManager, PeerRegistry, WireMessage};
 use zenith_system::TaskStateView;
 
 /// Anti-entropy periyodu.
@@ -20,9 +20,8 @@ const ANTI_ENTROPY_INTERVAL: Duration = Duration::from_secs(15);
 /// Periyodik anti-entropy loop başlatır.
 pub async fn run_anti_entropy(
     local_id: NodeId,
-    node_info: NodeInfo,
     peers: Arc<PeerRegistry>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     local_view: Arc<TaskStateView>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -71,13 +70,13 @@ pub async fn run_anti_entropy(
                         continue;
                     }
                     let addr = peer.addr;
-                    let ni = node_info.clone();
-                    let t = transport.clone();
+                    let pc = Arc::clone(&peer_conns);
                     let m = msg.clone();
 
                     tokio::spawn(async move {
-                        if let Err(e) = send_wire_message(addr, ni, m, &t).await {
+                        if let Err(e) = pc.send(addr, &m).await {
                             debug!(peer = %addr, %e, "anti-entropy digest gönderilemedi");
+                            pc.evict(addr).await;
                         }
                     });
                 }

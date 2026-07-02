@@ -18,10 +18,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tracing::{debug, info, warn};
-use zenith_core::{NodeId, NodeInfo, Task, TaskResult};
+use zenith_core::{NodeId, Task, TaskResult};
 use zenith_net::{
-    send_wire_message, DefaultMessageHandler, MessageHandler, PeerRegistry, WireMessage,
-    WireTransport,
+    DefaultMessageHandler, MessageHandler, PeerConnManager, PeerRegistry, WireMessage,
 };
 use zenith_system::TaskTracker;
 
@@ -35,9 +34,8 @@ use crate::consensus_transport::PeerRegistryExt;
 #[derive(Debug)]
 pub struct TaskExecutor {
     local_id: NodeId,
-    node_info: NodeInfo,
     peers: Arc<PeerRegistry>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     tracker: Option<Arc<TaskTracker>>,
     registry: Option<Arc<crate::task_registry::TaskRegistry>>,
     plugin_manager: Option<Arc<zenith_system::PluginManager>>,
@@ -48,15 +46,13 @@ impl TaskExecutor {
     #[must_use]
     pub fn new(
         local_id: NodeId,
-        node_info: NodeInfo,
         peers: Arc<PeerRegistry>,
-        transport: WireTransport,
+        peer_conns: Arc<PeerConnManager>,
     ) -> Self {
         Self {
             local_id,
-            node_info,
             peers,
-            transport,
+            peer_conns,
             tracker: None,
             registry: None,
             plugin_manager: None,
@@ -106,9 +102,8 @@ impl MessageHandler for TaskExecutor {
                 );
 
                 let local_id = self.local_id;
-                let node_info = self.node_info.clone();
                 let peers = Arc::clone(&self.peers);
-                let transport = self.transport.clone();
+                let peer_conns = Arc::clone(&self.peer_conns);
                 let tracker = self.tracker.clone();
                 let registry = self.registry.clone();
                 let plugin_manager = self.plugin_manager.clone();
@@ -119,9 +114,8 @@ impl MessageHandler for TaskExecutor {
                         local_id,
                         task,
                         origin,
-                        node_info,
                         peers,
-                        transport,
+                        peer_conns,
                         tracker,
                         registry,
                         plugin_manager,
@@ -165,9 +159,8 @@ async fn execute_task(
     local_id: NodeId,
     task: Task,
     origin: NodeId,
-    node_info: NodeInfo,
     peers: Arc<PeerRegistry>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     tracker: Option<Arc<TaskTracker>>,
     registry: Option<Arc<crate::task_registry::TaskRegistry>>,
     plugin_manager: Option<Arc<zenith_system::PluginManager>>,
@@ -259,8 +252,9 @@ async fn execute_task(
     );
 
     let msg = WireMessage::TaskResultMsg { result };
-    if let Err(e) = send_wire_message(origin_addr, node_info, msg, &transport).await {
+    if let Err(e) = peer_conns.send(origin_addr, &msg).await {
         warn!(task_id = %task_id, error = %e, "task sonucu gönderilemedi");
+        peer_conns.evict(origin_addr).await;
     }
 }
 

@@ -8,17 +8,16 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, watch};
 use tracing::{debug, info};
-use zenith_core::{NodeId, NodeInfo};
-use zenith_net::{send_wire_message, PeerRegistry, WireMessage, WireTransport};
+use zenith_core::NodeId;
+use zenith_net::{PeerConnManager, PeerRegistry, WireMessage};
 use zenith_system::{TaskStateChange, TaskStateView};
 
 /// Reactive gossip çalıştırır — TaskTracker'dan state change dinler,
 /// lokal CRDT view'a merge eder ve anında tüm peer'lara push eder.
 pub async fn run_state_gossip(
     local_id: NodeId,
-    node_info: NodeInfo,
     peers: Arc<PeerRegistry>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     local_view: Arc<TaskStateView>,
     mut state_rx: broadcast::Receiver<TaskStateChange>,
     mut shutdown: watch::Receiver<bool>,
@@ -50,9 +49,8 @@ pub async fn run_state_gossip(
                         // Sonra tüm peer'lara push et.
                         broadcast_state_change(
                             local_id,
-                            &node_info,
                             &peers,
-                            &transport,
+                            &peer_conns,
                             sc,
                         ).await;
                     }
@@ -71,9 +69,8 @@ pub async fn run_state_gossip(
 
 async fn broadcast_state_change(
     local_id: NodeId,
-    node_info: &NodeInfo,
     peers: &PeerRegistry,
-    transport: &WireTransport,
+    peer_conns: &Arc<PeerConnManager>,
     change: TaskStateChange,
 ) {
     let peer_list = peers.list().await;
@@ -99,13 +96,13 @@ async fn broadcast_state_change(
 
     for peer in &peer_list {
         let addr = peer.addr;
-        let ni = node_info.clone();
-        let t = transport.clone();
+        let pc = Arc::clone(peer_conns);
         let m = msg.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = send_wire_message(addr, ni, m, &t).await {
+            if let Err(e) = pc.send(addr, &m).await {
                 debug!(peer = %addr, error = %e, "gossip push başarısız");
+                pc.evict(addr).await;
             }
         });
     }

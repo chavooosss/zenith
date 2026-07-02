@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use zenith_core::NodeInfo;
-use zenith_net::{send_wire_message, MessageHandler, PeerRegistry, WireMessage, WireTransport};
+use zenith_net::{MessageHandler, PeerConnManager, PeerRegistry, WireMessage};
 use zenith_security::GridKeyStore;
 use zenith_system::{TaskQueue, TaskScheduler, TaskTracker};
 
@@ -30,7 +30,7 @@ pub async fn run_task_dispatcher(
     peers: Arc<PeerRegistry>,
     handler: Arc<dyn MessageHandler>,
     node_info: NodeInfo,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     key_store: Arc<GridKeyStore>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -46,7 +46,7 @@ pub async fn run_task_dispatcher(
                 }
             }
             _ = tokio::time::sleep(POLL_INTERVAL) => {
-                dispatch_pending(&queue, &scheduler, &tracker, &peers, Some(&handler), &node_info, &transport, &key_store).await;
+                dispatch_pending(&queue, &scheduler, &tracker, &peers, Some(&handler), &node_info, &peer_conns, &key_store).await;
             }
         }
     }
@@ -59,7 +59,7 @@ async fn dispatch_pending(
     peers: &PeerRegistry,
     handler: Option<&Arc<dyn MessageHandler>>,
     node_info: &NodeInfo,
-    transport: &WireTransport,
+    peer_conns: &Arc<PeerConnManager>,
     key_store: &GridKeyStore,
 ) {
     // Kuyruktan tüm bekleyen task'ları işle.
@@ -130,12 +130,11 @@ async fn dispatch_pending(
             fence_token,
         };
 
-        let ni = node_info.clone();
-        let t = transport.clone();
+        let pc = Arc::clone(peer_conns);
         let tracker_clone = tracker.clone();
 
         tokio::spawn(async move {
-            match send_wire_message(addr, ni, msg, &t).await {
+            match pc.send(addr, &msg).await {
                 Ok(()) => {
                     info!(
                         task_id = %task_id,
@@ -150,6 +149,7 @@ async fn dispatch_pending(
                         error = %e,
                         "task gönderilemedi"
                     );
+                    pc.evict(addr).await;
                     // Başarısızlığı tracker'a yaz.
                     tracker_clone
                         .record_result(zenith_core::TaskResult::failure(

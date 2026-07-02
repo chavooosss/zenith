@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tracing::debug;
-use zenith_core::{NodeId, NodeInfo, NodeLoad};
-use zenith_net::{send_wire_message, PeerRegistry, WireMessage, WireTransport};
+use zenith_core::{NodeId, NodeLoad};
+use zenith_net::{PeerConnManager, PeerRegistry, WireMessage};
 use zenith_system::{measure_cpu_percent, measure_ram_used_mb, ClusterRegistry, SystemMetrics};
 
 /// Broadcast aralığı — her 5 saniyede yük bilgisi gönderilir.
@@ -19,11 +19,10 @@ const BROADCAST_INTERVAL: Duration = Duration::from_secs(5);
 /// Periyodik yük broadcast'ı çalıştırır.
 pub async fn run_load_broadcaster(
     local_id: NodeId,
-    node_info: NodeInfo,
     metrics: Arc<SystemMetrics>,
     peers: Arc<PeerRegistry>,
     cluster_registry: Arc<ClusterRegistry>,
-    transport: WireTransport,
+    peer_conns: Arc<PeerConnManager>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     debug!("load broadcaster başlatıldı");
@@ -40,11 +39,10 @@ pub async fn run_load_broadcaster(
             _ = tokio::time::sleep(BROADCAST_INTERVAL) => {
                 broadcast_load(
                     local_id,
-                    &node_info,
                     &metrics,
                     &peers,
                     &cluster_registry,
-                    &transport,
+                    &peer_conns,
                 ).await;
             }
         }
@@ -53,11 +51,10 @@ pub async fn run_load_broadcaster(
 
 async fn broadcast_load(
     local_id: NodeId,
-    node_info: &NodeInfo,
     metrics: &SystemMetrics,
     peers: &PeerRegistry,
     cluster_registry: &ClusterRegistry,
-    transport: &WireTransport,
+    peer_conns: &Arc<PeerConnManager>,
 ) {
     let snap = metrics.snapshot();
 
@@ -85,13 +82,13 @@ async fn broadcast_load(
 
     for peer in &peer_list {
         let addr = peer.addr;
-        let ni = node_info.clone();
-        let t = transport.clone();
+        let pc = Arc::clone(peer_conns);
         let m = msg.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = send_wire_message(addr, ni, m, &t).await {
+            if let Err(e) = pc.send(addr, &m).await {
                 debug!(peer = %addr, error = %e, "load broadcast gönderilemedi");
+                pc.evict(addr).await;
             }
         });
     }
