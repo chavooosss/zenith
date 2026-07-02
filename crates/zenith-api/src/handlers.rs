@@ -632,6 +632,7 @@ pub async fn kv_get(
 pub async fn kv_put(
     State(state): State<ApiState>,
     axum::extract::Path(key): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
     let Some(store) = state.kv_store() else {
@@ -681,14 +682,29 @@ pub async fn kv_put(
             }
             Json(serde_json::json!({"status": "ok", "key": key, "replicated": state.raft_handle().is_some()})).into_response()
         }
-        Err(KvProposeError::NotLeader) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "not the leader — retry against the cluster leader",
-                "hint": "use GET /v1/cluster to find the current leader"
-            })),
-        )
-            .into_response(),
+        Err(KvProposeError::NotLeader) => {
+            // Lider değiliz — istek zaten forward edilmediyse lidere forward et.
+            if !headers.contains_key(KV_FORWARD_GUARD) {
+                if let Some(resp) = forward_kv_to_peers(
+                    &state,
+                    reqwest::Method::PUT,
+                    &key,
+                    Some(body.to_vec()),
+                )
+                .await
+                {
+                    return resp;
+                }
+            }
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error": "not the leader — retry against the cluster leader",
+                    "hint": "use GET /v1/cluster to find the current leader"
+                })),
+            )
+                .into_response()
+        }
         Err(KvProposeError::Timeout) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
@@ -709,6 +725,7 @@ pub async fn kv_put(
 pub async fn kv_delete(
     State(state): State<ApiState>,
     axum::extract::Path(key): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     let Some(store) = state.kv_store() else {
         return (
@@ -742,13 +759,22 @@ pub async fn kv_delete(
             }
             Json(serde_json::json!({"status": "ok", "deleted": key})).into_response()
         }
-        Err(KvProposeError::NotLeader) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "not the leader — retry against the cluster leader"
-            })),
-        )
-            .into_response(),
+        Err(KvProposeError::NotLeader) => {
+            if !headers.contains_key(KV_FORWARD_GUARD) {
+                if let Some(resp) =
+                    forward_kv_to_peers(&state, reqwest::Method::DELETE, &key, None).await
+                {
+                    return resp;
+                }
+            }
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error": "not the leader — retry against the cluster leader"
+                })),
+            )
+                .into_response()
+        }
         Err(KvProposeError::Timeout) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
@@ -771,6 +797,52 @@ enum KvProposeError {
     NotLeader,
     Timeout,
     Internal(String),
+}
+
+/// Forward döngüsü koruması: bu header'ı taşıyan istek tekrar forward edilmez.
+const KV_FORWARD_GUARD: &str = "x-zenith-kv-forwarded";
+
+/// NotLeader durumunda KV komutunu peer'lara forward et — biri liderdir.
+/// Follower peer'lar 503 döner ve (guard header sayesinde) kendileri forward
+/// etmez; lider kabul eder. Başarılı olan ilk peer'ın cevabı aynen döndürülür.
+async fn forward_kv_to_peers(
+    state: &ApiState,
+    method: reqwest::Method,
+    key: &str,
+    body: Option<Vec<u8>>,
+) -> Option<axum::response::Response> {
+    let peers = state.peer_registry()?;
+    let secret = state.jwt_secret()?;
+    let tok = crate::auth::generate_token("internal", vec!["admin".into()], 300, &secret).ok()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    for peer in peers.list().await {
+        let url = format!(
+            "http://{}:{}/v1/kv/{}",
+            peer.addr.ip(),
+            peer.info.api_port,
+            key
+        );
+        let mut req = client
+            .request(method.clone(), &url)
+            .bearer_auth(&tok)
+            .header(KV_FORWARD_GUARD, "1");
+        if let Some(b) = &body {
+            req = req.body(b.clone());
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                tracing::info!(key = %key, peer = %peer.addr.ip(), "kv komutu lidere forward edildi");
+                let bytes = resp.bytes().await.unwrap_or_default();
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                return Some(Json(json).into_response());
+            }
+            _ => continue,
+        }
+    }
+    None
 }
 
 /// KvCommand'i Raft'a propose et — wire format: [tag][bincode payload].
