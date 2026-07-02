@@ -116,8 +116,24 @@ impl NodeOrchestrator {
         let key_store = GridKeyStore::new();
         let key_distributor = Arc::new(KeyDistributor::new(node_id, Arc::clone(&key_store)));
 
+        // Kalıcı Raft storage — term/vote/log restart'ı atlatır (çifte oy ve
+        // log kaybı önlenir). Açılamazsa in-memory'ye düşer (eski davranış).
+        let raft_storage: Box<dyn zenith_consensus::RaftStorage> =
+            match zenith_consensus::FileRaftStorage::open(raft_dir.join("consensus")).await {
+                Ok(s) => {
+                    info!(%node_id, dir = %raft_dir.join("consensus").display(), "kalıcı raft storage açıldı");
+                    Box::new(s)
+                }
+                Err(e) => {
+                    warn!(error = %e, "kalıcı raft storage açılamadı — in-memory kullanılıyor");
+                    Box::new(zenith_consensus::MemoryStorage::new())
+                }
+            };
         let (mut raft_node, raft_handle, raft_cmd_rx) =
-            RaftNode::new(node_id, vec![], raft_msg_tx, raft_event_tx);
+            RaftNode::with_storage(node_id, vec![], raft_msg_tx, raft_event_tx, raft_storage);
+        if let Err(e) = raft_node.restore_from_storage().await {
+            warn!(error = %e, "raft state restore edilemedi — sıfırdan başlanıyor");
+        }
         // Peer listesi seed/discovery ile sonradan dolar — grace period olmadan
         // her node açılışta kendini tek-node cluster sanıp lider seçer
         // (bootstrap split-brain, ZENITH-CONSENSUS-002).
