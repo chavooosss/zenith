@@ -913,7 +913,10 @@ pub async fn upload_file(
                             let peer_list = peers.list().await;
                             for peer in &peer_list {
                                 let peer_ip = peer.addr.ip();
-                                let api_url = format!("http://{}:8080/v1/kv/{}", peer_ip, meta_key);
+                                let api_url = format!(
+                                    "http://{}:{}/v1/kv/{}",
+                                    peer_ip, peer.info.api_port, meta_key
+                                );
                                 use crate::auth::generate_token;
                                 let tok = match generate_token(
                                     "internal",
@@ -924,7 +927,9 @@ pub async fn upload_file(
                                     Ok(t) => t,
                                     Err(_) => continue,
                                 };
-                                let kv_body = serde_json::json!({"value": String::from_utf8_lossy(&meta_json)});
+                                // kv_put ham body'yi value olarak saklar — metadata
+                                // JSON'ını sarmalamadan gönder, yoksa çift sarılır ve
+                                // download `chunk_key`'i bulamaz.
                                 let client = reqwest::Client::builder()
                                     .timeout(std::time::Duration::from_secs(3))
                                     .build()
@@ -932,7 +937,7 @@ pub async fn upload_file(
                                 match client
                                     .put(&api_url)
                                     .bearer_auth(&tok)
-                                    .json(&kv_body)
+                                    .body(meta_json.clone())
                                     .send()
                                     .await
                                 {
