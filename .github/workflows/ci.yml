@@ -13,7 +13,8 @@ env:
 jobs:
   test:
     name: Test
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -35,7 +36,8 @@ jobs:
 
   clippy:
     name: Clippy
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +61,8 @@ jobs:
 
   fmt:
     name: Format
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -73,7 +76,8 @@ jobs:
 
   cross-arm64:
     name: Cross-compile ARM64
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -106,9 +110,10 @@ jobs:
           file target/aarch64-unknown-linux-gnu/release/zenith
 
   windows:
-    if: false
     name: Windows Build
+    continue-on-error: true
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -136,9 +141,36 @@ jobs:
           dir target\release\zenith-node.exe
           dir target\release\zenith.exe
 
+  killer-demo:
+    name: Killer Demo (E2E)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Build node binary
+        run: cargo build -p zenith-node
+
+      - name: Run killer demo (3-node grid, node kill, shard loss, recovery)
+        run: ./scripts/killer-demo.sh
+
   docker:
     name: Docker Build
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [test, clippy]
     steps:
       - uses: actions/checkout@v4

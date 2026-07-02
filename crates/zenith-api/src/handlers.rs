@@ -910,7 +910,10 @@ pub async fn upload_file(
                 {
                     obj.insert("shard_keys".to_string(), serde_json::json!(keys));
                     obj.insert("shard_size".to_string(), serde_json::json!(shard_size));
-                    obj.insert("original_size".to_string(), serde_json::json!(original_size));
+                    obj.insert(
+                        "original_size".to_string(),
+                        serde_json::json!(original_size),
+                    );
                 }
                 let meta_json = serde_json::to_vec(&meta_val).unwrap_or_else(|e| {
                     tracing::warn!(path = %path, error = %e, "metadata vec serialize hatası");
@@ -1133,7 +1136,11 @@ async fn reconstruct_from_shards(
                     return None;
                 }
             }
-            tracing::info!(path, found, "dosya shard'lardan geri birleştirildi (RS 6,3)");
+            tracing::info!(
+                path,
+                found,
+                "dosya shard'lardan geri birleştirildi (RS 6,3)"
+            );
             Some(bytes.to_vec())
         }
         Err(e) => {
