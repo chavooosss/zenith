@@ -16,8 +16,9 @@ Kullanım:
     client.kv_put("name", "Velican")
     print(client.kv_get("name"))
 
-    # Dosya yükle
+    # Dosya yükle / indir
     client.file_upload("hello.txt", b"Hello World!")
+    data = client.file_download("hello.txt")
 """
 
 import json
@@ -331,6 +332,36 @@ class ZenithClient:
             data,
             content_type=content_type,
         )
+
+    def file_download(self, path: str) -> bytes:
+        """Dosya indir (shard'lar toplanır, decode edilir, SHA-256 doğrulanır).
+
+        Args:
+            path: Dosya yolu (örn: "photos/vacation.jpg")
+
+        Returns:
+            Dosya içeriği (bytes)
+
+        Raises:
+            ZenithError: Dosya bulunamadı veya indirme hatası
+        """
+        url = f"{self.base_url}/v1/files/{quote(path, safe='/')}/download"
+        headers = {}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        req = Request(url, headers=headers, method="GET")
+        try:
+            with urlopen(req, timeout=self.timeout) as resp:
+                return resp.read()
+        except HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            try:
+                msg = json.loads(body).get("error", body)
+            except json.JSONDecodeError:
+                msg = body
+            raise ZenithError(msg, status_code=e.code)
+        except URLError as e:
+            raise ZenithError(f"Connection failed: {e.reason}")
 
     def file_get(self, path: str) -> Dict:
         """Dosya metadata'sını al."""
