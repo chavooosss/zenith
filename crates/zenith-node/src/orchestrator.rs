@@ -462,7 +462,7 @@ impl NodeOrchestrator {
         let (repl_shutdown_tx, repl_shutdown_rx) = watch::channel(false);
         let replicator = Replicator::new(
             node_id,
-            ReplicationPolicy::default(),
+            ReplicationPolicy,
             Arc::clone(&storage),
             net_handle.service().peers(),
             self.ctx.events().clone(),
