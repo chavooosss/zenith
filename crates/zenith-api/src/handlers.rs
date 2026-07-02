@@ -856,19 +856,37 @@ pub async fn upload_file(
 
     match fs.upload(&path, &body, content_type).await {
         Ok(result) => {
-            // ChunkManager'a da yaz — Replicator otomatik peer'lara push eder.
-            // Öğrenme notu: ChunkManager ChunkStored event'i yayar, Replicator
-            // bu event'i dinler ve factor-1 kadar peer'a push eder.
-            // Böylece dosya verisi diğer node'larda da saklanır.
-            let chunk_key = if let Some(chunks) = state.chunks() {
-                match chunks.store(bytes::Bytes::copy_from_slice(&body)).await {
-                    Ok(meta) => {
-                        let key_str = meta.key.to_string();
-                        tracing::info!(path = %path, chunk_key = %key_str, "dosya chunk olarak kaydedildi");
-                        Some(key_str)
+            // Dosyayı RS(6,3) ile 9 shard'a böl, her shard'ı ayrı chunk olarak
+            // sakla. Replicator her shard için ChunkStored event'ini yakalar ve
+            // peer'lara push eder — shard'lar cluster'a dağılır. İndirmede
+            // herhangi 6 shard yeterli: 3 shard'a kadar kayıp tolere edilir.
+            let erasure_info = if let Some(chunks) = state.chunks() {
+                match zenith_storage::ErasureEncoder::new().encode(&body) {
+                    Ok(set) => {
+                        let mut shard_keys: Vec<String> = Vec::with_capacity(set.shards.len());
+                        for shard in &set.shards {
+                            match chunks.store(shard.clone()).await {
+                                Ok(meta) => shard_keys.push(meta.key.to_string()),
+                                Err(e) => {
+                                    tracing::warn!(path = %path, error = %e, "shard chunk yazılamadı");
+                                    break;
+                                }
+                            }
+                        }
+                        if shard_keys.len() == set.shards.len() {
+                            tracing::info!(
+                                path = %path,
+                                shards = shard_keys.len(),
+                                shard_size = set.shard_size,
+                                "dosya RS(6,3) shard'larına bölündü"
+                            );
+                            Some((shard_keys, set.shard_size, set.original_size))
+                        } else {
+                            None
+                        }
                     }
                     Err(e) => {
-                        tracing::warn!(path = %path, error = %e, "chunk store yazılamadı, sadece file store kullanılacak");
+                        tracing::warn!(path = %path, error = %e, "erasure encode başarısız");
                         None
                     }
                 }
@@ -877,8 +895,8 @@ pub async fn upload_file(
             };
 
             // Metadata KV store'a yaz — Raft ile tüm node'lara replicate olur.
-            // chunk_key de metadata'ya eklenir — download sırasında peer'dan istemek için.
-            // Metadata KV store'a yaz — Raft ile tüm node'lara replicate olur.
+            // shard_keys de metadata'ya eklenir — download sırasında shard'ları
+            // lokal store'dan veya peer'lardan toplamak için.
             // Öğrenme notu: Sadece Raft lideri KV'ye yazabilir.
             // Bu node lider değilse, peer'lara sırayla dene — biri liderdir.
             if let Some(raft) = state.raft_handle() {
@@ -887,11 +905,12 @@ pub async fn upload_file(
                     tracing::warn!(path = %path, error = %e, "metadata serialize hatası");
                     serde_json::Value::Object(Default::default())
                 });
-                if let (Some(key), Some(obj)) = (chunk_key.as_ref(), meta_val.as_object_mut()) {
-                    obj.insert(
-                        "chunk_key".to_string(),
-                        serde_json::Value::String(key.clone()),
-                    );
+                if let (Some((keys, shard_size, original_size)), Some(obj)) =
+                    (erasure_info.as_ref(), meta_val.as_object_mut())
+                {
+                    obj.insert("shard_keys".to_string(), serde_json::json!(keys));
+                    obj.insert("shard_size".to_string(), serde_json::json!(shard_size));
+                    obj.insert("original_size".to_string(), serde_json::json!(original_size));
                 }
                 let meta_json = serde_json::to_vec(&meta_val).unwrap_or_else(|e| {
                     tracing::warn!(path = %path, error = %e, "metadata vec serialize hatası");
@@ -1003,6 +1022,127 @@ pub async fn get_file(
     }
 }
 
+/// Chunk'ı peer'ların HTTP API'sinden getirmeyi dener.
+///
+/// Lokal chunk store'da olmayan shard'lar için kullanılır — sırayla her
+/// peer'ın `/v1/chunks/{key}/data` endpoint'i denenir, ilk başarılı yanıt döner.
+async fn fetch_chunk_from_peers(state: &ApiState, key: &str) -> Option<Vec<u8>> {
+    let peers = state.peer_registry()?;
+    let secret = state.jwt_secret()?;
+    let peer_list = peers.list().await;
+    if peer_list.is_empty() {
+        return None;
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+
+    for peer in &peer_list {
+        let url = format!(
+            "http://{}:{}/v1/chunks/{}/data",
+            peer.addr.ip(),
+            peer.info.api_port,
+            key
+        );
+        let Ok(tok) = crate::auth::generate_token("internal", vec!["admin".into()], 300, &secret)
+        else {
+            continue;
+        };
+        match client.get(&url).bearer_auth(&tok).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(bytes) = resp.bytes().await {
+                    tracing::debug!(%key, peer = %peer.addr.ip(), "chunk peer'dan getirildi");
+                    return Some(bytes.to_vec());
+                }
+            }
+            _ => continue,
+        }
+    }
+    None
+}
+
+/// KV metadata'sındaki shard_keys ile dosyayı RS(6,3) decode ederek kurtarır.
+///
+/// Her shard önce lokal chunk store'dan, yoksa peer'lardan getirilir.
+/// En az `DATA_SHARDS` (6) shard toplanırsa dosya geri birleştirilir ve
+/// checksum doğrulanır.
+async fn reconstruct_from_shards(
+    state: &ApiState,
+    chunks: &std::sync::Arc<zenith_storage::ChunkManager>,
+    meta_val: &serde_json::Value,
+    path: &str,
+) -> Option<Vec<u8>> {
+    let shard_keys: Vec<String> = meta_val
+        .get("shard_keys")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    let shard_size = meta_val.get("shard_size")?.as_u64()? as usize;
+    let original_size = meta_val.get("original_size")?.as_u64()? as usize;
+
+    if shard_keys.len() != zenith_storage::TOTAL_SHARDS {
+        tracing::warn!(path, keys = shard_keys.len(), "beklenmeyen shard sayısı");
+        return None;
+    }
+
+    let mut shards: Vec<Option<bytes::Bytes>> = Vec::with_capacity(shard_keys.len());
+    let mut found = 0usize;
+    for key_str in &shard_keys {
+        // Yeterli shard toplandıysa kalanı için ağa çıkma — decode 6 ile çalışır.
+        let need_more = found < zenith_storage::DATA_SHARDS;
+
+        let local = match key_str.parse::<zenith_core::ChunkKey>() {
+            Ok(k) => chunks.get(k).await.ok(),
+            Err(_) => None,
+        };
+        let data = match (local, need_more) {
+            (Some(b), _) => Some(b),
+            (None, true) => fetch_chunk_from_peers(state, key_str)
+                .await
+                .map(bytes::Bytes::from),
+            (None, false) => None,
+        };
+
+        if data.is_some() {
+            found += 1;
+        }
+        shards.push(data);
+    }
+
+    if found < zenith_storage::DATA_SHARDS {
+        tracing::warn!(
+            path,
+            found,
+            need = zenith_storage::DATA_SHARDS,
+            "yeterli shard toplanamadı"
+        );
+        return None;
+    }
+
+    match zenith_storage::ErasureDecoder::decode(shards, original_size, shard_size) {
+        Ok(bytes) => {
+            // Bütünlük: decode edilen veri metadata'daki checksum ile doğrulanır.
+            if let Some(expected) = meta_val.get("checksum").and_then(|c| c.as_str()) {
+                use sha2::{Digest, Sha256};
+                let actual = format!("{:x}", Sha256::digest(&bytes));
+                if actual != expected {
+                    tracing::warn!(path, "decode sonrası checksum uyuşmuyor — veri bozuk");
+                    return None;
+                }
+            }
+            tracing::info!(path, found, "dosya shard'lardan geri birleştirildi (RS 6,3)");
+            Some(bytes.to_vec())
+        }
+        Err(e) => {
+            tracing::warn!(path, error = %e, "erasure decode başarısız");
+            None
+        }
+    }
+}
+
 /// `GET /v1/files/{path}/download` — Dosya indir (gerçek veri).
 pub async fn download_file(
     State(state): State<ApiState>,
@@ -1055,37 +1195,19 @@ pub async fn download_file(
         }
     };
 
-    // Gerçek veriyi al — önce local FileStore, yoksa ChunkManager.
+    // Gerçek veriyi al — önce local FileStore, yoksa shard'lardan geri birleştir.
     let data = match fs.download(&path).await {
         Ok(d) => Some(d),
         Err(_) => {
-            // Local'de yok — KV'den chunk_key al, ChunkManager'dan getir.
-            // Öğrenme notu: Upload sırasında dosya ChunkManager'a da yazıldı.
-            // Replicator bu chunk'ı diğer node'lara push etti.
-            // Şimdi local ChunkManager'da varsa oradan, yoksa None döner.
+            // Local'de yok — KV metadata'sından shard_keys'i al, shard'ları
+            // lokal chunk store'dan (yoksa peer'lardan) topla ve RS(6,3) ile
+            // decode et. En az 6/9 shard yeterli.
             if let (Some(chunks), Some(kv)) = (state.chunks(), state.kv_store()) {
                 let meta_key = format!("__file_meta__:{}", path);
                 if let Some(entry) = kv.get(&meta_key).await {
                     if let Ok(meta_val) = serde_json::from_slice::<serde_json::Value>(&entry.value)
                     {
-                        if let Some(key_str) = meta_val.get("chunk_key").and_then(|v| v.as_str()) {
-                            if let Ok(chunk_key) = key_str.parse::<zenith_core::ChunkKey>() {
-                                match chunks.get(chunk_key).await {
-                                    Ok(bytes) => {
-                                        tracing::info!(path = %path, "chunk store'dan dosya getirildi");
-                                        Some(bytes.to_vec())
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(path = %path, error = %e, "chunk bulunamadı");
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
+                        reconstruct_from_shards(&state, &chunks, &meta_val, &path).await
                     } else {
                         None
                     }
