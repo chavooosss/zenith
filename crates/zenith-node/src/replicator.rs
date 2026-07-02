@@ -103,9 +103,13 @@ impl Replicator {
                             }
                         }
                         Ok(_) => {}
-                        Err(e) => {
-                            warn!(error = %e, "replicator event error");
+                        Err(zenith_core::ZenithError::System(
+                            zenith_core::SystemError::EventChannelLagged { count },
+                        )) => {
+                            warn!(skipped = count, "replicator event bus'ta geride kaldı");
                         }
+                        // Kanal kapandı — çık (yoksa recv anında dönüp sıcak döngü olur).
+                        Err(_) => break,
                     }
                 }
             }

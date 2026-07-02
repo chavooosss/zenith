@@ -184,6 +184,21 @@ impl ClusterRegistry {
     pub async fn cleanup_stale(&self, stale_after_ms: u64) {
         let now = zenith_core::now_epoch_millis();
         let mut nodes = self.nodes.write().await;
+
+        // 1. Sessizleşen "alive" node'ları dead işaretle — event kaybına karşı
+        //    sigorta. Canlı node'lar her 5 sn'de load raporuyla last_updated'ı
+        //    tazeler; stale_after_ms boyunca ses yoksa node ölmüştür.
+        //    (PeerLost event'i bus taşmasında kaçabilir — buradaki süpürme
+        //    registry'yi event akışından bağımsız olarak kendine getirir.)
+        for (node_id, state) in nodes.iter_mut() {
+            if state.alive && now.saturating_sub(state.last_updated) > stale_after_ms {
+                state.alive = false;
+                state.last_updated = now;
+                info!(%node_id, "cluster: sessiz node dead işaretlendi (load raporu kesildi)");
+            }
+        }
+
+        // 2. Uzun süredir dead olan node'ları tamamen sil.
         let before = nodes.len();
         nodes.retain(|_, state| {
             // Alive node'ları koru.
@@ -253,6 +268,44 @@ mod tests {
         reg.node_discovered(id, None).await;
         reg.node_lost(id).await;
         assert_eq!(reg.alive_count().await, 0);
+        assert_eq!(reg.total_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn cleanup_marks_silent_alive_node_dead() {
+        let reg = ClusterRegistry::new();
+        let id = new_id();
+        reg.node_discovered(id, None).await;
+        assert_eq!(reg.alive_count().await, 1);
+
+        // last_updated'ı geçmişe çek — node sessizleşti (load raporu yok).
+        {
+            let mut nodes = reg.nodes.write().await;
+            nodes.get_mut(&id).unwrap().last_updated = zenith_core::now_epoch_millis() - 10_000;
+        }
+
+        // Eşik 5sn: sessiz node dead işaretlenmeli ama henüz silinmemeli
+        // (mark anında last_updated tazelenir, silme bir sonraki periyot).
+        reg.cleanup_stale(5_000).await;
+        assert_eq!(reg.alive_count().await, 0);
+        assert_eq!(reg.total_count().await, 1);
+
+        // İkinci süpürmede (dead süresi eşiği aşınca) tamamen silinmeli.
+        {
+            let mut nodes = reg.nodes.write().await;
+            nodes.get_mut(&id).unwrap().last_updated = zenith_core::now_epoch_millis() - 10_000;
+        }
+        reg.cleanup_stale(5_000).await;
+        assert_eq!(reg.total_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn cleanup_keeps_fresh_alive_node() {
+        let reg = ClusterRegistry::new();
+        let id = new_id();
+        reg.node_discovered(id, None).await;
+        reg.cleanup_stale(5_000).await;
+        assert_eq!(reg.alive_count().await, 1);
         assert_eq!(reg.total_count().await, 1);
     }
 

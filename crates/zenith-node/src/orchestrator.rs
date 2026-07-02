@@ -297,7 +297,10 @@ impl NodeOrchestrator {
                                         });
                                     }
                                 }
-                                Ok(_) | Err(_) => {}
+                                Ok(_) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                // Closed'da çık — yoksa recv anında dönüp sıcak döngü olur.
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                             }
                         }
                     }
@@ -350,8 +353,13 @@ impl NodeOrchestrator {
                                 }
                                 // Diğer event tipleri — ilgilenmiyoruz.
                                 Ok(_) => {}
-                                // Broadcast lag veya kanal kapandı.
-                                Err(_) => break,
+                                // Lagged: bus taştı — watcher yaşamaya devam etmeli,
+                                // yoksa Raft peer listesi bir daha hiç güncellenmez.
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                                    warn!(skipped = n, "raft peer watcher event bus'ta geride kaldı");
+                                }
+                                // Kanal kapandı — çık.
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                             }
                         }
                     }

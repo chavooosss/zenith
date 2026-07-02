@@ -37,3 +37,4 @@ node-id
 
 # Data directories (runtime)
 data/storage/
+__pycache__/

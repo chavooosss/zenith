@@ -55,6 +55,14 @@ pub async fn watch_cluster_events(
                         }
                     }
                     Ok(_) => {}
+                    // Lagged: bus taştı, event'ler kaçtı — watcher ÖLMEMELI.
+                    // (Eski `Err(_) => break` yoğun trafikte watcher'ı kalıcı
+                    // öldürüyordu; ölü node'lar sonsuza dek alive kalıyordu.)
+                    Err(zenith_core::ZenithError::System(
+                        zenith_core::SystemError::EventChannelLagged { count },
+                    )) => {
+                        tracing::warn!(skipped = count, "cluster watcher event bus'ta geride kaldı");
+                    }
                     Err(_) => break,
                 }
             }
