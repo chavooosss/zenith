@@ -450,13 +450,52 @@ impl NodeOrchestrator {
             ));
         }
 
-        // TaskScheduler — capability-aware dağıtık görev kuyruğu.
-        let task_scheduler = Arc::new(TaskScheduler::new(
-            Arc::clone(&cluster_registry),
-            Arc::clone(&reputation_store),
-            node_id,
+        // Predictive scheduler — her 10 sn'de cluster registry'den yük örneği
+        // toplar (360 örnek = 1 saat pencere), Holt smoothing ile 5 dk
+        // sonrasını tahmin eder. TaskScheduler yeterli güvende (≥0.3, ~90 sn
+        // veri) anlık yük yerine bu tahmini kullanır.
+        let predictive = Arc::new(tokio::sync::RwLock::new(
+            zenith_system::PredictiveScheduler::new(),
         ));
-        info!(%node_id, "task scheduler hazır");
+        {
+            let pred_feed = Arc::clone(&predictive);
+            let pred_registry = Arc::clone(&cluster_registry);
+            let mut pred_shutdown = raft_shutdown_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = pred_shutdown.changed() => {
+                            if changed.is_ok() && *pred_shutdown.borrow() { break; }
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                            let nodes = pred_registry.alive_nodes().await;
+                            let mut pred = pred_feed.write().await;
+                            for n in nodes {
+                                pred.record_metrics(n.node_id, zenith_system::MetricSample {
+                                    cpu_percent: f64::from(n.load.cpu_percent),
+                                    ram_used_mb: n.load.ram_used_mb as f64,
+                                    active_tasks: n.load.active_tasks,
+                                    net_io_bps: 0.0,
+                                    timestamp: std::time::Instant::now(),
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // TaskScheduler — capability-aware dağıtık görev kuyruğu.
+        let task_scheduler = Arc::new(
+            TaskScheduler::new(
+                Arc::clone(&cluster_registry),
+                Arc::clone(&reputation_store),
+                node_id,
+            )
+            .with_predictive(Arc::clone(&predictive)),
+        );
+        info!(%node_id, "task scheduler hazır (tahmine dayalı yerleşim aktif)");
 
         // Anti-entropy — periyodik digest karşılaştırma ile consistency.
         {

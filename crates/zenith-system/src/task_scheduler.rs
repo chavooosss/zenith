@@ -132,6 +132,8 @@ pub struct SchedulerDecision {
 #[derive(Debug, Clone)]
 pub enum AssignmentReason {
     LeastLoaded,
+    /// Holt smoothing tahmini — 5 dk sonrasının öngörülen yüküne göre.
+    PredictedLeastLoaded,
     OnlyEligible,
     LocalFallback,
 }
@@ -151,7 +153,14 @@ pub struct TaskScheduler {
     /// Bu node'un id'si — ileride local execution fallback için.
     #[allow(dead_code)]
     local_id: NodeId,
+    /// Tahmine dayalı yerleşim — yeterli güven varsa anlık yük yerine
+    /// 5 dk sonrasının öngörülen yükü kullanılır.
+    predictive: Option<Arc<tokio::sync::RwLock<crate::PredictiveScheduler>>>,
 }
+
+/// Tahminin kullanılması için gereken minimum güven (0-1).
+/// Güven örnek sayısıyla artar (~30 örnek = 1.0); 0.3 ≈ 9 örnek ≈ 90 sn.
+const PREDICTION_MIN_CONFIDENCE: f64 = 0.3;
 
 impl TaskScheduler {
     #[must_use]
@@ -164,7 +173,18 @@ impl TaskScheduler {
             cluster,
             reputation,
             local_id,
+            predictive: None,
         }
+    }
+
+    /// Tahmine dayalı yerleşimi etkinleştir.
+    #[must_use]
+    pub fn with_predictive(
+        mut self,
+        predictive: Arc<tokio::sync::RwLock<crate::PredictiveScheduler>>,
+    ) -> Self {
+        self.predictive = Some(predictive);
+        self
     }
 
     /// Task için en uygun node'u seç.
@@ -204,21 +224,41 @@ impl TaskScheduler {
             return None;
         }
 
-        // 3. En az yüklü node'u seç.
+        // 3. En az yüklü node'u seç — yeterli güvenli tahmin varsa öngörülen
+        //    yük (Holt smoothing, 5 dk ufuk), yoksa anlık CPU.
         let (reason, assigned) = if eligible.len() == 1 {
             (AssignmentReason::OnlyEligible, eligible.remove(0).node_id)
         } else {
-            let best = eligible
-                .into_iter()
-                .min_by(|a, b| {
-                    a.load
-                        .cpu_percent
-                        .partial_cmp(&b.load.cpu_percent)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|n| n.node_id)
-                .expect("eligible is non-empty (checked above)");
-            (AssignmentReason::LeastLoaded, best)
+            let predicted = if let Some(pred) = &self.predictive {
+                let ids: Vec<NodeId> = eligible.iter().map(|n| n.node_id).collect();
+                let decision = pred.read().await.select_best_node(&ids);
+                decision.filter(|d| d.confidence >= PREDICTION_MIN_CONFIDENCE)
+            } else {
+                None
+            };
+
+            if let Some(d) = predicted {
+                debug!(
+                    task_id = %task.id,
+                    node_id = %d.target_node,
+                    predicted_cpu = format!("{:.1}", d.predicted_load),
+                    confidence = format!("{:.2}", d.confidence),
+                    "tahmine dayalı yerleşim"
+                );
+                (AssignmentReason::PredictedLeastLoaded, d.target_node)
+            } else {
+                let best = eligible
+                    .into_iter()
+                    .min_by(|a, b| {
+                        a.load
+                            .cpu_percent
+                            .partial_cmp(&b.load.cpu_percent)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|n| n.node_id)
+                    .expect("eligible is non-empty (checked above)");
+                (AssignmentReason::LeastLoaded, best)
+            }
         };
 
         info!(
@@ -338,6 +378,88 @@ mod tests {
         let task = make_task(TaskPriority::Normal);
         let decision = scheduler.schedule(&task).await.expect("karar verilmeli");
         assert_eq!(decision.assigned_node, n2, "en az yüklü node seçilmeli");
+    }
+
+    #[tokio::test]
+    async fn scheduler_uses_prediction_over_current_load() {
+        let cluster = ClusterRegistry::new();
+        let reputation = ReputationStore::new();
+        let local_id = NodeId::new();
+
+        let rising = NodeId::new(); // şu an düşük ama yükü ARTIYOR
+        let falling = NodeId::new(); // şu an yüksek ama yükü DÜŞÜYOR
+
+        let cap = NodeCapability {
+            cpu_cores: 4,
+            ram_mb: 4096,
+            ..NodeCapability::minimal()
+        };
+        cluster.node_discovered(rising, Some(cap.clone())).await;
+        cluster.node_discovered(falling, Some(cap)).await;
+
+        // Anlık yük: rising=30, falling=50 → anlık bakışla rising kazanırdı.
+        cluster
+            .update_load(
+                rising,
+                zenith_core::NodeLoad {
+                    cpu_percent: 30.0,
+                    ..zenith_core::NodeLoad::zero()
+                },
+            )
+            .await;
+        cluster
+            .update_load(
+                falling,
+                zenith_core::NodeLoad {
+                    cpu_percent: 50.0,
+                    ..zenith_core::NodeLoad::zero()
+                },
+            )
+            .await;
+
+        // Tahmin geçmişi: rising 5→30 tırmanıyor, falling 90→50 iniyor.
+        // 5 dk ufukta trend ekstrapolasyonu rising'i çok yukarı taşır.
+        let predictive = Arc::new(tokio::sync::RwLock::new(crate::PredictiveScheduler::new()));
+        {
+            let mut p = predictive.write().await;
+            for i in 0..10u32 {
+                p.record_metrics(
+                    rising,
+                    crate::MetricSample {
+                        cpu_percent: 5.0 + f64::from(i) * 2.8, // 5 → 30
+                        ram_used_mb: 0.0,
+                        active_tasks: 0,
+                        net_io_bps: 0.0,
+                        timestamp: std::time::Instant::now(),
+                    },
+                );
+                p.record_metrics(
+                    falling,
+                    crate::MetricSample {
+                        cpu_percent: 90.0 - f64::from(i) * 4.4, // 90 → 50
+                        ram_used_mb: 0.0,
+                        active_tasks: 0,
+                        net_io_bps: 0.0,
+                        timestamp: std::time::Instant::now(),
+                    },
+                );
+            }
+        }
+
+        let scheduler =
+            TaskScheduler::new(Arc::clone(&cluster), Arc::clone(&reputation), local_id)
+                .with_predictive(predictive);
+
+        let task = make_task(TaskPriority::Normal);
+        let decision = scheduler.schedule(&task).await.expect("karar verilmeli");
+        assert_eq!(
+            decision.assigned_node, falling,
+            "tahmin, anlık yükü değil öngörülen yükü kullanmalı"
+        );
+        assert!(matches!(
+            decision.reason,
+            AssignmentReason::PredictedLeastLoaded
+        ));
     }
 
     #[tokio::test]
