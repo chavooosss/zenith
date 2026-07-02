@@ -10,23 +10,26 @@ use zenith_core::{
 };
 use zenith_net::{push_chunk, PeerEntry, PeerRegistry, WireTransport};
 use zenith_storage::ChunkManager;
-use zenith_system::ReputationStore;
+use zenith_system::{HashRing, ReputationStore};
 
-/// Bir chunk'ın **tek sahibini** seçer — origin dahil node havuzundan.
+/// Bir chunk'ın **tek sahibini** seçer — origin dahil node havuzundan,
+/// consistent hashing (`HashRing`) ile.
 ///
 /// Tek-kopya erasure modeli: her shard cluster'da tek bir node'da tutulur.
-/// 9 shard, origin + eligible peer'lardan oluşan havuza `NodeId`'ye göre
-/// sıralanıp (deterministik) chunk key hash'iyle dağıtılır. Böylece shard'lar
-/// tüm node'lara (origin dahil) dengeli yayılır, aynı chunk her zaman aynı
-/// sahibe gider. Sahip origin ise shard lokalde kalır; başka node ise oraya
-/// taşınır (push + origin'den sil). Erasure'ın kendi 3-parity fazlalığı
-/// dayanıklılığı sağlar — üstüne tam kopya replikasyonu gereksizdir.
+/// Sahip, origin + eligible peer'lardan kurulan hash ring'de chunk key'in
+/// düştüğü noktadan bulunur. Ring deterministiktir: aynı üyelik + aynı key
+/// her node'da aynı sahibi verir. Eski `key mod N` seçiminden farkı: node
+/// ekleme/çıkarmada yerleşimlerin tamamı değil sadece ~1/N'i taşınır
+/// (minimal disruption). Sahip origin ise shard lokalde kalır; başka node
+/// ise oraya taşınır (push + origin'den sil). Erasure'ın kendi 3-parity
+/// fazlalığı dayanıklılığı sağlar — üstüne tam kopya replikasyonu gereksizdir.
 fn select_owner(key: ChunkKey, local_id: NodeId, eligible: &[PeerEntry]) -> NodeId {
-    let mut pool: Vec<NodeId> = eligible.iter().map(|p| p.info.id).collect();
-    pool.push(local_id);
-    pool.sort_by_key(|id| id.0);
-    let idx = (key.0.as_u128() % pool.len() as u128) as usize;
-    pool[idx]
+    let mut ring = HashRing::new();
+    ring.add_node(local_id);
+    for p in eligible {
+        ring.add_node(p.info.id);
+    }
+    ring.lookup(&key.0.to_string()).unwrap_or(local_id)
 }
 
 /// Replikasyon politikası.
@@ -314,6 +317,39 @@ mod tests {
         assert!(
             hits.values().all(|&c| c < 210),
             "dağılım çok dengesiz: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn node_removal_moves_only_fraction_of_keys() {
+        // Consistent hashing'in varlık sebebi: 4 node'luk havuzdan 1 node
+        // çıkınca yerleşimlerin tamamı değil, kabaca 1/4'ü taşınmalı.
+        // (Eski `key mod N` seçiminde N değişince neredeyse hepsi taşınırdı.)
+        let local = NodeId::new();
+        let leaving = peer(9);
+        let peers_before = vec![peer(1), peer(2), leaving.clone()];
+        let peers_after: Vec<PeerEntry> = peers_before
+            .iter()
+            .filter(|p| p.info.id != leaving.info.id)
+            .cloned()
+            .collect();
+
+        let keys: Vec<ChunkKey> = (0..400).map(|_| ChunkKey::new()).collect();
+        let moved = keys
+            .iter()
+            .filter(|&&k| {
+                let before = select_owner(k, local, &peers_before);
+                let after = select_owner(k, local, &peers_after);
+                // Ayrılan node'un shard'ları zorunlu taşınır — onları sayma.
+                before != leaving.info.id && before != after
+            })
+            .count();
+
+        // 400 key'in ayrılan node'da olmayanları (~300) yer değiştirmemeli.
+        // Payına %10 tolerans bırakıyoruz (vnode dengesizliği).
+        assert!(
+            moved < 40,
+            "node çıkışında {moved}/400 key taşındı — consistent hashing çalışmıyor"
         );
     }
 }
