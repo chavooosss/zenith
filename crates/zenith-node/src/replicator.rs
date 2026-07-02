@@ -9,9 +9,28 @@ use tracing::{debug, info, warn};
 use zenith_core::{
     now_epoch_millis, ChunkKey, EventBus, EventSubscriber, NodeId, StorageEvent, ZenithEvent,
 };
-use zenith_net::{push_chunk, PeerRegistry, WireTransport};
+use zenith_net::{push_chunk, PeerEntry, PeerRegistry, WireTransport};
 use zenith_storage::ChunkManager;
 use zenith_system::ReputationStore;
+
+/// Bir chunk için hedef peer'ları seçer — shard'ları peer'lara **yayar**.
+///
+/// Naif "ilk N peer'ı al" yaklaşımı tüm shard'ları aynı peer'a yığıyordu
+/// (bir node'a hiç shard düşmüyordu). Bunun yerine: eligible peer'lar
+/// `NodeId`'ye göre sıralanır (deterministik taban), sonra chunk key'in
+/// hash'ine göre döndürülür. Böylece farklı shard'lar farklı başlangıç
+/// peer'larına dağılır, aynı chunk her zaman aynı hedefe gider (idempotent —
+/// retry çift kopya oluşturmaz).
+fn select_targets(key: ChunkKey, mut eligible: Vec<PeerEntry>, needed: usize) -> Vec<PeerEntry> {
+    if eligible.is_empty() || needed == 0 {
+        return Vec::new();
+    }
+    eligible.sort_by_key(|p| p.info.id.0);
+    let offset = (key.0.as_u128() % eligible.len() as u128) as usize;
+    eligible.rotate_left(offset);
+    eligible.truncate(needed);
+    eligible
+}
 
 /// Kaç peer'a kopyalanacağını belirler.
 #[derive(Debug, Clone)]
@@ -140,7 +159,7 @@ impl Replicator {
             }
         };
 
-        let targets: Vec<_> = eligible.into_iter().take(needed).collect();
+        let targets = select_targets(key, eligible, needed);
 
         for peer in targets {
             let peer_addr = peer.addr;
@@ -205,5 +224,83 @@ impl Replicator {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use zenith_core::{NodeId, NodeInfo};
+
+    fn peer(n: u8) -> PeerEntry {
+        let addr: SocketAddr = format!("127.0.0.1:{}", 7000 + n as u16).parse().unwrap();
+        PeerEntry {
+            info: NodeInfo {
+                id: NodeId::new(),
+                name: format!("node-{n}").parse().unwrap(),
+                listen_addr: addr,
+                api_port: 8080,
+                protocol_version: 1,
+            },
+            addr,
+            connected: true,
+            last_seen: 0,
+            capability: None,
+        }
+    }
+
+    #[test]
+    fn empty_or_zero_needed_yields_nothing() {
+        assert!(select_targets(ChunkKey::new(), vec![], 2).is_empty());
+        assert!(select_targets(ChunkKey::new(), vec![peer(1)], 0).is_empty());
+    }
+
+    #[test]
+    fn same_key_is_deterministic() {
+        let peers = vec![peer(1), peer(2), peer(3)];
+        let key = ChunkKey::new();
+        let a = select_targets(key, peers.clone(), 1);
+        let b = select_targets(key, peers, 1);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].info.id, b[0].info.id);
+    }
+
+    #[test]
+    fn selection_is_order_independent() {
+        // Registry farklı sırada verse bile aynı chunk aynı hedefe gitmeli.
+        let key = ChunkKey::new();
+        let mut peers = vec![peer(1), peer(2), peer(3)];
+        let a = select_targets(key, peers.clone(), 1);
+        peers.reverse();
+        let b = select_targets(key, peers, 1);
+        assert_eq!(a[0].info.id, b[0].info.id);
+    }
+
+    #[test]
+    fn shards_spread_across_peers() {
+        // Çok sayıda farklı chunk key, 3 peer'a makul biçimde dağılmalı —
+        // hepsi tek peer'a yığılmamalı (eski naif davranışın regresyon testi).
+        let peers = vec![peer(1), peer(2), peer(3)];
+        let mut hits: HashMap<NodeId, usize> = HashMap::new();
+        for _ in 0..300 {
+            let t = select_targets(ChunkKey::new(), peers.clone(), 1);
+            *hits.entry(t[0].info.id).or_default() += 1;
+        }
+        // Üç peer da en az bir shard almalı.
+        assert_eq!(hits.len(), 3, "shard'lar 3 peer'a yayılmadı: {hits:?}");
+        // Hiçbir peer toplamın %70'inden fazlasını almamalı (kabaca dengeli).
+        assert!(
+            hits.values().all(|&c| c < 210),
+            "dağılım çok dengesiz: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn needed_greater_than_peers_returns_all() {
+        let peers = vec![peer(1), peer(2)];
+        let t = select_targets(ChunkKey::new(), peers, 5);
+        assert_eq!(t.len(), 2);
     }
 }
