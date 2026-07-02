@@ -24,15 +24,8 @@ jobs:
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
-      - name: Cache cargo registry & build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+      - name: Cache Rust deps
+        uses: Swatinem/rust-cache@v2
 
       - name: Run tests
         run: cargo test --workspace
@@ -52,15 +45,8 @@ jobs:
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-clippy-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-clippy-
+      - name: Cache Rust deps
+        uses: Swatinem/rust-cache@v2
 
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace -- -D warnings
@@ -95,15 +81,8 @@ jobs:
       - name: Install ARM64 cross-compiler
         run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-arm64-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-arm64-
+      - name: Cache Rust deps
+        uses: Swatinem/rust-cache@v2
 
       - name: Cross-compile for ARM64
         env:
@@ -131,21 +110,15 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+      - name: Cache Rust deps
+        uses: Swatinem/rust-cache@v2
 
       - name: Build for Windows
         run: cargo build --release -p zenith-node -p zenith-cli
 
-      - name: Run tests
-        run: cargo test --workspace
+      # Not: cargo test --workspace burada kaldırıldı — testler Linux Test
+      # job'ında koşuyor. Windows'ta sadece derlenebilirliği doğruluyoruz
+      # (cross-platform kanıtı). Bu, Windows job süresini yarıya indirir.
 
       - name: Verify binaries
         run: |
@@ -156,21 +129,16 @@ jobs:
     name: Killer Demo (E2E)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # E2E ağır — sadece main'e push'ta koş, her PR'da değil.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+      - name: Cache Rust deps
+        uses: Swatinem/rust-cache@v2
 
       - name: Build node binary
         run: cargo build -p zenith-node
@@ -183,6 +151,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [test, clippy]
+    # E2E cluster testi ağır — sadece main'e push'ta koş.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
 
