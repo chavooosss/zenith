@@ -8,8 +8,8 @@
 # 60 saniyelik kanıt — Docker gerekmez:
 ./scripts/killer-demo.sh
 # 3 node'luk grid kurar, dosya yükler, bir node'u ÖLDÜRÜR,
-# 9 shard'dan 3'ünü diskten SİLER — ve dosyayı yine de
-# bit-perfect indirir, SHA-256 doğrulamalı.
+# bir node'u ÖLDÜRÜR (shard'ları gider) — ve dosyayı yine de
+# kalan 6 shard'dan bit-perfect indirir, SHA-256 doğrulamalı.
 ```
 
 ---
@@ -130,7 +130,7 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 
 ### Killer Demo (önerilen ilk çalıştırma)
 
-Tek komut, Docker gerekmez. Localhost'ta 3 node'luk grid kurar, 2MB dosya yükler (9 shard'a erasure-code edilir), dosyayı yükleyen node'u öldürür, bir survivor'ın diskinden 3 shard siler ve dosyayı geri indirir — bit-perfect, SHA-256 doğrulamalı:
+Tek komut, Docker gerekmez. Localhost'ta 3 node'luk grid kurar, 2MB dosya yükler (9 shard'a erasure-code edilip node'lara dağıtılır), bir node'u öldürür — o node'un shard'ları gider — ve dosyayı kalan 6 shard'dan geri indirir, bit-perfect, SHA-256 doğrulamalı:
 
 ```bash
 ./scripts/killer-demo.sh

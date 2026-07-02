@@ -73,9 +73,7 @@ async fn replicator_pushes_chunk_to_peer() {
     let (repl_shutdown_tx, repl_shutdown_rx) = tokio::sync::watch::channel(false);
     let replicator = Replicator::new(
         client_id,
-        ReplicationPolicy {
-            replication_factor: 2,
-        },
+        ReplicationPolicy,
         Arc::clone(&storage),
         Arc::clone(&registry),
         events.clone(),
@@ -84,30 +82,36 @@ async fn replicator_pushes_chunk_to_peer() {
     );
     tokio::spawn(replicator.run(repl_shutdown_rx));
 
-    // Chunk yaz — bu ChunkStored eventi tetikler.
-    let data = Bytes::from("replication test verisi");
-    let meta = storage.store(data).await.unwrap();
+    // Tek-kopya modelinde her chunk'ın tek sahibi var (origin veya peer).
+    // Bir chunk %50 origin'de kalır (event yok). Birden çok chunk store et —
+    // en az biri server'a taşınmalı (owner=server → ChunkReplicated).
+    let mut keys = Vec::new();
+    for i in 0..12 {
+        let data = Bytes::from(format!("replication test verisi {i}"));
+        keys.push(storage.store(data).await.unwrap().key);
+    }
 
-    // ChunkReplicated eventi bekle.
-    let replicated = timeout(Duration::from_secs(3), async {
+    // En az bir ChunkReplicated (client → server) eventi bekle.
+    let replicated = timeout(Duration::from_secs(5), async {
         loop {
-            match sub.recv().await.unwrap() {
-                ZenithEvent::Storage(StorageEvent::ChunkReplicated {
-                    key,
-                    source,
-                    target,
-                    ..
-                }) => {
-                    break (key, source, target);
-                }
-                _ => {}
+            if let ZenithEvent::Storage(StorageEvent::ChunkReplicated {
+                key,
+                source,
+                target,
+                ..
+            }) = sub.recv().await.unwrap()
+            {
+                break (key, source, target);
             }
         }
     })
     .await
-    .expect("ChunkReplicated eventi 3 saniye içinde gelmeli");
+    .expect("en az bir ChunkReplicated eventi 5 saniye içinde gelmeli");
 
-    assert_eq!(replicated.0, meta.key, "yanlış chunk replicate edildi");
+    assert!(
+        keys.contains(&replicated.0),
+        "replicate edilen chunk store edilenlerden biri olmalı"
+    );
     assert_eq!(replicated.1, client_id, "kaynak node yanlış");
     assert_eq!(replicated.2, server_info.id, "hedef node yanlış");
 
@@ -141,9 +145,7 @@ async fn replicator_skips_when_no_peers() {
     let (repl_shutdown_tx, repl_shutdown_rx) = tokio::sync::watch::channel(false);
     let replicator = Replicator::new(
         client_id,
-        ReplicationPolicy {
-            replication_factor: 2,
-        },
+        ReplicationPolicy,
         Arc::clone(&storage),
         registry,
         events.clone(),

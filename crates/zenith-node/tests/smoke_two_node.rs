@@ -332,23 +332,31 @@ async fn two_node_discovery_raft_and_replication() {
     // ==========================================================
     // Doğrulama 3: Chunk replication çalışmalı
     // ==========================================================
-    let data = Bytes::from("zenith smoke test verisi — distributed chunks work!");
-    let meta = storage_a.store(data).await.unwrap();
+    // Tek-kopya modelinde her chunk'ın tek sahibi var (A veya B). Bir chunk
+    // %50 A'da kalır (event yok). Birden çok chunk store et — en az biri B'ye
+    // taşınmalı (owner=B → ChunkReplicated).
+    let mut keys = Vec::new();
+    for i in 0..12 {
+        let data = Bytes::from(format!("zenith smoke test verisi {i}"));
+        keys.push(storage_a.store(data).await.unwrap().key);
+    }
 
     let replicated = timeout(Duration::from_secs(5), async {
         loop {
-            match sub_a.recv().await.unwrap() {
-                ZenithEvent::Storage(StorageEvent::ChunkReplicated { key, target, .. }) => {
-                    break (key, target);
-                }
-                _ => {}
+            if let ZenithEvent::Storage(StorageEvent::ChunkReplicated { key, target, .. }) =
+                sub_a.recv().await.unwrap()
+            {
+                break (key, target);
             }
         }
     })
     .await
-    .expect("Chunk 5 saniye içinde replicate edilmeli");
+    .expect("en az bir chunk 5 saniye içinde replicate edilmeli");
 
-    assert_eq!(replicated.0, meta.key, "Yanlış chunk replicate edildi");
+    assert!(
+        keys.contains(&replicated.0),
+        "replicate edilen chunk store edilenlerden biri olmalı"
+    );
     assert_eq!(replicated.1, id_b, "Replication hedefi node B olmalı");
 
     // ==========================================================

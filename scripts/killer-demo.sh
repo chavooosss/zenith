@@ -5,10 +5,10 @@
 #  Tek komutla kanıt: dosyan cihazlara dağılır, cihaz ölse de yaşar.
 #
 #  1. Lokalde 3 node'luk grid kurulur (Docker gerekmez)
-#  2. 2MB'lık dosya yüklenir → RS(6,3) ile 9 shard'a bölünür
-#  3. Dosyayı yükleyen node ÖLDÜRÜLÜR
-#  4. Kalan node'un diskinden 3 shard SİLİNİR (cluster'da 6/9 kalır)
-#  5. Dosya yine bit-perfect indirilir — SHA-256 doğrulamalı
+#  2. 2MB'lık dosya yüklenir → RS(6,3) ile 9 shard'a bölünür, node'lara dağılır
+#  3. Dosyayı yükleyen node ÖLDÜRÜLÜR → o node'un ~3 shard'ı yok olur
+#  4. Cluster'da 6/9 shard kalır (RS(6,3): 3 shard kaybına tolerans)
+#  5. Dosya kalan 6 shard'dan bit-perfect indirilir — SHA-256 doğrulamalı
 #
 #  Kullanım: ./scripts/killer-demo.sh
 # ═══════════════════════════════════════════════════════════════
@@ -66,7 +66,7 @@ for p in $API_BASE $((API_BASE+1)) $((API_BASE+2)) \
 done
 
 # --- 1. Grid kur ---
-step "1/6 — 3 node'luk lokal grid kuruluyor"
+step "1/5 — 3 node'luk lokal grid kuruluyor"
 for i in 1 2 3; do
     mkdir -p "$WORK/node$i"
     seeds=""
@@ -99,7 +99,7 @@ EOF
     ok "node$i başladı (api: $((API_BASE + i - 1)))"
 done
 
-step "2/6 — Lider seçimi bekleniyor (bootstrap grace ~10s)"
+step "2/5 — Lider seçimi bekleniyor (bootstrap grace ~10s)"
 for _ in $(seq 1 30); do
     if cat "$WORK"/node*/node.log 2>/dev/null | grep -q "became leader"; then break; fi
     sleep 2
@@ -112,7 +112,7 @@ sleep 3
 TOKEN=$(cat /tmp/zenith_token)
 
 # --- 3. Dosya yükle ---
-step "3/6 — 2MB dosya yükleniyor (node2 üzerinden)"
+step "3/5 — 2MB dosya yükleniyor (node2 üzerinden)"
 head -c 2097152 /dev/urandom > "$WORK/anilar.bin"
 ORIG=$(sha256sum "$WORK/anilar.bin" | awk '{print $1}')
 echo "  orijinal SHA-256: ${ORIG:0:16}…"
@@ -128,32 +128,32 @@ for i in 1 2 3; do
 done
 
 # --- 4. Node öldür ---
-step "4/6 — Dosyayı yükleyen node2 ÖLDÜRÜLÜYOR 💀"
-kill -9 "$(cat "$WORK/node2/pid")"
+# Tek-kopya RS(6,3) tam 3 shard kaybına dayanır. 9 shard 3 node'a dağıldığında
+# en az bir node ≤3 shard tutar (ortalama 3). O node'u öldürürüz — origin
+# (node2, dosyayı yükleyen) uygunsa onu tercih ederiz (en çarpıcı senaryo).
+step "4/5 — Bir node ÖLDÜRÜLÜYOR 💀"
+declare -A SHARDS
+for i in 1 2 3; do SHARDS[$i]=$(find "$WORK/node$i" -name chunk.data 2>/dev/null | wc -l); done
+if [ "${SHARDS[2]}" -le 3 ]; then
+    KILL=2; KILL_DESC="dosyayı yükleyen node2"
+else
+    # node2 dengesiz biçimde >3 tutuyor — en az shard tutan node'u seç.
+    KILL=1; [ "${SHARDS[3]}" -lt "${SHARDS[$KILL]}" ] && KILL=3
+    KILL_DESC="node$KILL"
+fi
+LOST=${SHARDS[$KILL]}
+kill -9 "$(cat "$WORK/node$KILL/pid")"
 sleep 2
-ok "node2 öldü — $(pgrep -x zenith-node | wc -l) node hayatta"
+SURV=""; for i in 1 2 3; do [ "$i" -ne "$KILL" ] && SURV="$SURV $i"; done
+ALIVE=0; for i in $SURV; do ALIVE=$((ALIVE + SHARDS[$i])); done
+ok "$KILL_DESC öldü — $(pgrep -x zenith-node | wc -l) node hayatta"
+ok "öldürülen node'un tuttuğu $LOST shard yok oldu — cluster genelinde $ALIVE/9 shard yaşıyor"
+[ "$ALIVE" -ge 6 ] || die "6'dan az shard kaldı — kurtarılamaz (beklenmedik dağılım)"
 
-# --- 5. Shard sil ---
-step "5/6 — Hayatta kalan node'un diskinden 3 shard SİLİNİYOR 🔥"
-# Replicator shard kopyalarını hangi survivor'a dağıttıysa oradan sil —
-# amaç cluster genelinde 9 shard'dan yalnızca 6'sını bırakmak.
-TARGET=""; BEST=0
-for i in 1 3; do
-    n=$(find "$WORK/node$i" -name chunk.data 2>/dev/null | wc -l)
-    if [ "$n" -gt "$BEST" ]; then BEST=$n; TARGET=$i; fi
-done
-[ -n "$TARGET" ] || die "hiçbir survivor'da shard yok — replikasyon çalışmamış"
-find "$WORK/node$TARGET" -name chunk.data 2>/dev/null | head -3 | while read -r f; do
-    rm -rf "$(dirname "$f")"
-done
-ALIVE=$(find "$WORK/node1" "$WORK/node3" -name chunk.data 2>/dev/null | wc -l)
-ok "node$TARGET diskinden 3 shard silindi — cluster genelinde $ALIVE/9 shard yaşıyor"
-[ "$ALIVE" -ge 6 ] || die "6'dan az shard kaldı — demo kurgusu bozuldu"
-
-# --- 6. İndir ve doğrula ---
-step "6/6 — Dosya kalan node'lardan indiriliyor"
+# --- 5. İndir ve doğrula ---
+step "5/5 — Dosya kalan node'lardan indiriliyor (6 shard'la RS decode)"
 FAIL=0
-for i in 1 3; do
+for i in $SURV; do
     H=$(curl -s -m 60 -H "Authorization: Bearer $TOKEN" \
         "http://127.0.0.1:$((API_BASE + i - 1))/v1/files/anilar.bin/download" \
         | sha256sum | awk '{print $1}')
@@ -168,7 +168,8 @@ done
 echo -e "\n${GREEN}${BOLD}"
 echo "═══════════════════════════════════════════════════════════"
 echo "  ✓ KANIT TAMAM"
-echo "  1 node öldü + 3 shard silindi → dosya hâlâ sağlam."
+echo "  1 node (cluster'ın 1/3'ü) öldü, shard'ları gitti →"
+echo "  dosya kalan 6 shard'dan bit-perfect kurtarıldı."
 echo "  Eski cihazların artık tek bir dayanıklı grid."
 echo "═══════════════════════════════════════════════════════════"
 echo -e "${NC}"

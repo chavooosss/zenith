@@ -14,9 +14,9 @@
 ```bash
 # The 60-second proof — no Docker needed:
 ./scripts/killer-demo.sh
-# Spins up a 3-node grid, uploads a file, KILLS a node,
-# DELETES 3 of 9 shards from disk — and still downloads
-# the file bit-perfect, SHA-256 verified.
+# Spins up a 3-node grid, uploads a file (erasure-coded into
+# 9 shards spread across nodes), KILLS a node — and still
+# downloads the file from the surviving 6 shards, SHA-256 verified.
 ```
 
 ---
@@ -207,7 +207,7 @@ Tested on **2 physical machines over WiFi** (Ankara, Turkey — June 2026):
 
 ### The Killer Demo (recommended first run)
 
-One command, no Docker. Builds a 3-node grid on localhost, uploads a 2MB file (erasure-coded into 9 shards), kills the node that uploaded it, deletes 3 shards from a survivor's disk, and downloads the file back — bit-perfect, SHA-256 verified:
+One command, no Docker. Builds a 3-node grid on localhost, uploads a 2MB file (erasure-coded into 9 shards spread across the nodes), kills a node — losing its shards — and downloads the file back from the surviving 6 shards, bit-perfect and SHA-256 verified:
 
 ```bash
 ./scripts/killer-demo.sh
