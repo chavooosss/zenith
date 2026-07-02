@@ -12,13 +12,24 @@ pub mod zenith_proto {
 use zenith_proto::zenith_gateway_server::{ZenithGateway, ZenithGatewayServer};
 use zenith_proto::*;
 
+/// Backend node'ların beklediği JWT payload'ı (zenith-api::Claims ile aynı).
+#[derive(serde::Serialize)]
+struct GatewayClaims {
+    sub: String,
+    scope: Vec<String>,
+    exp: u64,
+    iat: u64,
+}
+
 /// Round-robin load balancer
 #[derive(Debug, Clone)]
 struct NodePool {
     nodes: Vec<String>,
     counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     client: reqwest::Client,
-    _jwt_secret: Option<String>,
+    jwt_secret: Option<String>,
+    /// (token, exp) — jwt_secret'tan üretilen token'ın cache'i.
+    token_cache: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>>,
 }
 
 impl NodePool {
@@ -30,7 +41,8 @@ impl NodePool {
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .unwrap(),
-            _jwt_secret: jwt_secret,
+            jwt_secret,
+            token_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -43,8 +55,40 @@ impl NodePool {
     }
 
     fn token(&self) -> String {
-        // Basit static admin token — gateway internal kullanım için.
-        // Production'da her istek için kısa ömürlü token üretilmeli.
+        // Öncelik: --jwt-secret verildiyse gateway kendi admin token'ını üretir
+        // (1 saat geçerli, son 60 saniyede yenilenir). Yoksa ZENITH_TOKEN env
+        // fallback'i — hazır bir token'la çalıştırmak için.
+        if let Some(secret) = &self.jwt_secret {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let mut cache = self.token_cache.lock().unwrap();
+            if let Some((tok, exp)) = cache.as_ref() {
+                if now + 60 < *exp {
+                    return tok.clone();
+                }
+            }
+            let claims = GatewayClaims {
+                sub: "gateway".to_string(),
+                scope: vec!["admin".to_string()],
+                exp: now + 3600,
+                iat: now,
+            };
+            match jsonwebtoken::encode(
+                &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+                &claims,
+                &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+            ) {
+                Ok(tok) => {
+                    *cache = Some((tok.clone(), claims.exp));
+                    return tok;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "gateway token üretilemedi — ZENITH_TOKEN fallback");
+                }
+            }
+        }
         std::env::var("ZENITH_TOKEN").unwrap_or_default()
     }
 

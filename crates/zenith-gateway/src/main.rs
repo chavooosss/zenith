@@ -45,5 +45,12 @@ async fn main() -> Result<()> {
         "zenith gateway başlatılıyor"
     );
 
+    if args.jwt_secret.is_none() && std::env::var("ZENITH_TOKEN").is_err() {
+        tracing::warn!(
+            "--jwt-secret (veya ZENITH_JWT_SECRET) ve ZENITH_TOKEN ikisi de yok — \
+             backend istekleri 401 alacak"
+        );
+    }
+
     server::run(nodes, args.grpc_port, args.jwt_secret).await
 }
