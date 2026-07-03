@@ -63,7 +63,7 @@ impl NodePool {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let mut cache = self.token_cache.lock().unwrap();
+            let mut cache = self.token_cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((tok, exp)) = cache.as_ref() {
                 if now + 60 < *exp {
                     return tok.clone();
