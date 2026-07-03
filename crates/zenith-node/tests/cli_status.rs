@@ -16,6 +16,7 @@ fn test_config() -> NodeConfig {
         drain_timeout_ms: 100,
         jwt_secret: None,
         seed_peers: vec![],
+        transport: zenith_infra::TransportKind::Tcp,
         data_dir: std::path::PathBuf::from("data"),
     }
 }

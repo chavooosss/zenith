@@ -52,6 +52,20 @@ pub struct NodeConfigFile {
     /// dizin bulunamadığı için persistence sessizce devre dışı kalıyordu.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
+    /// Node-to-node taşıma protokolü: `"tcp"` (varsayılan) veya `"quic"`.
+    /// QUIC, UDP tabanlıdır ve NAT hole punching ile uyumludur; her zaman
+    /// şifrelidir (tls.mode=disabled olsa bile self-signed cert kullanılır).
+    #[serde(default)]
+    pub transport: TransportKind,
+}
+
+/// Node-to-node taşıma protokolü seçimi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportKind {
+    #[default]
+    Tcp,
+    Quic,
 }
 
 fn default_data_dir() -> PathBuf {
@@ -90,6 +104,8 @@ pub struct NodeConfig {
     pub seed_peers: Vec<SocketAddr>,
     /// Kalıcı veri kök dizini.
     pub data_dir: PathBuf,
+    /// Node-to-node taşıma protokolü.
+    pub transport: TransportKind,
 }
 
 impl NodeConfig {
@@ -202,6 +218,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             jwt_secret: file.jwt_secret,
             seed_peers,
             data_dir: file.data_dir,
+            transport: file.transport,
         })
     }
 }

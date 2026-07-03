@@ -160,6 +160,84 @@ fn map_tls_error(e: rustls::Error) -> ZenithError {
     })
 }
 
+/// QUIC ALPN protokolü — iki taraf da bunu konuşmalı.
+pub const QUIC_ALPN: &[u8] = b"zenith";
+
+/// QUIC için rustls server config — TLS 1.3-only + ALPN.
+///
+/// QUIC, TLS 1.3 zorunlu kılar; TCP tarafındaki config TLS 1.2 de
+/// içerdiğinden quinn'e verilemez. `TlsMode::Disabled` da kabul edilir:
+/// QUIC her zaman şifrelidir, bu modda geçici self-signed sertifika
+/// üretilir (dev ile aynı malzeme).
+pub fn build_quic_server_config(config: &TlsConfig) -> Result<Arc<ServerConfig>> {
+    install_crypto_provider();
+    let (certs, key) = match &config.mode {
+        TlsMode::Disabled => {
+            let CertifiedKey { cert, key_pair } = dev_certified_key()?;
+            (
+                vec![cert.der().clone()],
+                PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
+            )
+        }
+        _ => load_material(config)?,
+    };
+
+    let mut server =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(map_tls_error)?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(map_tls_error)?;
+    server.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+
+    Ok(Arc::new(server))
+}
+
+/// QUIC için rustls client config — TLS 1.3-only + ALPN.
+///
+/// `Disabled` ve `Dev` modlarında sertifika doğrulaması atlanır
+/// (self-signed dev sertifikaları); `Files` modunda CA doğrulaması yapılır.
+pub fn build_quic_client_config(config: &TlsConfig) -> Result<Arc<ClientConfig>> {
+    install_crypto_provider();
+
+    let builder =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(map_tls_error)?;
+
+    let mut client = match &config.mode {
+        TlsMode::Disabled | TlsMode::Dev => builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(DevServerVerifier))
+            .with_no_client_auth(),
+        TlsMode::Files {
+            ca_path: Some(ca), ..
+        } => {
+            let mut roots = RootCertStore::empty();
+            for cert in load_certs(ca)? {
+                roots.add(cert).map_err(|e| {
+                    ZenithError::Security(SecurityError::CertificateInvalid(e.to_string()))
+                })?;
+            }
+            builder.with_root_certificates(roots).with_no_client_auth()
+        }
+        TlsMode::Files { ca_path: None, .. } => {
+            let (certs, _) = load_material(config)?;
+            let mut roots = RootCertStore::empty();
+            if let Some(leaf) = certs.into_iter().next() {
+                roots.add(leaf).map_err(|e| {
+                    ZenithError::Security(SecurityError::CertificateInvalid(e.to_string()))
+                })?;
+            }
+            builder.with_root_certificates(roots).with_no_client_auth()
+        }
+    };
+    client.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+
+    Ok(Arc::new(client))
+}
+
 /// Parses the configured server name for SNI.
 pub fn server_name(config: &TlsConfig) -> Result<ServerName<'static>> {
     if config.server_name.is_empty() {

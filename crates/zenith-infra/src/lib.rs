@@ -7,7 +7,7 @@ mod logging;
 
 pub use config::{
     default_config_path, load_config, load_config_blocking, parse_config_str, NodeConfig,
-    NodeConfigFile,
+    NodeConfigFile, TransportKind,
 };
 pub use logging::{init_default_logging, init_logging, LogConfig};
 

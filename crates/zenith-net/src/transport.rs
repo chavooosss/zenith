@@ -235,7 +235,7 @@ async fn accept_and_serve(
     }
 }
 
-async fn handle_stream<S>(
+pub(crate) async fn handle_stream<S>(
     stream: S,
     peer: SocketAddr,
     local_info: NodeInfo,
