@@ -34,6 +34,9 @@ pub struct NetworkConfig {
     pub message_handler: Option<Arc<dyn crate::transport::MessageHandler>>,
     /// Node capability — discovery announce'a dahil edilir.
     pub capability: Option<zenith_core::NodeCapability>,
+    /// Taşıma override'ı (örn. QUIC). `None` ise `security`'den türetilir
+    /// (Plain/Tls — eski davranış).
+    pub wire_transport: Option<WireTransport>,
 }
 
 impl NetworkConfig {
@@ -64,6 +67,7 @@ impl NetworkConfig {
             announce_interval: DEFAULT_ANNOUNCE_INTERVAL,
             message_handler: None,
             capability: None,
+            wire_transport: None,
         }
     }
 }
@@ -125,19 +129,33 @@ impl NetworkService {
             .clone()
             .unwrap_or_else(|| Arc::new(DefaultMessageHandler::new()));
 
-        let transport = WireTransport::from_security(config.security.clone());
+        let transport = config
+            .wire_transport
+            .clone()
+            .unwrap_or_else(|| WireTransport::from_security(config.security.clone()));
 
-        let use_tls = transport.is_tls();
+        let use_tls = transport.is_encrypted();
         let listen_addr = config.listen_addr;
 
-        let tcp = tokio::spawn(serve(
-            listen_addr,
-            config.node_info.clone(),
-            transport,
-            handler,
-            metrics.clone(),
-            shutdown_tcp,
-        ));
+        // QUIC seçildiyse UDP tabanlı accept döngüsü; yoksa TCP serve.
+        let tcp = if let WireTransport::Quic { tls, .. } = &transport {
+            let tls = tls.clone();
+            let info = config.node_info.clone();
+            let h = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let endpoint = crate::quic::make_server_endpoint(listen_addr, &tls)?;
+                crate::quic::serve_quic(endpoint, info, h, shutdown_tcp).await
+            })
+        } else {
+            tokio::spawn(serve(
+                listen_addr,
+                config.node_info.clone(),
+                transport,
+                handler,
+                metrics.clone(),
+                shutdown_tcp,
+            ))
+        };
 
         let announce = if let Some(cap) = config.capability.clone() {
             DiscoveryAnnounce::from_node_with_capability(&config.node_info, use_tls, cap)

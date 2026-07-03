@@ -22,6 +22,8 @@ ok()   { echo -e "  ${GREEN}✓${NC} $*"; }
 die()  { echo -e "  ${RED}✗ $*${NC}"; echo -e "  loglar: $WORK"; exit 1; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Taşıma protokolü: tcp (varsayılan) veya quic — ZENITH_TRANSPORT ile seçilir.
+TRANSPORT="${ZENITH_TRANSPORT:-tcp}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/zenith-demo.XXXXXX")"
 API_BASE=18080   # node1=18080 node2=18081 node3=18082
 COMM_BASE=17000
@@ -50,7 +52,7 @@ fi
 
 echo -e "${BOLD}"
 echo "═══════════════════════════════════════════════════════════"
-echo "  Zenith Killer Demo"
+echo "  Zenith Killer Demo (transport: $TRANSPORT)"
 echo "  \"Cihaz ölür, dosya yaşar\" — Reed-Solomon RS(6,3)"
 echo "═══════════════════════════════════════════════════════════"
 echo -e "${NC}"
@@ -84,6 +86,7 @@ discovery_port = $((DISC_BASE + i - 1))
 bind_addr = "127.0.0.1"
 advertise_addr = "127.0.0.1"
 drain_timeout_ms = 500
+transport = "$TRANSPORT"
 seed_peers = [$seeds]
 
 [tls]

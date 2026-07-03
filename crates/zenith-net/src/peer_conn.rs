@@ -150,6 +150,22 @@ impl PeerConnManager {
                 let writer = Box::new(writer) as BoxWriter;
                 Self::do_handshake_tls(reader, writer, &self.node_info).await
             }
+
+            WireTransport::Quic {
+                endpoint,
+                server_name,
+                ..
+            } => {
+                // connect_quic app-level handshake'i de yapar. Join stream'i
+                // komple writer olarak saklıyoruz — RecvStream canlı kalır,
+                // düşürülseydi karşı tarafa STOP_SENDING gider ve sunucunun
+                // (örn. Pong) yazma denemeleri bağlantıyı koparırdı.
+                let (stream, peer_info) =
+                    crate::quic::connect_quic(endpoint, addr, server_name, self.node_info.clone())
+                        .await?;
+                debug!(peer_id = %peer_info.id, "persistent handshake complete (quic)");
+                Ok(PeerConn::new(Box::new(stream) as BoxWriter))
+            }
         }
     }
 

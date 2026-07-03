@@ -99,7 +99,16 @@ impl NodeOrchestrator {
             info!(mode = ?ctx.config().mode, "tls enabled for peer transport");
         }
 
-        let transport = WireTransport::from_security(security.clone());
+        // Taşıma seçimi: config'te transport="quic" ise tüm node-to-node
+        // trafik QUIC üzerinden (UDP, her zaman şifreli, NAT-uyumlu);
+        // varsayılan tcp'de eski davranış (Plain/Tls).
+        let transport = if self.ctx.config().transport == zenith_infra::TransportKind::Quic {
+            let t = WireTransport::quic(&self.ctx.config().tls)?;
+            info!(%node_id, "quic transport aktif (comm_port UDP)");
+            t
+        } else {
+            WireTransport::from_security(security.clone())
+        };
         // PeerConnManager: TLS hazır olduktan sonra oluştur — doğru transport kullanılır.
         let peer_conns =
             PeerConnManager::new(self.ctx.node_info(), transport.clone(), security.clone());
@@ -214,6 +223,10 @@ impl NodeOrchestrator {
         );
         net_config.message_handler = Some(Arc::clone(&combined_handler));
         net_config.capability = Some(capability.clone());
+        // QUIC seçildiyse NetworkService de QUIC accept döngüsünü kurmalı.
+        if transport.is_quic() {
+            net_config.wire_transport = Some(transport.clone());
+        }
 
         let net = NetworkService::new(net_config).with_peers(Arc::clone(&shared_peers));
         let net_handle = net.spawn();

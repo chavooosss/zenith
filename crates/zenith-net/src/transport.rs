@@ -21,6 +21,15 @@ use crate::message::WireMessage;
 pub enum WireTransport {
     Plain,
     Tls(Arc<SecurityContext>),
+    /// QUIC — UDP tabanlı, her zaman şifreli (TLS 1.3). NAT hole punching
+    /// ile uyumlu tek taşıma. `endpoint` paylaşılan client endpoint'idir:
+    /// tüm outbound bağlantılar aynı UDP soketinden çıkar (tek public
+    /// adres eşlemesi — NAT traversal için önemli).
+    Quic {
+        endpoint: quinn::Endpoint,
+        server_name: String,
+        tls: zenith_security::TlsConfig,
+    },
 }
 
 impl WireTransport {
@@ -29,9 +38,30 @@ impl WireTransport {
         matches!(self, Self::Tls(_))
     }
 
+    /// Şifreli mi? (TLS veya QUIC — QUIC her zaman şifrelidir.)
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        !matches!(self, Self::Plain)
+    }
+
+    #[must_use]
+    pub fn is_quic(&self) -> bool {
+        matches!(self, Self::Quic { .. })
+    }
+
     #[must_use]
     pub fn from_security(security: Option<Arc<SecurityContext>>) -> Self {
         security.map_or(Self::Plain, Self::Tls)
+    }
+
+    /// QUIC transport kurar: paylaşılan client endpoint + TLS config.
+    pub fn quic(tls: &zenith_security::TlsConfig) -> Result<Self> {
+        let endpoint = crate::quic::make_client_endpoint(tls)?;
+        Ok(Self::Quic {
+            endpoint,
+            server_name: tls.server_name.clone(),
+            tls: tls.clone(),
+        })
     }
 }
 
@@ -139,6 +169,13 @@ pub async fn serve(
         WireTransport::Tls(_) => {
             info!(%listen_addr, "tls transport listening");
         }
+
+        WireTransport::Quic { .. } => {
+            // QUIC kendi accept döngüsünü kullanır (quic::serve_quic).
+            return Err(ZenithError::Network(NetworkError::Protocol(
+                "quic transport requires serve_quic, not tcp serve".into(),
+            )));
+        }
     }
 
     loop {
@@ -232,6 +269,10 @@ async fn accept_and_serve(
 
             handle_stream(tls, peer, local_info, handler).await
         }
+
+        WireTransport::Quic { .. } => Err(ZenithError::Network(NetworkError::Protocol(
+            "quic transport does not accept tcp connections".into(),
+        ))),
     }
 }
 
@@ -386,12 +427,37 @@ async fn open_client_stream(peer: SocketAddr, transport: &WireTransport) -> Resu
 
             Ok(ClientStream::Tls(Box::new(tls)))
         }
+
+        WireTransport::Quic {
+            endpoint,
+            server_name,
+            ..
+        } => {
+            let conn = endpoint
+                .connect(peer, server_name)
+                .map_err(|e| {
+                    ZenithError::Network(NetworkError::Protocol(format!(
+                        "quic connect {peer}: {e}"
+                    )))
+                })?
+                .await
+                .map_err(|e| {
+                    ZenithError::Network(NetworkError::Protocol(format!(
+                        "quic handshake {peer}: {e}"
+                    )))
+                })?;
+            let (send, recv) = conn.open_bi().await.map_err(|e| {
+                ZenithError::Network(NetworkError::Protocol(format!("quic open_bi {peer}: {e}")))
+            })?;
+            Ok(ClientStream::Quic(Box::new(tokio::io::join(recv, send))))
+        }
     }
 }
 
 enum ClientStream {
     Plain(TcpStream),
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+    Quic(Box<tokio::io::Join<quinn::RecvStream, quinn::SendStream>>),
 }
 
 async fn handshake_on_stream<S>(stream: S, info: NodeInfo) -> Result<()>
@@ -422,6 +488,8 @@ pub async fn connect_handshake(
         ClientStream::Plain(s) => handshake_on_stream(s, info).await,
 
         ClientStream::Tls(s) => handshake_on_stream(*s, info).await,
+
+        ClientStream::Quic(s) => handshake_on_stream(*s, info).await,
     }
 }
 
@@ -437,6 +505,8 @@ pub async fn ping(
         ClientStream::Plain(s) => ping_on_stream(s, node_id).await,
 
         ClientStream::Tls(s) => ping_on_stream(*s, node_id).await,
+
+        ClientStream::Quic(s) => ping_on_stream(*s, node_id).await,
     }
 }
 
@@ -504,6 +574,7 @@ pub async fn send_wire_message(
     match stream {
         ClientStream::Plain(s) => send_wire_message_on_stream(s, node_info, message).await,
         ClientStream::Tls(s) => send_wire_message_on_stream(*s, node_info, message).await,
+        ClientStream::Quic(s) => send_wire_message_on_stream(*s, node_info, message).await,
     }
 }
 
@@ -544,6 +615,7 @@ pub async fn push_chunk(
     match stream {
         ClientStream::Plain(s) => push_chunk_on_stream(s, key, data, node_info).await,
         ClientStream::Tls(s) => push_chunk_on_stream(*s, key, data, node_info).await,
+        ClientStream::Quic(s) => push_chunk_on_stream(*s, key, data, node_info).await,
     }
 }
 
@@ -594,6 +666,7 @@ pub async fn connect_and_get_info(
     match stream {
         ClientStream::Plain(s) => get_info_on_stream(s, local_info).await,
         ClientStream::Tls(s) => get_info_on_stream(*s, local_info).await,
+        ClientStream::Quic(s) => get_info_on_stream(*s, local_info).await,
     }
 }
 
