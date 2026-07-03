@@ -31,12 +31,15 @@ die()  { echo -e "  ${RED}✗ $*${NC}"; exit 1; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# ── 1. Kendi LAN IP'sini bul ──
-step "1/5 — LAN IP tespit ediliyor"
-MY_IP="$(ip -4 addr show 2>/dev/null | grep -oP 'inet \K[\d.]+' \
-    | grep -E '^(192\.168|10\.|172\.(1[6-9]|2[0-9]|3[01]))\.' | grep -v '172.17' | head -1)"
-[ -n "$MY_IP" ] || die "LAN IP bulunamadı — WiFi'a bağlı mısın?"
-ok "bu makine: $MY_IP"
+# ── 1. Kendi IP'sini bul — internete çıkan interface'in adresi ──
+# `ip route get` default route'un kaynak IP'sini verir: Docker/libvirt
+# köprülerini (172.17-31.x) değil, gerçek WiFi/hotspot adresini seçer.
+step "1/5 — IP tespit ediliyor (internet çıkışı)"
+MY_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[\d.]+' | head -1)"
+[ -n "$MY_IP" ] || MY_IP="$(ip -4 addr show 2>/dev/null | grep -oP 'inet \K[\d.]+' \
+    | grep -E '^(192\.168|10\.)\.' | head -1)"
+[ -n "$MY_IP" ] || die "IP bulunamadı — ağa bağlı mısın?"
+ok "bu makine: $MY_IP (internet çıkış interface'i)"
 
 # ── 2. Derle ──
 step "2/5 — release binary derleniyor (ilk sefer birkaç dakika)"
