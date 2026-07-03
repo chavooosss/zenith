@@ -2,13 +2,13 @@
 
 **Zaten sahip olduğun cihazları tek bir dayanıklı kişisel bulut'a dönüştür.** Zenith, eski laptop ve masaüstü bilgisayarlarının CPU, RAM ve depolamasını tek bir grid'de birleştirir: dosyalar erasure coding ile cihazlara dağılır — bir makine ölse hiçbir şey kaybolmaz — ve ağır işler en boştaki node'da çalışır.
 
-**309 test · 11 crate · ~33.000 satır Rust · clippy temiz**
+**331 test · 11 crate · ~33.000 satır Rust · clippy temiz**
 
 ```bash
 # 60 saniyelik kanıt — Docker gerekmez:
 ./scripts/killer-demo.sh
-# 3 node'luk grid kurar, dosya yükler, bir node'u ÖLDÜRÜR,
-# bir node'u ÖLDÜRÜR (shard'ları gider) — ve dosyayı yine de
+# 3 node'luk grid kurar, dosya yükler, bir node'u ÖLDÜRÜR
+# (shard'ları gider) — ve dosyayı yine de
 # kalan 6 shard'dan bit-perfect indirir, SHA-256 doğrulamalı.
 ```
 
@@ -18,12 +18,12 @@
 
 Zenith, herhangi bir makine koleksiyonunu — çekmecede tozlanan eski laptop'lar dahil — birleşik bir hesaplama ve depolama grid'ine dönüştüren eşler arası (P2P) dağıtık platformdur. Node'lar birbirini otomatik keşfeder, Raft konsensüs ile lider seçer ve görevleri gerçek zamanlı yetenek ve tahminli gelecek yüke göre dağıtır.
 
-Datacenter orkestratörlerinin (Kubernetes, Nomad) aksine Zenith, insanların evde gerçekten sahip olduğu makineler için tasarlandı: karışık işletim sistemleri ve mimariler, güvenilmez erişilebilirlik, NAT arkasındaki ev ağları. NAT traversal, peer itibar sistemi ve erasure-coded depolamanın sebebi bu — bir raf dolusu güvenilir sunucu varsayımı yok.
+Datacenter orkestratörlerinin (Kubernetes, Nomad) aksine Zenith, insanların evde gerçekten sahip olduğu makineler için tasarlandı: karışık işletim sistemleri ve mimariler, güvenilmez erişilebilirlik. Uyarlanabilir arıza tespiti, peer itibar sistemi ve erasure-coded depolamanın sebebi bu — bir raf dolusu güvenilir sunucu varsayımı yok. (NAT arkasındaki cihazlar için NAT traversal yol haritasında — modül yazıldı ama henüz bağlanmadı.)
 
 ### Zenith'i Benzersiz Yapan Özellikler
 
-- **Sıfır Konfigürasyon Mesh Ağı** — STUN/UDP hole punching ile NAT traversal. Ev modeminin arkasındaki node'lar port yönlendirme olmadan global mesh'e katılır.
-- **Yapay Zeka Destekli Zamanlama** — Holt'un çift üstel düzleştirme algoritması ile node yükünü 5 dakika önceden tahmin eder. Veri, görev gelmeden *önce* hedef node'a kaydırılır.
+- **Yapay Zeka Destekli Zamanlama** — Holt'un çift üstel düzleştirme algoritması node yükünü 5 dakika önceden tahmin eder; yeterli veri birikince görevler anlık yüke değil *öngörülen* yüke göre yerleştirilir.
+- **Phi Birikimli Arıza Tespiti** — Uyarlanabilir dedektör (Hayashibara et al.): ölü node sabit 120 sn yerine saniyeler içinde tespit edilir; sabit zaman aşımı yedek olarak kalır.
 - **WASM Sandbox** — Güvenilmeyen iş yükleri wasmtime içinde CPU zaman limiti (10s) ve bellek sınırı (64MB) ile çalışır. Dosya sistemi ve ağ erişimi yok.
 - **Erasure Coding** — Yüklenen her dosya Reed-Solomon RS(6,3) ile 9 shard'a bölünür (6 veri + 3 parite) ve node'lara dağılır. Herhangi 6 shard dosyayı kurtarır: node ölsün, shard silinsin — veri yaşar. Her indirmede SHA-256 bütünlük doğrulaması yapılır.
 - **Kriptografik Çitler** — HKDF türetilmiş fence token'ları, lider değişikliğinden sonra eski executor'ların sonuçları üzerine yazmasını engeller.
@@ -63,7 +63,7 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 |---|---|
 | `zenith-core` | Görev modeli, NodeId, olaylar, yetenek sistemi |
 | `zenith-consensus` | Raft lider seçimi, log replikasyonu, anlık görüntüler |
-| `zenith-net` | TCP/mTLS taşıma, MessagePack çerçeveleme, UDP keşif, NAT traversal, bağlantı havuzu |
+| `zenith-net` | TCP/mTLS taşıma, MessagePack çerçeveleme, UDP keşif, bağlantı havuzu, NAT traversal modülü (henüz bağlı değil) |
 | `zenith-security` | Grid anahtar türetme (HKDF), mTLS sertifikaları, kriptografik çitler |
 | `zenith-storage` | Chunk deposu, Reed-Solomon erasure coding, replikasyon |
 | `zenith-system` | Küme kaydı, zamanlayıcı, KV deposu, hash ring, phi dedektörü, tahminlemeli YZ |
@@ -71,6 +71,9 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 | `zenith-node` | Orkestratör, WASM sandbox, görev yürütücü, REPL |
 | `zenith-infra` | TOML yapılandırma, loglama kurulumu |
 | `zenith-cli` | Komut satırı arayüzü |
+| `zenith-gateway` | gRPC gateway — kümenin REST API'sine tek giriş noktası |
+
+Ayrıca `sdk/python` altında sıfır bağımlılıklı **Python SDK** var (görev, KV, dosya yükleme/indirme, plugin, metrik).
 
 ---
 
@@ -80,18 +83,18 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 - Lider seçimi, log replikasyonu ve kalp atışı ile Raft konsensüs
 - Yüksek verimli komut işleme için toplu teklif (batch propose)
 - Anlık görüntü + log sıkıştırma (1000 girişten sonra otomatik tetiklenir)
-- SQLite ile kalıcı Raft durumu
+- Kalıcı Raft durumu (term/oy/log tam küme yeniden başlatmasını atlatır)
 
 ### Ağ İletişimi
 - MessagePack tel protokolü ile TCP taşıma (JSON'a göre ~5-10x bant genişliği tasarrufu)
 - mTLS karşılıklı kimlik doğrulama (geliştirme modunda otomatik sertifika)
-- UDP eş keşfi (LAN yayını)
-- NAT traversal: STUN bağlama, buluşma sunucusu, UDP hole punching
+- UDP eş keşfi (LAN yayını) + inbound handshake kaydı (geri dönen node UDP yayını olmadan da yeniden keşfedilir)
 - Semafor tabanlı geri basınç ile bağlantı havuzu
-- Gossip v2 anti-entropi (Merkle özet senkronizasyonu)
+- Gossip v2 anti-entropi (SHA-256 özet senkronizasyonu)
+- Phi birikimli arıza tespiti (saniyeler) + 120 sn sabit zaman aşımı yedeği
 
 ### Görev Yürütme
-- 11 yerleşik fonksiyon: `ping`, `echo`, `sha256`, `upcase`, `env`, `b64enc`, `b64dec`, `wordcount`, `rev`, `timestamp`, `wasm`
+- 18 yerleşik fonksiyon: `ping`, `echo`, `sha256`, `upcase`, `base64`, `base64dec`, `len`, `wordcount`, `reverse`, `sleep`, `version`, `wasm`, `sysinfo`, `hostname`, `time`, `env`, `http`, `calc` (+ `exec`, varsayılan KAPALI — `ZENITH_ENABLE_EXEC=1` gerektirir)
 - Çalışma zamanında özel fonksiyon kaydı
 - Pipeline yürütme (zincirleme fonksiyon bileşimi)
 - wasmtime ile WASM sandbox (cranelift JIT, epoch kesintisi)
@@ -105,7 +108,7 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 - Dosya transfer protokolü (chunk gönder/al)
 
 ### Dağıtık Sistemler
-- WATCH (değişiklik aboneliği) ile dağıtık KV deposu
+- Raft replikasyonlu dağıtık KV deposu (1MB değer limiti; follower'a gelen yazma lidere forward edilir)
 - Tutarlı karma (150 sanal düğüm, minimum bozulma)
 - Phi birikimli arıza dedektörü (uyarlanabilir, CDF tabanlı)
 - Checkout/checkin ve geri basınç ile bağlantı havuzu
@@ -114,7 +117,7 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 
 ### Güvenlik
 - Kapsam tabanlı yetkilendirme ile JWT kimlik doğrulama
-- IP başına token bucket hız sınırlama (100 patlama, 10/sn yenileme)
+- IP başına token bucket hız sınırlama (1000 patlama, 200/sn yenileme)
 - Görev başına fence token'lar için HKDF grid anahtar türetme
 - Tüm node-to-node iletişim için mTLS
 
@@ -122,7 +125,7 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 - Metrik halka tamponu (360 örnek, 10sn aralıkla 1 saat)
 - Holt'un çift üstel düzleştirmesi (α=0.3, β=0.1)
 - Node başına 5 dakikalık yük tahmini
-- Tahminli yüke dayalı proaktif veri yerleşimi
+- Tahmin güveni ≥ 0.3 olunca (≈90 sn veri) görev yerleşimi öngörülen yüke göre; altında anlık yüke düşer
 
 ---
 
@@ -140,7 +143,7 @@ Tek komut, Docker gerekmez. Localhost'ta 3 node'luk grid kurar, 2MB dosya yükle
 
 ```bash
 cargo build --release
-./target/release/zenith-node --config config/node.toml
+./target/release/zenith-node start --config config/node.toml
 ```
 
 ### 3 Node'lu Docker Kümesi
@@ -153,16 +156,20 @@ Kümeyi doğrula:
 
 ```bash
 # Sağlık kontrolü
-curl http://localhost:3001/health
+curl http://localhost:9081/health
 
 # Görev gönder
-curl -X POST http://localhost:3001/v1/tasks \
+TOKEN=... # node loglarındaki başlangıç token'ı
+curl -X POST http://localhost:9081/v1/tasks \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"function":"ping","input":""}'
+  -d '{"command": "ping merhaba"}'
 
 # KV deposu
-curl -X PUT http://localhost:3001/v1/kv/merhaba -d 'dünya'
-curl http://localhost:3001/v1/kv/merhaba
+curl -X PUT http://localhost:9081/v1/kv/merhaba \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"value": "dünya"}'
+curl http://localhost:9082/v1/kv/merhaba -H "Authorization: Bearer $TOKEN"
 ```
 
 ---
@@ -172,25 +179,27 @@ curl http://localhost:3001/v1/kv/merhaba
 | Metot | Endpoint | Açıklama |
 |---|---|---|
 | `GET` | `/health` | Sağlık kontrolü (herkese açık) |
-| `GET` | `/metrics` | Prometheus metrikleri (herkese açık) |
+| `GET` | `/v1/cluster` | Küme durumu + yaşayan node'lar |
+| `POST` | `/v1/auth/token` | Viewer/operator token üret (sadece admin) |
 | `POST` | `/v1/tasks` | Görev gönder |
-| `GET` | `/v1/tasks/{id}` | Görev durumu |
-| `GET` | `/v1/tasks/{id}/result` | Görev sonucu |
+| `GET` | `/v1/tasks/{id}` | Görev durumu + sonucu |
 | `GET` | `/v1/functions` | Mevcut fonksiyonları listele |
-| `POST` | `/v1/pipelines` | Pipeline gönder (zincirleme görevler) |
+| `POST` | `/v1/pipelines` | Pipeline gönder (en fazla 10 adım) |
 | `GET` | `/v1/kv/{key}` | KV girişi oku |
-| `PUT` | `/v1/kv/{key}` | KV girişi yaz |
-| `DELETE` | `/v1/kv/{key}` | KV girişi sil |
+| `PUT` | `/v1/kv/{key}` | KV girişi yaz (Raft replikasyonlu, max 1MB; follower lidere forward eder) |
+| `DELETE` | `/v1/kv/{key}` | KV girişi sil (Raft replikasyonlu) |
 | `GET` | `/v1/kv?prefix=` | KV girişlerini listele |
-| `POST` | `/v1/cluster/join` | Kümeye node ekle |
-| `POST` | `/v1/cluster/leave` | Kümeden node çıkar |
+| `GET` | `/v1/audit` | Denetim kaydı (sadece admin) |
+| `PUT` | `/v1/files/{path}` | Dosya yükle (max 100MB) |
+| `GET` | `/v1/files/{path}` | Dosya metadata'sı |
+| `GET` | `/v1/files/{path}/download` | Dosya indir |
 
 ---
 
 ## Test
 
 ```bash
-# Tüm 277 testi çalıştır
+# Tüm 331 testi çalıştır
 cargo test --workspace
 
 # Clippy (sıfır uyarı)
@@ -204,7 +213,7 @@ cargo fmt --all -- --check
 
 ## CI/CD
 
-GitHub Actions ile 5 iş:
+GitHub Actions ile `ubuntu-latest` üzerinde 7 iş (+ Windows):
 
 | İş | Açıklama |
 |---|---|
@@ -212,7 +221,9 @@ GitHub Actions ile 5 iş:
 | `clippy` | `cargo clippy -- -D warnings` |
 | `fmt` | `cargo fmt -- --check` |
 | `cross-arm64` | `cargo build --target aarch64-unknown-linux-gnu` |
-| `docker` | Build + 3 node'lu küme duman testi |
+| `windows` | Windows derlemesi (`continue-on-error`) |
+| `killer-demo` | Uçtan uca kanıt: 3 node, yükle, node öldür, bit-perfect kurtar (main push) |
+| `docker` | İmaj build + 3 node'lu compose duman testi (main push) |
 
 ---
 
@@ -225,7 +236,8 @@ GitHub Actions ile 5 iş:
 - [x] **Faz 5** — Üretim sağlamlaştırma (anlık görüntüler, hız sınırlama, zarif boşaltma)
 - [x] **Faz 6** — İleri dağıtık (KV deposu, tutarlı karma, phi dedektörü)
 - [ ] **Faz 7** — Görünürlük + dağıtım (blog serisi, K8s operatör, AWS rehberi)
-- [x] **Faz 8** — Devrim (NAT traversal mesh, YZ tahminlemeli zamanlayıcı)
+- [x] **Faz 8** — YZ tahminlemeli zamanlayıcı (Holt tahmini görev yerleşimini yönetiyor) + phi arıza tespiti
+- [ ] **Faz 8.5** — NAT traversal mesh (modül yazıldı; TCP taşıma UDP hole punching kullanamadığından taşıma tasarımına bağlı)
 - [ ] **Faz 9** — Çapraz platform (Windows + Android desteği, evrensel mesh)
 
 ---
@@ -237,7 +249,7 @@ GitHub Actions ile 5 iş:
 - **Taşıma:** TCP + MessagePack (rmp-serde)
 - **TLS:** rustls + rcgen (otomatik geliştirme sertifikaları)
 - **WASM:** wasmtime v29 + cranelift JIT
-- **Depolama:** SQLite (rusqlite) + bellek içi chunk deposu
+- **Depolama:** SQLite (rusqlite: KV/dosya metadata/görevler) + disk üstü chunk deposu; Raft durumu diskte JSON
 - **API:** Axum + Tower middleware
 - **Kimlik Doğrulama:** JWT (jsonwebtoken) + HMAC
 - **Erasure Coding:** reed-solomon-erasure

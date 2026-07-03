@@ -131,19 +131,98 @@ impl WasmSandbox {
         match exec_result {
             Ok(()) => {}
             Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("epoch") {
+                // Epoch deadline kesintisi Trap::Interrupt üretir — mesaj
+                // metninde "epoch" geçmez (wasmtime 29), downcast şart.
+                if e.downcast_ref::<Trap>() == Some(&Trap::Interrupt) {
                     return Err(format!(
                         "wasm execution timeout ({}ms limit)",
                         timeout.as_millis()
                     ));
                 }
-                return Err(format!("wasm runtime error: {msg}"));
+                return Err(format!("wasm runtime error: {e}"));
             }
         }
 
         // 9. stdout'u oku.
         let output = stdout.contents().to_vec();
         Ok(output)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compile_wat(src: &str) -> Vec<u8> {
+        wat::parse_str(src).expect("geçerli wat")
+    }
+
+    #[tokio::test]
+    async fn runs_module_and_captures_stdout() {
+        let sandbox = WasmSandbox::new().unwrap();
+        // fd_write ile stdout'a "merhaba" yazan minimal WASI modülü.
+        let wasm = compile_wat(
+            r#"(module
+                (import "wasi_snapshot_preview1" "fd_write"
+                    (func $fd_write (param i32 i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 8) "merhaba")
+                (func (export "_start")
+                    ;; iovec[0] = { ptr: 8, len: 7 }
+                    (i32.store (i32.const 0) (i32.const 8))
+                    (i32.store (i32.const 4) (i32.const 7))
+                    (drop (call $fd_write
+                        (i32.const 1)   ;; fd=1 stdout
+                        (i32.const 0)   ;; iovec ptr
+                        (i32.const 1)   ;; iovec sayısı
+                        (i32.const 20)  ;; yazılan bayt sayısı çıkışı
+                    ))))"#,
+        );
+        let out = sandbox
+            .execute(&wasm, &[], Duration::from_secs(5), 64)
+            .await
+            .expect("modül çalışmalı");
+        assert_eq!(out, b"merhaba");
+    }
+
+    #[tokio::test]
+    async fn epoch_limit_kills_infinite_loop() {
+        let sandbox = WasmSandbox::new().unwrap();
+        let wasm = compile_wat(r#"(module (func (export "_start") (loop (br 0))))"#);
+        let started = std::time::Instant::now();
+        let res = sandbox
+            .execute(&wasm, &[], Duration::from_secs(2), 64)
+            .await;
+        let msg = res.expect_err("sonsuz döngü kesilmeli");
+        assert!(msg.contains("timeout"), "epoch timeout beklenirdi: {msg}");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "kesinti makul sürede gelmeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_cap_blocks_oversized_module() {
+        let sandbox = WasmSandbox::new().unwrap();
+        // 2000 sayfa = 125 MB > 64 MB sınırı → instantiation reddedilmeli.
+        let wasm = compile_wat(r#"(module (memory 2000) (func (export "_start")))"#);
+        let res = sandbox
+            .execute(&wasm, &[], Duration::from_secs(2), 64)
+            .await;
+        assert!(res.is_err(), "bellek sınırını aşan modül reddedilmeli");
+    }
+
+    #[tokio::test]
+    async fn malformed_bytes_rejected() {
+        let sandbox = WasmSandbox::new().unwrap();
+        let res = sandbox
+            .execute(b"bu kesinlikle wasm degil", &[], Duration::from_secs(2), 64)
+            .await;
+        let msg = res.expect_err("bozuk modül reddedilmeli");
+        assert!(msg.contains("compile"), "derleme hatası beklenirdi: {msg}");
     }
 }

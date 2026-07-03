@@ -4379,6 +4379,7 @@ dependencies = [
  "tracing",
  "wasmtime",
  "wasmtime-wasi",
+ "wat",
  "zenith-api",
  "zenith-consensus",
  "zenith-core",
