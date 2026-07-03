@@ -18,9 +18,6 @@ use zenith_net::{connect_and_get_info, PeerRegistry, WireTransport};
 /// Retry aralığı.
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Maksimum retry sayısı.
-const MAX_RETRIES: usize = 12; // 12 × 5s = 60 saniye
-
 /// Seed peer'lara bağlan — başarısız olanları arka planda retry et.
 pub fn spawn_seed_connector(
     seeds: Vec<SocketAddr>,
@@ -45,7 +42,10 @@ pub fn spawn_seed_connector(
 
         let mut attempt = 0;
 
-        while !pending.is_empty() && attempt < MAX_RETRIES {
+        // Seed'e bağlanana kadar süresiz dene (5s aralık + shutdown kontrolü).
+        // İki-NAT/mobil ortamda UDP discovery ağları geçmez → seed tek yoldur;
+        // 60s cap (eski MAX_RETRIES) flaky mobil bağlantıda erken pes ediyordu.
+        while !pending.is_empty() {
             let mut connected = Vec::new();
 
             for &addr in &pending {
@@ -70,7 +70,13 @@ pub fn spawn_seed_connector(
                         connected.push(addr);
                     }
                     Err(e) => {
-                        debug!(%addr, attempt, error = %e, "seed peer bağlantısı başarısız — retry");
+                        // NAT teşhisi için görünür: ilk denemede ve her 4
+                        // denemede bir warn (spam yapmadan durumu bildir).
+                        if attempt == 0 || attempt % 4 == 0 {
+                            warn!(%addr, attempt, error = %e, "seed peer'a bağlanılamıyor — retry (NAT/erişim?)");
+                        } else {
+                            debug!(%addr, attempt, error = %e, "seed peer bağlantısı başarısız — retry");
+                        }
                     }
                 }
             }

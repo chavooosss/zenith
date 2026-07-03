@@ -16,7 +16,7 @@ use std::sync::Arc;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{ClientConfig, Endpoint, ServerConfig};
 use tokio::sync::watch;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use zenith_core::{NetworkError, NodeInfo, Result, ZenithError};
 use zenith_security::TlsConfig;
 
@@ -154,18 +154,22 @@ pub async fn serve_quic(
 
                 tokio::spawn(async move {
                     let peer = incoming.remote_address();
+                    debug!(%peer, "quic inbound bağlantı — handshake başlıyor");
                     let conn = match incoming.await {
                         Ok(c) => c,
                         Err(e) => {
-                            debug!(%peer, error = %e, "quic bağlantısı kurulamadı");
+                            // NAT/mTLS teşhisi için görünür seviyede: gelen
+                            // bağlantının QUIC/TLS handshake'i neden düştü?
+                            warn!(%peer, error = %e, "quic inbound handshake başarısız (mTLS/NAT?)");
                             return;
                         }
                     };
+                    debug!(%peer, "quic handshake tamam — bi-stream bekleniyor");
                     // Karşı taraf mesaj kanalı olarak tek bi-stream açar.
                     let (send, recv) = match conn.accept_bi().await {
                         Ok(s) => s,
                         Err(e) => {
-                            debug!(%peer, error = %e, "quic bi-stream açılamadı");
+                            warn!(%peer, error = %e, "quic bi-stream açılamadı (accept_bi)");
                             return;
                         }
                     };
@@ -369,5 +373,61 @@ mod tests {
         // Timeout ya da hata — her ikisi de "bağlanamadı" demektir.
         let rejected = matches!(result, Ok(Err(_)) | Err(_));
         assert!(rejected, "yanlış secret reddedilmeliydi: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn stun_endpoint_mtls_accepts_and_dials() {
+        // nat_traversal yolunun (make_server_endpoint_with_stun) mTLS'li
+        // ikili rolü: STUN erişilemez STUN sunucusuyla (public=None) kurulur
+        // ama endpoint hem ACCEPT hem CONNECT yapabilmeli. Bu, PC1'in Senaryo
+        // B'deki tam kurulumudur — iki-laptop testinde handshake tamamlanmadı,
+        // burada mTLS'in bu yolda çalıştığını izole ediyoruz.
+        let tls = dev_tls();
+        let secret = "nat-yolu-grid-secret-32-karakterden-uzun";
+        // Erişilemez STUN adresi — keşif başarısız olur, public=None döner.
+        let (endpoint, public) = make_server_endpoint_with_stun(
+            "127.0.0.1:0".parse().unwrap(),
+            &tls,
+            Some(secret),
+            &["127.0.0.1:1"], // kimse dinlemiyor → STUN timeout
+        )
+        .unwrap();
+        assert!(public.is_none(), "erişilemez STUN'da public None olmalı");
+        let server_addr = endpoint.local_addr().unwrap();
+
+        // 1) Bu endpoint ACCEPT edebilmeli (server rolü).
+        let (_tx, rx) = watch::channel(false);
+        let handler: Arc<dyn MessageHandler> = Arc::new(DefaultMessageHandler::new());
+        let srv_info = test_info("stun-srv");
+        let srv_id = srv_info.id;
+        tokio::spawn(serve_quic(endpoint.clone(), srv_info, handler, rx));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let client = make_client_endpoint(&tls, Some(secret)).unwrap();
+        let r1 = connect_quic(&client, server_addr, "zenith.local", test_info("cli")).await;
+        assert!(r1.is_ok(), "STUN endpoint mTLS ile accept etmeli: {r1:?}");
+
+        // 2) Aynı endpoint CONNECT edebilmeli (client rolü — hole punch için).
+        let peer_tls = dev_tls();
+        let peer_ep =
+            make_server_endpoint("127.0.0.1:0".parse().unwrap(), &peer_tls, Some(secret)).unwrap();
+        let peer_addr = peer_ep.local_addr().unwrap();
+        let (_tx2, rx2) = watch::channel(false);
+        let ph: Arc<dyn MessageHandler> = Arc::new(DefaultMessageHandler::new());
+        tokio::spawn(serve_quic(peer_ep, test_info("peer-srv"), ph, rx2));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let r2 = connect_quic(
+            &endpoint,
+            peer_addr,
+            "zenith.local",
+            test_info("stun-as-client"),
+        )
+        .await;
+        assert!(
+            r2.is_ok(),
+            "STUN endpoint client olarak da bağlanmalı: {r2:?}"
+        );
+        let _ = srv_id;
     }
 }
