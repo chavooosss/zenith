@@ -49,6 +49,7 @@ async fn nodes_discover_each_other() {
         broadcast_addr: discovery_b,
         announce: make_announce(node_a, comm_a, "node-a"),
         announce_interval: Duration::from_millis(100),
+        grid_secret: None,
     };
 
     let config_b = DiscoveryConfig {
@@ -56,6 +57,7 @@ async fn nodes_discover_each_other() {
         broadcast_addr: discovery_a,
         announce: make_announce(node_b, comm_b, "node-b"),
         announce_interval: Duration::from_millis(100),
+        grid_secret: None,
     };
 
     let (tx_a, rx_a) = watch::channel(false);
