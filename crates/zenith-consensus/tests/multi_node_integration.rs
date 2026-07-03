@@ -104,10 +104,10 @@ impl ClusterFixture {
             loop {
                 for &id in &node_ids {
                     // Non-blocking recv dene.
-                    if let Ok(event) = self.events.get_mut(&id).unwrap().try_recv() {
-                        if let ConsensusEvent::BecameLeader { term } = event {
-                            return (id, term);
-                        }
+                    if let Ok(ConsensusEvent::BecameLeader { term }) =
+                        self.events.get_mut(&id).unwrap().try_recv()
+                    {
+                        return (id, term);
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

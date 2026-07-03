@@ -231,7 +231,7 @@ async fn two_node_discovery_raft_and_replication() {
     tokio::spawn(
         Replicator::new(
             id_a,
-            ReplicationPolicy::default(),
+            ReplicationPolicy,
             Arc::clone(&storage_a),
             Arc::clone(&peers_a),
             events_a.clone(),
@@ -243,7 +243,7 @@ async fn two_node_discovery_raft_and_replication() {
     tokio::spawn(
         Replicator::new(
             id_b,
-            ReplicationPolicy::default(),
+            ReplicationPolicy,
             Arc::clone(&storage_b),
             Arc::clone(&peers_b),
             events_b.clone(),

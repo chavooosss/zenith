@@ -42,9 +42,8 @@ async fn single_node_can_propose() {
 
     timeout(Duration::from_secs(2), async {
         loop {
-            match event_rx.recv().await.unwrap() {
-                ConsensusEvent::BecameLeader { .. } => break,
-                _ => {}
+            if let ConsensusEvent::BecameLeader { .. } = event_rx.recv().await.unwrap() {
+                break;
             }
         }
     })
@@ -56,9 +55,10 @@ async fn single_node_can_propose() {
 
     let committed = timeout(Duration::from_secs(2), async {
         loop {
-            match event_rx.recv().await.unwrap() {
-                ConsensusEvent::EntryCommitted { index, command } => break (index, command),
-                _ => {}
+            if let ConsensusEvent::EntryCommitted { index, command } =
+                event_rx.recv().await.unwrap()
+            {
+                break (index, command);
             }
         }
     })

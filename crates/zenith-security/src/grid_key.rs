@@ -392,7 +392,7 @@ mod tests {
     async fn store_get_roundtrip() {
         let store = GridKeyStore::new();
         let key = GridKey::generate();
-        let expected = key.as_bytes().clone();
+        let expected = *key.as_bytes();
         store.receive_key(key).await;
         let got = store.get().await.unwrap();
         assert_eq!(got.as_bytes(), &expected);

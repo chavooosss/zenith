@@ -71,11 +71,10 @@ async fn nodes_discover_each_other() {
 
     let discovered_a = timeout(Duration::from_secs(5), async {
         loop {
-            match sub_a.recv().await.unwrap() {
-                ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. }) => {
-                    break peer;
-                }
-                _ => {}
+            if let ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. }) =
+                sub_a.recv().await.unwrap()
+            {
+                break peer;
             }
         }
     })
@@ -84,11 +83,10 @@ async fn nodes_discover_each_other() {
 
     let discovered_b = timeout(Duration::from_secs(5), async {
         loop {
-            match sub_b.recv().await.unwrap() {
-                ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. }) => {
-                    break peer;
-                }
-                _ => {}
+            if let ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. }) =
+                sub_b.recv().await.unwrap()
+            {
+                break peer;
             }
         }
     })

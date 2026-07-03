@@ -186,7 +186,7 @@ mod tests {
         }
 
         assert_eq!(counts.len(), 3, "tüm node'lar key almalı");
-        for (_, count) in &counts {
+        for count in counts.values() {
             assert!(*count > 100, "dağılım dengesiz: {counts:?}");
         }
     }
@@ -211,9 +211,9 @@ mod tests {
 
         // Kaç key yer değiştirdi?
         let mut moved = 0;
-        for i in 0..1000 {
+        for (i, &owner) in before.iter().enumerate() {
             let after = ring.lookup(&format!("key-{i}")).unwrap();
-            if after != before[i] {
+            if after != owner {
                 moved += 1;
             }
         }
