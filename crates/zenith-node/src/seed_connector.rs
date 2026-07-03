@@ -70,9 +70,12 @@ pub fn spawn_seed_connector(
                         connected.push(addr);
                     }
                     Err(e) => {
-                        // NAT teşhisi için görünür: ilk denemede ve her 4
-                        // denemede bir warn (spam yapmadan durumu bildir).
-                        if attempt == 0 || attempt % 4 == 0 {
+                        // NAT teşhisi için görünür ama backoff'lu: ilk 3 deneme
+                        // (bootstrap penceresi, ~15s) warn; sonra süresiz retry'da
+                        // her 12 denemede bir (~60s) warn — kalıcı erişilemez
+                        // seed'de saatlerce log spam'i olmasın.
+                        let visible = attempt < 3 || attempt % 12 == 0;
+                        if visible {
                             warn!(%addr, attempt, error = %e, "seed peer'a bağlanılamıyor — retry (NAT/erişim?)");
                         } else {
                             debug!(%addr, attempt, error = %e, "seed peer bağlantısı başarısız — retry");
