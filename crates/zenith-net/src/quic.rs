@@ -83,13 +83,22 @@ pub fn make_server_endpoint_with_stun(
     let server_config = QServerConfig::with_crypto(Arc::new(quic_config));
 
     let runtime = quinn::default_runtime().ok_or_else(|| net_err("async runtime yok"))?;
-    let endpoint = Endpoint::new(
+    let mut endpoint = Endpoint::new(
         EndpointConfig::default(),
         Some(server_config),
         std_sock,
         runtime,
     )
     .map_err(|e| net_err(format!("quic endpoint from socket: {e}")))?;
+
+    // Aynı endpoint'i outbound connect için de kullanabilmek üzere client
+    // config ata. Hole punching için ŞART: connect ve accept aynı UDP
+    // soketinden (aynı NAT mapping) yapılmalı — yoksa advertise edilen
+    // public adres ile bağlantının çıktığı adres uyuşmaz.
+    let client_rustls = zenith_security::build_quic_client_config(tls, grid_secret)?;
+    let client_quic = QuicClientConfig::try_from(client_rustls.as_ref().clone())
+        .map_err(|e| net_err(format!("quic client config: {e}")))?;
+    endpoint.set_default_client_config(ClientConfig::new(Arc::new(client_quic)));
 
     Ok((endpoint, public))
 }

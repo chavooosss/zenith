@@ -77,6 +77,24 @@ impl WireTransport {
             grid_secret: grid_secret.map(str::to_owned),
         })))
     }
+
+    /// Hazır bir endpoint ile QUIC transport kurar — NAT traversal için.
+    ///
+    /// STUN'la kurulmuş (server+client config'li) endpoint hem accept hem
+    /// connect için kullanılır. Böylece outbound bağlantılar advertise edilen
+    /// public adresle aynı NAT mapping'inden çıkar — hole punching çalışır.
+    pub fn quic_with_endpoint(
+        endpoint: quinn::Endpoint,
+        tls: &zenith_security::TlsConfig,
+        grid_secret: Option<&str>,
+    ) -> Self {
+        Self::Quic(Box::new(QuicTransport {
+            endpoint,
+            server_name: tls.server_name.clone(),
+            tls: tls.clone(),
+            grid_secret: grid_secret.map(str::to_owned),
+        }))
+    }
 }
 
 /// Handles inbound wire messages from peers.
