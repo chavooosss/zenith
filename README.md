@@ -176,37 +176,29 @@ GET /v1/kv/test-key  →  { "value": "zenith-replication-works", "revision": 1 }
 
 ### Physical Multi-Machine Test
 
-Tested on **2 physical machines over WiFi** (Ankara, Turkey — June 2026):
+Two physical laptops over real WiFi (July 2026), running the QUIC transport with real mTLS:
 
-| Machine | CPU | RAM | IP |
-|---|---|---|---|
-| PC1 | Intel i7-13620H (16 cores) | 16 GB | 192.168.1.110 |
-| PC2 | 4 cores | 4 GB | 192.168.1.103 |
+| Machine | CPU | RAM |
+|---|---|---|
+| PC1 | Intel i7-13620H (16 cores) | 16 GB |
+| PC2 | 4 cores | 3.7 GB |
 
-**Results:**
+**Results (QUIC + mTLS, same-WiFi):**
 
 | Test | Result |
 |---|---|
-| KV replication across machines | ✅ |
-| KV delete replication | ✅ |
-| 20 concurrent KV writes (revision consistent) | ✅ |
-| Task scheduling — submit on PC1, execute on PC2 | ✅ |
-| Load balancing — 200 tasks distributed by capability | ✅ |
-| Fault tolerance — PC2 down, PC1 continues | ✅ |
-| Node rejoin — PC2 rejoins cluster automatically | ✅ |
-| Pipeline execution (echo → upcase → sha256) | ✅ |
-| Pipeline limit enforcement (max 10 steps) | ✅ |
-| 20 concurrent pipelines | ✅ |
-| WASM sandbox execution | ✅ |
-| WASM CPU limit (infinite loop terminated) | ✅ |
-| WASM memory limit (128MB → OOM, task failed) | ✅ |
-| WASM filesystem isolation (host protected) | ✅ |
-| WASM + pipeline (wasm → sha256 → upcase) | ✅ |
-| Audit logging (all operations recorded) | ✅ |
-| Rate limiting (429 after burst) | ✅ |
-| Chaos test (5x rapid restart, cluster stable) | ✅ |
-| Gossip anti-entropy (consistency after chaos) | ✅ |
-| 200 tasks in 1.16 seconds | ✅ |
+| Two heterogeneous laptops join over QUIC + mTLS | ✅ |
+| File upload on PC1 → shards spread to PC2 → bit-perfect download from PC2 | ✅ |
+| Distributed task execution across machines | ✅ |
+| Phi failure detection under real WiFi jitter (zero false positives) | ✅ |
+| Fault tolerance — PC2 killed, PC1 keeps serving | ✅ |
+| Node rejoin with no election livelock | ✅ |
+| mTLS — wrong grid secret rejected (node can't even appear in the roster) | ✅ |
+| Raft PreVote — no term inflation on quorum loss | ✅ |
+
+Earlier validation (June 2026, TCP transport): KV replication/delete across machines, 200-task load balancing, WASM CPU/memory/filesystem isolation, chaos restart, gossip anti-entropy, rate limiting — all passing.
+
+> Two machines behind **separate** NATs (home fiber + phone hotspot) is a work in progress: STUN discovery, public-address advertise, and packet traversal through a home port-forward all verified; end-to-end handshake completion depends on the NAT/carrier path (under active diagnosis).
 
 ---
 
