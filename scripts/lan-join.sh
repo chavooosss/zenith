@@ -51,6 +51,9 @@ CFG="/tmp/ztest-$NAME.toml"
 mkdir -p /tmp/ztest
 seed_line="seed_peers = []"
 [ -n "$SEED" ] && seed_line="seed_peers = [\"$SEED\"]"
+# ZENITH_NAT=1 → nat_traversal (STUN public adres keşfi, farklı ağlar için).
+nat_line="nat_traversal = false"
+[ "${ZENITH_NAT:-0}" = "1" ] && nat_line="nat_traversal = true"
 cat > "$CFG" <<EOF
 jwt_secret = "$SECRET"
 node_name = "$NAME"
@@ -60,6 +63,7 @@ discovery_port = $DISC_PORT
 bind_addr = "0.0.0.0"
 advertise_addr = "$MY_IP"
 transport = "quic"
+$nat_line
 $seed_line
 
 [tls]
