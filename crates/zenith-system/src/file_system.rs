@@ -195,7 +195,7 @@ impl FileStore {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
                 let chunk_keys_json = serde_json::to_string(&meta.chunk_keys).unwrap_or_default();
-                let _ = conn.execute(
+                if let Err(e) = conn.execute(
                     "INSERT OR REPLACE INTO files (path, size, chunk_keys, content_type, created_at, checksum, original_size, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     rusqlite::params![
                         meta.path,
@@ -207,7 +207,9 @@ impl FileStore {
                         meta.original_size as i64,
                         data,
                     ],
-                );
+                ) {
+                    tracing::warn!(path = %meta.path, error = %e, "file persist_put diske yazamadı — bellek güncel, disk geride kaldı");
+                }
             }
         }
     }
@@ -215,7 +217,11 @@ impl FileStore {
     fn persist_delete(&self, path: &str) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
-                let _ = conn.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![path]);
+                if let Err(e) =
+                    conn.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![path])
+                {
+                    tracing::warn!(path, error = %e, "file persist_delete diske yazamadı — kayıt bellekten silindi, diskte kalabilir");
+                }
             }
         }
     }

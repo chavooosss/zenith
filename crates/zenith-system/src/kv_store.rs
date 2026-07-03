@@ -144,10 +144,12 @@ impl KvStore {
     fn persist_put(&self, key: &str, value: &[u8], revision: u64, created_at: u64) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
+                if let Err(e) = conn.execute(
                     "INSERT OR REPLACE INTO kv (key, value, revision, created_at) VALUES (?1, ?2, ?3, ?4)",
                     rusqlite::params![key, value, revision, created_at],
-                );
+                ) {
+                    tracing::warn!(key, error = %e, "kv persist_put diske yazamadı — bellek güncel, disk geride kaldı");
+                }
             }
         }
     }
@@ -156,7 +158,11 @@ impl KvStore {
     fn persist_delete(&self, key: &str) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
-                let _ = conn.execute("DELETE FROM kv WHERE key = ?1", rusqlite::params![key]);
+                if let Err(e) =
+                    conn.execute("DELETE FROM kv WHERE key = ?1", rusqlite::params![key])
+                {
+                    tracing::warn!(key, error = %e, "kv persist_delete diske yazamadı — kayıt bellekten silindi, diskte kalabilir");
+                }
             }
         }
     }

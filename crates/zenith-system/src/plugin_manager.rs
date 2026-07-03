@@ -177,7 +177,7 @@ impl PluginManager {
     fn persist_put(&self, info: &PluginInfo, wasm_bytes: &[u8]) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
+                if let Err(e) = conn.execute(
                     "INSERT OR REPLACE INTO plugins (name, description, size_bytes, loaded_at, wasm_bytes) VALUES (?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![
                         info.name,
@@ -186,7 +186,9 @@ impl PluginManager {
                         info.loaded_at as i64,
                         wasm_bytes,
                     ],
-                );
+                ) {
+                    tracing::warn!(plugin = %info.name, error = %e, "plugin persist_put diske yazamadı — bellek güncel, disk geride kaldı");
+                }
             }
         }
     }
@@ -195,10 +197,12 @@ impl PluginManager {
     fn persist_delete(&self, name: &str) {
         if let Some(db) = &self.db {
             if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
+                if let Err(e) = conn.execute(
                     "DELETE FROM plugins WHERE name = ?1",
                     rusqlite::params![name],
-                );
+                ) {
+                    tracing::warn!(plugin = name, error = %e, "plugin persist_delete diske yazamadı — kayıt bellekten silindi, diskte kalabilir");
+                }
             }
         }
     }
