@@ -42,6 +42,24 @@ pub enum RaftMessage {
         /// Follower'ın son log index'i (optimizasyon için).
         match_index: u64,
     },
+
+    /// Candidate → node'lar: ÖN-oy (PreVote, Raft §9.6). Gerçek seçimden önce
+    /// "quorum'a ulaşabilir miyim?" yoklaması. `next_term` hipotetiktir —
+    /// alıcı bu mesajdan ötürü term'ini DEĞİŞTİRMEZ, oy KAYDETMEZ. Böylece
+    /// quorum'a ulaşamayan aday (örn. ölü peer) term'i şişirmez.
+    PreVote {
+        next_term: u64,
+        candidate_id: NodeId,
+        last_log_index: u64,
+        last_log_term: u64,
+    },
+
+    /// Node → Candidate: ön-oy yanıtı (persist edilmez).
+    PreVoteReply {
+        term: u64,
+        vote_granted: bool,
+        voter_id: NodeId,
+    },
 }
 
 impl RaftMessage {
@@ -52,8 +70,17 @@ impl RaftMessage {
             Self::RequestVote { term, .. }
             | Self::RequestVoteReply { term, .. }
             | Self::AppendEntries { term, .. }
-            | Self::AppendEntriesReply { term, .. } => *term,
+            | Self::AppendEntriesReply { term, .. }
+            | Self::PreVoteReply { term, .. } => *term,
+            Self::PreVote { next_term, .. } => *next_term,
         }
+    }
+
+    /// PreVote/PreVoteReply mi? Bu mesajlar term step-down tetiklemez —
+    /// hipotetik term taşırlar, alıcının state'ini değiştirmemeli.
+    #[must_use]
+    pub fn is_pre_vote(&self) -> bool {
+        matches!(self, Self::PreVote { .. } | Self::PreVoteReply { .. })
     }
 }
 

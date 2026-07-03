@@ -31,6 +31,10 @@ pub struct DiscoveryConfig {
     pub broadcast_addr: SocketAddr,
     pub announce: DiscoveryAnnounce,
     pub announce_interval: Duration,
+    /// Grid secret — verilirse anonslar HMAC ile imzalanır ve gelen anonslar
+    /// doğrulanır (secret'ı bilmeyenin anonsu düşer, roster kirlenmez).
+    /// `None` = kimliksiz discovery (LAN, secret'sız — eski davranış).
+    pub grid_secret: Option<String>,
 }
 
 #[derive(Debug)]
@@ -171,6 +175,7 @@ pub async fn run_discovery(
                     &socket,
                     &config.announce,
                     config.broadcast_addr,
+                    config.grid_secret.as_deref(),
                 ).await {
                     warn!(error = %e, "discovery announce failed");
                 }
@@ -185,6 +190,7 @@ pub async fn run_discovery(
                         &socket,
                         &config.announce,
                         loopback,
+                        config.grid_secret.as_deref(),
                     ).await {
                         warn!(error = %e, "discovery loopback announce failed");
                     }
@@ -202,6 +208,7 @@ pub async fn run_discovery(
                             &events,
                             registry.as_deref(),
                             metrics.as_ref(),
+                            config.grid_secret.as_deref(),
                         ).await {
                             debug!(
                                 %from,
@@ -226,15 +233,20 @@ async fn send_announce(
     socket: &UdpSocket,
     announce: &DiscoveryAnnounce,
     target: SocketAddr,
+    grid_secret: Option<&str>,
 ) -> Result<()> {
     let payload = serde_json::to_vec(announce).map_err(|e| {
         ZenithError::Network(NetworkError::Framing(format!("announce encode: {e}")))
     })?;
 
-    let mut buf = Vec::with_capacity(4 + payload.len());
-
+    // Format: MAGIC(4) + payload + [grid_secret varsa HMAC-SHA256(32)]
+    let mut buf = Vec::with_capacity(4 + payload.len() + 32);
     buf.extend_from_slice(DISCOVERY_PACKET_MAGIC);
     buf.extend_from_slice(&payload);
+    if let Some(secret) = grid_secret {
+        let tag = zenith_security::discovery_tag(secret, &payload);
+        buf.extend_from_slice(&tag);
+    }
 
     socket
         .send_to(&buf, target)
@@ -244,14 +256,35 @@ async fn send_announce(
     Ok(())
 }
 
-fn decode_announce(data: &[u8]) -> Result<DiscoveryAnnounce> {
+fn decode_announce(data: &[u8], grid_secret: Option<&str>) -> Result<DiscoveryAnnounce> {
     if data.len() < 4 || &data[..4] != DISCOVERY_PACKET_MAGIC {
         return Err(ZenithError::Network(NetworkError::Framing(
             "invalid discovery magic".into(),
         )));
     }
 
-    serde_json::from_slice(&data[4..])
+    let body = &data[4..];
+    // grid_secret varsa son 32 bayt HMAC etiketidir — doğrula ve ayır.
+    // Secret'ı bilmeyenin (veya etiketsiz eski/sahte) anonsu reddedilir:
+    // roster/keşif katmanının kimlik doğrulaması (ZENITH-SEC-DISCOVERY).
+    let payload = if let Some(secret) = grid_secret {
+        if body.len() < 32 {
+            return Err(ZenithError::Network(NetworkError::Framing(
+                "announce HMAC eksik".into(),
+            )));
+        }
+        let (payload, tag) = body.split_at(body.len() - 32);
+        if !zenith_security::verify_discovery_tag(secret, payload, tag) {
+            return Err(ZenithError::Network(NetworkError::Framing(
+                "announce HMAC doğrulanamadı — yanlış grid secret".into(),
+            )));
+        }
+        payload
+    } else {
+        body
+    };
+
+    serde_json::from_slice(payload)
         .map_err(|e| ZenithError::Network(NetworkError::Framing(format!("announce decode: {e}"))))
 }
 
@@ -263,8 +296,9 @@ async fn handle_datagram(
     events: &EventBus,
     registry: Option<&PeerRegistry>,
     metrics: Option<&Arc<SystemMetrics>>,
+    grid_secret: Option<&str>,
 ) -> Result<()> {
-    let announce = decode_announce(data)?;
+    let announce = decode_announce(data, grid_secret)?;
 
     if announce.node_id == local_id {
         return Ok(());

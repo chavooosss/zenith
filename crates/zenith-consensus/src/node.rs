@@ -120,6 +120,10 @@ pub struct RaftNode {
     role: Role,
     leader_state: Option<LeaderState>,
     votes_received: HashSet<NodeId>,
+    /// PreVote turunda toplanan ön-oylar (term şişmesini önler, Raft §9.6).
+    pre_votes_received: HashSet<NodeId>,
+    /// PreVote turu aktif mi — yanıtlar sadece bu sırada işlenir.
+    in_pre_vote: bool,
     /// Bilinen lider.
     current_leader: Option<NodeId>,
     /// Mesaj gönderme kanalı — (hedef, mesaj).
@@ -185,6 +189,8 @@ impl RaftNode {
             role: Role::Follower,
             leader_state: None,
             votes_received: HashSet::new(),
+            pre_votes_received: HashSet::new(),
+            in_pre_vote: false,
             current_leader: None,
             msg_tx,
             event_tx,
@@ -280,7 +286,7 @@ impl RaftNode {
 
                 _ = election_timer.wait(), if self.role != Role::Leader => {
                     if election_timer.is_expired() {
-                        self.start_election().await;
+                        self.start_pre_vote().await;
                         election_timer.reset();
                     }
                 }
@@ -297,11 +303,30 @@ impl RaftNode {
 
     async fn handle_message(&mut self, from: NodeId, msg: RaftMessage) {
         // Daha yüksek term görünce follower'a dön.
-        if msg.term() > self.persistent.current_term {
+        // PreVote/PreVoteReply hipotetik term taşır — term step-down TETİKLEMEZ
+        // (aksi hâlde ön-oy turu term'i değiştirir, tüm amaç boşa çıkar).
+        if !msg.is_pre_vote() && msg.term() > self.persistent.current_term {
             self.become_follower(msg.term()).await;
         }
 
         match msg {
+            RaftMessage::PreVote {
+                next_term,
+                candidate_id,
+                last_log_index,
+                last_log_term,
+            } => {
+                self.handle_pre_vote(next_term, candidate_id, last_log_index, last_log_term)
+                    .await;
+            }
+            RaftMessage::PreVoteReply {
+                term,
+                vote_granted,
+                voter_id,
+            } => {
+                self.handle_pre_vote_reply(term, vote_granted, voter_id)
+                    .await;
+            }
             RaftMessage::RequestVote {
                 term,
                 candidate_id,
@@ -514,7 +539,85 @@ impl RaftNode {
         }
     }
 
+    /// PreVote turu (Raft §9.6) — gerçek seçimden önce "quorum'a ulaşabilir
+    /// miyim?" yoklaması. Term ARTIRILMAZ, oy KAYDEDİLMEZ. Bu sayede quorum'a
+    /// ulaşamayan bir aday (örn. 2-node cluster'da peer öldüğünde) election
+    /// timeout'ları boyunca term'i şişirmez.
+    async fn start_pre_vote(&mut self) {
+        // Peer yokken grace period içindeysek bekle (bootstrap split-brain).
+        if self.peers.is_empty() {
+            if let Some(deadline) = self.bootstrap_deadline {
+                if Instant::now() < deadline {
+                    debug!(id = %self.id, "peer yok — bootstrap grace, ön-oy erteleniyor");
+                    return;
+                }
+            }
+            // Tek-node cluster — ön-oya gerek yok, doğrudan gerçek seçim.
+            self.start_election().await;
+            return;
+        }
+
+        self.in_pre_vote = true;
+        self.pre_votes_received.clear();
+        self.pre_votes_received.insert(self.id); // kendine ön-oy
+        let next_term = self.persistent.current_term + 1;
+
+        debug!(id = %self.id, next_term, "ön-oy turu başlatıldı (term artırılmadı)");
+
+        let msg = RaftMessage::PreVote {
+            next_term,
+            candidate_id: self.id,
+            last_log_index: self.log.last_index(),
+            last_log_term: self.log.last_term(),
+        };
+        for &peer in &self.peers.clone() {
+            self.send(peer, msg.clone()).await;
+        }
+    }
+
+    /// Gelen PreVote'a yanıt — term/vote state'ini DEĞİŞTİRMEDEN.
+    /// Ön-oy verilir eğer: aday'ın log'u en az bizimki kadar güncel VE
+    /// aday'ın hipotetik term'i bizimkinden küçük değil.
+    async fn handle_pre_vote(
+        &mut self,
+        next_term: u64,
+        candidate_id: NodeId,
+        last_log_index: u64,
+        last_log_term: u64,
+    ) {
+        let log_ok = last_log_term > self.log.last_term()
+            || (last_log_term == self.log.last_term() && last_log_index >= self.log.last_index());
+        // Aday gerçek seçim açsaydı bizim term'imizi geçmeli (next_term >
+        // current). Eşit/düşükse bizden geri — ön-oy verme.
+        let term_ok = next_term > self.persistent.current_term;
+        let granted = log_ok && term_ok;
+
+        let reply = RaftMessage::PreVoteReply {
+            term: self.persistent.current_term,
+            vote_granted: granted,
+            voter_id: self.id,
+        };
+        self.send(candidate_id, reply).await;
+    }
+
+    /// PreVote yanıtı — quorum ön-oy toplanırsa GERÇEK seçime geç.
+    async fn handle_pre_vote_reply(&mut self, _term: u64, granted: bool, voter_id: NodeId) {
+        if !self.in_pre_vote || self.role == Role::Leader {
+            return;
+        }
+        if granted {
+            self.pre_votes_received.insert(voter_id);
+            let quorum = self.peers.len().div_ceil(2) + 1;
+            if self.pre_votes_received.len() >= quorum {
+                // Quorum'a ulaşabiliyoruz — artık term'i artırıp gerçek seçim aç.
+                self.in_pre_vote = false;
+                self.start_election().await;
+            }
+        }
+    }
+
     async fn start_election(&mut self) {
+        self.in_pre_vote = false;
         // Peer yokken grace period içindeysek seçim başlatma — seed/discovery'nin
         // peer'ları getirmesini bekle. Term artırılmaz, rol değişmez.
         if self.peers.is_empty() {
@@ -563,6 +666,8 @@ impl RaftNode {
     async fn become_leader(&mut self) {
         info!(id = %self.id, term = self.persistent.current_term, "became leader");
         self.role = Role::Leader;
+        self.in_pre_vote = false;
+        self.pre_votes_received.clear();
         self.leader_state = Some(LeaderState::new(&self.peers, self.log.last_index()));
         self.current_leader = Some(self.id);
         self.emit(ConsensusEvent::BecameLeader {
@@ -597,6 +702,8 @@ impl RaftNode {
         self.persistent.voted_for = None;
         self.leader_state = None;
         self.votes_received.clear();
+        self.pre_votes_received.clear();
+        self.in_pre_vote = false;
 
         // Term değişti — persist et.
         let hs = self.hard_state();
@@ -785,6 +892,93 @@ mod tests {
         let (event_tx, event_rx) = mpsc::channel(64);
         let (node, _handle, _cmd_rx) = RaftNode::new(NodeId::new(), peers, msg_tx, event_tx);
         (node, event_rx)
+    }
+
+    /// Gönderilen mesajları da yakalayan test node'u.
+    fn test_node_with_msgs(
+        peers: Vec<NodeId>,
+    ) -> (RaftNode, mpsc::Receiver<(NodeId, RaftMessage)>) {
+        let (msg_tx, msg_rx) = mpsc::channel(64);
+        let (event_tx, _event_rx) = mpsc::channel(64);
+        let (node, _handle, _cmd_rx) = RaftNode::new(NodeId::new(), peers, msg_tx, event_tx);
+        (node, msg_rx)
+    }
+
+    fn drain_msgs(rx: &mut mpsc::Receiver<(NodeId, RaftMessage)>) -> Vec<RaftMessage> {
+        let mut out = Vec::new();
+        while let Ok((_, m)) = rx.try_recv() {
+            out.push(m);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn pre_vote_does_not_increment_term() {
+        // Peer'lar var ama yanıt vermiyor (ölü). Ön-oy turu term'i ŞİŞİRMEMELİ.
+        let (mut node, mut msgs) = test_node_with_msgs(vec![NodeId::new(), NodeId::new()]);
+        let term_before = node.persistent.current_term;
+
+        node.start_pre_vote().await;
+
+        assert_eq!(
+            node.persistent.current_term, term_before,
+            "ön-oy turunda term artmamalı"
+        );
+        assert_eq!(node.role, Role::Follower, "ön-oyda rol değişmemeli");
+        assert!(node.in_pre_vote, "ön-oy fazı aktif olmalı");
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter()
+                .all(|m| matches!(m, RaftMessage::PreVote { .. })),
+            "sadece PreVote gönderilmeli, RequestVote değil"
+        );
+        assert_eq!(sent.len(), 2, "iki peer'a ön-oy gitmeli");
+
+        // 5 election timeout daha — hâlâ term artmamalı (asıl regresyon testi).
+        for _ in 0..5 {
+            node.start_pre_vote().await;
+        }
+        assert_eq!(
+            node.persistent.current_term, term_before,
+            "quorum'a ulaşamayan aday term'i şişirmemeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn pre_vote_quorum_triggers_real_election() {
+        let peer_a = NodeId::new();
+        let peer_b = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![peer_a, peer_b]);
+        let term_before = node.persistent.current_term;
+
+        node.start_pre_vote().await;
+        assert_eq!(
+            node.persistent.current_term, term_before,
+            "ön-oyda term sabit"
+        );
+
+        // Bir peer ön-oy verdi → 2/3 quorum (kendisi + peer_a) → gerçek seçim.
+        node.handle_pre_vote_reply(0, true, peer_a).await;
+
+        assert_eq!(
+            node.persistent.current_term,
+            term_before + 1,
+            "quorum ön-oy sonrası gerçek seçim term'i artırmalı"
+        );
+        assert_eq!(node.role, Role::Candidate);
+        assert!(
+            !node.in_pre_vote,
+            "gerçek seçime geçince ön-oy fazı bitmeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn single_node_skips_pre_vote() {
+        // Peer yok → ön-oya gerek yok, doğrudan lider.
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        node.start_pre_vote().await;
+        assert_eq!(node.role, Role::Leader, "tek node doğrudan lider olmalı");
+        assert_eq!(node.persistent.current_term, 1);
     }
 
     fn drain_events(rx: &mut mpsc::Receiver<ConsensusEvent>) -> Vec<ConsensusEvent> {

@@ -260,6 +260,9 @@ impl NodeOrchestrator {
         );
         net_config.message_handler = Some(Arc::clone(&combined_handler));
         net_config.capability = Some(capability.clone());
+        // Discovery anonsları grid secret'la HMAC'lenir — secret'ı bilmeyenin
+        // anonsu roster'a giremez (ZENITH-SEC-DISCOVERY düzeltmesi).
+        net_config.grid_secret = grid_secret.clone();
         // QUIC seçildiyse NetworkService de QUIC accept döngüsünü kurmalı.
         if transport.is_quic() {
             net_config.wire_transport = Some(transport.clone());

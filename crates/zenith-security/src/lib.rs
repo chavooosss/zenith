@@ -4,6 +4,7 @@
 
 mod config;
 mod context;
+pub mod discovery_auth;
 pub mod grid_ca;
 pub mod grid_key;
 mod identity;
@@ -12,6 +13,7 @@ mod traits;
 
 pub use config::{TlsConfig, TlsMode};
 pub use context::{try_build, SecurityContext};
+pub use discovery_auth::{discovery_tag, verify_discovery_tag};
 pub use grid_ca::GridCa;
 pub use grid_key::{GridKey, GridKeyError, GridKeyStore, KeyDistributor};
 pub use identity::{load_certs, load_private_key};

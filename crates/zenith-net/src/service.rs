@@ -40,6 +40,8 @@ pub struct NetworkConfig {
     /// Önceden kurulmuş QUIC server endpoint'i (STUN keşfi orchestrator'da
     /// yapıldığında). Varsa serve_quic doğrudan bunu kullanır.
     pub prebuilt_quic_server: Option<quinn::Endpoint>,
+    /// Grid secret — discovery anonslarının HMAC kimlik doğrulaması için.
+    pub grid_secret: Option<String>,
 }
 
 impl NetworkConfig {
@@ -72,6 +74,7 @@ impl NetworkConfig {
             capability: None,
             wire_transport: None,
             prebuilt_quic_server: None,
+            grid_secret: None,
         }
     }
 }
@@ -174,6 +177,7 @@ impl NetworkService {
             broadcast_addr: config.discovery_broadcast,
             announce,
             announce_interval: config.announce_interval,
+            grid_secret: config.grid_secret.clone(),
         };
 
         let events = config.events.clone();
