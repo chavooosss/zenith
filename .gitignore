@@ -37,4 +37,8 @@ node-id
 
 # Data directories (runtime)
 data/storage/
+data/raft-state/
 __pycache__/
+
+# Personal notes (not for repo)
+discovery-kit.md
