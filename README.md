@@ -3,13 +3,13 @@
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-331%20passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-349%20passing-brightgreen.svg)]()
 [![Lines](https://img.shields.io/badge/lines-~33K%20Rust-informational.svg)]()
 [🇹🇷 Türkçe README](README.tr.md)
 
 **Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
 
-**331 tests · 11 crates · ~33,000 lines of Rust · clippy clean**
+**349 tests · 11 crates · ~33,000 lines of Rust · clippy clean**
 
 ```bash
 # The 60-second proof — no Docker needed:
@@ -25,13 +25,14 @@
 
 Zenith is a peer-to-peer distributed computing platform that turns any collection of machines — including the mismatched ones gathering dust in a drawer — into a unified compute and storage grid. Nodes discover each other automatically, elect a leader via Raft consensus, and distribute tasks across the cluster based on real-time capability and predicted future load.
 
-Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the machines people actually have at home: heterogeneous OSes and architectures, flaky availability. That's why it ships adaptive failure detection, a peer reputation system, and erasure-coded storage instead of assuming a rack of reliable servers. (NAT traversal for machines behind home routers is on the roadmap — the module exists but is not wired in yet.)
+Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the machines people actually have at home: heterogeneous OSes and architectures, flaky availability, and home routers. That's why it runs over QUIC with real mTLS, ships adaptive failure detection, a peer reputation system, and erasure-coded storage instead of assuming a rack of reliable servers. NAT traversal (STUN public-address discovery + a single shared QUIC socket for hole punching) is wired in; two machines behind separate NATs works when the path allows it (see the two-laptop notes in `scripts/`).
 
 ### Key Features
 
-- **Raft Consensus** — Automatic leader election. If the leader crashes, remaining nodes elect a new one within seconds.
+- **Raft Consensus (with PreVote)** — Automatic leader election. If the leader crashes, remaining nodes elect a new one within seconds. PreVote (Raft §9.6) stops term inflation when a node loses quorum.
 - **Reed-Solomon Erasure Coding** — Every uploaded file is split into 9 shards (6 data + 3 parity), spread across nodes. Any 6 shards recover the file: lose a node, delete shards, the data survives — with SHA-256 integrity verification on every download.
-- **mTLS Mutual Authentication** — Every node-to-node connection is encrypted and authenticated. Dev mode auto-generates certificates.
+- **QUIC or TCP Transport** — Node-to-node traffic runs over QUIC (UDP, always encrypted) or TCP, selectable per node. QUIC is the NAT-traversal-friendly path.
+- **Real mTLS Grid Membership** — On QUIC, both ends present certificates issued by a CA deterministically derived from the shared grid secret (HKDF → Ed25519). A node without the secret cannot join — verified on real hardware. Discovery announcements are HMAC-authenticated with the same secret, so an outsider can't even pollute the roster.
 - **AI-Driven Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead; with enough samples the scheduler places tasks by *predicted* load instead of the current snapshot.
 - **Phi Accrual Failure Detection** — Adaptive failure detector (Hayashibara et al.): a dead node is detected in seconds instead of a fixed 120s timeout, with a hard timeout as fallback.
 - **WASM Sandboxing** — Untrusted workloads run in wasmtime with CPU epoch limits (10s) and memory caps (64MB). No filesystem or network access.
@@ -68,7 +69,7 @@ Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the mac
 |---|---|
 | `zenith-core` | Task model, NodeId, events, capabilities |
 | `zenith-consensus` | Raft leader election, log replication, snapshots, log compaction |
-| `zenith-net` | TCP/mTLS transport, MessagePack framing, UDP discovery, connection pool, NAT traversal module (not wired yet) |
+| `zenith-net` | TCP + QUIC transport, MessagePack framing, HMAC-authenticated UDP discovery, connection pool, RFC 5389 STUN |
 | `zenith-security` | Grid key derivation (HKDF), mTLS certificates, cryptographic fencing |
 | `zenith-storage` | Chunk store, Reed-Solomon erasure coding, replication |
 | `zenith-system` | Cluster registry, scheduler, KV store, hash ring, phi detector, predictive AI |
@@ -93,10 +94,12 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - File metadata replicated via Raft (all nodes see uploaded files)
 
 ### Networking
-- TCP transport with MessagePack wire protocol
-- mTLS mutual authentication (dev mode auto-generates certificates)
+- QUIC transport (UDP, always-encrypted TLS 1.3) or TCP+MessagePack, selectable per node (`transport = "quic" | "tcp"`)
+- Real mTLS on QUIC: grid-secret-derived CA (HKDF → Ed25519); a node without the secret is rejected at handshake
+- RFC 5389 STUN public-address discovery on the QUIC socket + advertise (NAT traversal); single shared endpoint for accept + connect (hole punching)
+- HMAC-authenticated UDP discovery — an outsider's announce is dropped, roster stays clean
 - Persistent outbound connections per peer (handshake flood prevention)
-- UDP peer discovery (LAN broadcast) + inbound-handshake registration (rejoining nodes are re-discovered even without UDP broadcast)
+- Inbound-handshake registration (rejoining nodes are re-discovered even without UDP broadcast)
 - Connection pooling with semaphore-based backpressure
 - Gossip v2 anti-entropy (SHA-256 digest sync)
 - Phi accrual failure detection (adaptive, seconds) + 120s hard-timeout fallback
@@ -337,7 +340,7 @@ grpcurl -plaintext -proto proto/zenith.proto -d '{}' \
 ## Testing
 
 ```bash
-# Run all 331 tests
+# Run all 349 tests
 cargo test --workspace
 
 # Clippy (zero warnings)
@@ -436,7 +439,13 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 - [x] Viewer/operator token generation endpoint
 - [x] Rate limiter tuning (1000 burst, 200 req/sec)
 - [x] Large file upload support (up to 100MB)
-- [ ] NAT traversal (module written; wiring blocked on transport design — TCP transport can't use UDP hole punching)
+- [x] QUIC transport (UDP, always-encrypted, selectable per node)
+- [x] Real mTLS grid membership (grid-secret-derived CA; wrong secret rejected — verified on real hardware)
+- [x] HMAC-authenticated discovery (outsider can't pollute the roster)
+- [x] Raft PreVote (no term inflation on quorum loss)
+- [x] RFC 5389 STUN public-address discovery + advertise
+- [x] Two-laptop LAN verified (QUIC + mTLS + file + fault tolerance, real WiFi)
+- [~] NAT hole punching across two separate NATs (packets traverse; end-to-end depends on NAT type — in progress)
 - [ ] GPU resource sharing across nodes
 - [ ] Public source release (after security audit)
 - [ ] Academic paper on distributed resource aggregation

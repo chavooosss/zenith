@@ -2,7 +2,7 @@
 
 **Zaten sahip olduğun cihazları tek bir dayanıklı kişisel bulut'a dönüştür.** Zenith, eski laptop ve masaüstü bilgisayarlarının CPU, RAM ve depolamasını tek bir grid'de birleştirir: dosyalar erasure coding ile cihazlara dağılır — bir makine ölse hiçbir şey kaybolmaz — ve ağır işler en boştaki node'da çalışır.
 
-**331 test · 11 crate · ~33.000 satır Rust · clippy temiz**
+**349 test · 11 crate · ~33.000 satır Rust · clippy temiz**
 
 ```bash
 # 60 saniyelik kanıt — Docker gerekmez:
@@ -18,7 +18,7 @@
 
 Zenith, herhangi bir makine koleksiyonunu — çekmecede tozlanan eski laptop'lar dahil — birleşik bir hesaplama ve depolama grid'ine dönüştüren eşler arası (P2P) dağıtık platformdur. Node'lar birbirini otomatik keşfeder, Raft konsensüs ile lider seçer ve görevleri gerçek zamanlı yetenek ve tahminli gelecek yüke göre dağıtır.
 
-Datacenter orkestratörlerinin (Kubernetes, Nomad) aksine Zenith, insanların evde gerçekten sahip olduğu makineler için tasarlandı: karışık işletim sistemleri ve mimariler, güvenilmez erişilebilirlik. Uyarlanabilir arıza tespiti, peer itibar sistemi ve erasure-coded depolamanın sebebi bu — bir raf dolusu güvenilir sunucu varsayımı yok. (NAT arkasındaki cihazlar için NAT traversal yol haritasında — modül yazıldı ama henüz bağlanmadı.)
+Datacenter orkestratörlerinin (Kubernetes, Nomad) aksine Zenith, insanların evde gerçekten sahip olduğu makineler için tasarlandı: karışık işletim sistemleri ve mimariler, güvenilmez erişilebilirlik, ev router'ları. QUIC üzerinde gerçek mTLS ile çalışmasının, uyarlanabilir arıza tespiti, peer itibar sistemi ve erasure-coded depolamanın sebebi bu — bir raf dolusu güvenilir sunucu varsayımı yok. NAT traversal (STUN public-adres keşfi + hole punching için tek paylaşımlı QUIC soketi) bağlandı; iki ayrı NAT arkasındaki makine, ağ yolu izin verdiğinde çalışıyor (bkz. `scripts/` iki-laptop notları).
 
 ### Zenith'i Benzersiz Yapan Özellikler
 
@@ -63,7 +63,7 @@ Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows
 |---|---|
 | `zenith-core` | Görev modeli, NodeId, olaylar, yetenek sistemi |
 | `zenith-consensus` | Raft lider seçimi, log replikasyonu, anlık görüntüler |
-| `zenith-net` | TCP/mTLS taşıma, MessagePack çerçeveleme, UDP keşif, bağlantı havuzu, NAT traversal modülü (henüz bağlı değil) |
+| `zenith-net` | TCP + QUIC taşıma, MessagePack çerçeveleme, HMAC-doğrulamalı UDP keşif, bağlantı havuzu, RFC 5389 STUN |
 | `zenith-security` | Grid anahtar türetme (HKDF), mTLS sertifikaları, kriptografik çitler |
 | `zenith-storage` | Chunk deposu, Reed-Solomon erasure coding, replikasyon |
 | `zenith-system` | Küme kaydı, zamanlayıcı, KV deposu, hash ring, phi dedektörü, tahminlemeli YZ |
@@ -199,7 +199,7 @@ curl http://localhost:9082/v1/kv/merhaba -H "Authorization: Bearer $TOKEN"
 ## Test
 
 ```bash
-# Tüm 331 testi çalıştır
+# Tüm 349 testi çalıştır
 cargo test --workspace
 
 # Clippy (sıfır uyarı)
@@ -237,7 +237,9 @@ GitHub Actions ile `ubuntu-latest` üzerinde 7 iş (+ Windows):
 - [x] **Faz 6** — İleri dağıtık (KV deposu, tutarlı karma, phi dedektörü)
 - [ ] **Faz 7** — Görünürlük + dağıtım (blog serisi, K8s operatör, AWS rehberi)
 - [x] **Faz 8** — YZ tahminlemeli zamanlayıcı (Holt tahmini görev yerleşimini yönetiyor) + phi arıza tespiti
-- [ ] **Faz 8.5** — NAT traversal mesh (modül yazıldı; TCP taşıma UDP hole punching kullanamadığından taşıma tasarımına bağlı)
+- [x] **Faz 8.5** — QUIC taşıma + gerçek mTLS (grid-secret CA) + RFC 5389 STUN + PreVote + HMAC'li discovery
+- [x] İki-laptop LAN doğrulandı (QUIC + mTLS + dosya + fault tolerance, gerçek WiFi)
+- [~] İki ayrı NAT arası hole punching (paketler geçiyor; uçtan uca NAT tipine bağlı — sürüyor)
 - [ ] **Faz 9** — Çapraz platform (Windows + Android desteği, evrensel mesh)
 
 ---
