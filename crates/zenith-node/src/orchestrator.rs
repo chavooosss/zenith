@@ -102,17 +102,43 @@ impl NodeOrchestrator {
         // Taşıma seçimi: config'te transport="quic" ise tüm node-to-node
         // trafik QUIC üzerinden (UDP, her zaman şifreli, NAT-uyumlu);
         // varsayılan tcp'de eski davranış (Plain/Tls).
-        let transport = if self.ctx.config().transport == zenith_infra::TransportKind::Quic {
+        let is_quic = self.ctx.config().transport == zenith_infra::TransportKind::Quic;
+        let grid_secret = self.ctx.config().jwt_secret.clone();
+        let transport = if is_quic {
             // jwt_secret grid üyeliğini tanımlar — QUIC mTLS için CA kökü
             // olarak kullanılır (secret'ı bilen = grid üyesi). Yoksa
             // doğrulamasız dev moduna düşer (LAN/tek-makine).
-            let grid_secret = self.ctx.config().jwt_secret.clone();
             let t = WireTransport::quic(&self.ctx.config().tls, grid_secret.as_deref())?;
             info!(%node_id, "quic transport aktif (comm_port UDP)");
             t
         } else {
             WireTransport::from_security(security.clone())
         };
+
+        // NAT traversal: STUN ile public adres keşfi (yalnızca QUIC). Server
+        // endpoint'i burada kurulur ki keşfedilen public adres advertise
+        // edilebilsin — QUIC soketiyle aynı 5-tuple, mapping geçerli.
+        let mut prebuilt_quic_server = None;
+        let mut discovered_public = None;
+        if is_quic && self.ctx.config().nat_traversal {
+            match zenith_net::make_server_endpoint_with_stun(
+                self.ctx.config().listen_addr(),
+                &self.ctx.config().tls,
+                grid_secret.as_deref(),
+                zenith_net::DEFAULT_STUN_SERVERS,
+            ) {
+                Ok((endpoint, public)) => {
+                    if let Some(p) = public {
+                        info!(%node_id, public = %p, "NAT traversal: public adres advertise edilecek");
+                    }
+                    discovered_public = public;
+                    prebuilt_quic_server = Some(endpoint);
+                }
+                Err(e) => {
+                    warn!(error = %e, "STUN server endpoint kurulamadı — normal QUIC'e düşülüyor");
+                }
+            }
+        }
         // PeerConnManager: TLS hazır olduktan sonra oluştur — doğru transport kullanılır.
         let peer_conns =
             PeerConnManager::new(self.ctx.node_info(), transport.clone(), security.clone());
@@ -230,6 +256,16 @@ impl NodeOrchestrator {
         // QUIC seçildiyse NetworkService de QUIC accept döngüsünü kurmalı.
         if transport.is_quic() {
             net_config.wire_transport = Some(transport.clone());
+        }
+        // STUN ile public adres keşfedildiyse: peer'lara bu adresi advertise
+        // et (handshake'te bu listen_addr gider) ve önceden kurulmuş endpoint'i
+        // kullan — böylece STUN'un açtığı NAT mapping'i QUIC devralır.
+        if let Some(endpoint) = prebuilt_quic_server {
+            net_config.prebuilt_quic_server = Some(endpoint);
+        }
+        if let Some(public) = discovered_public {
+            info!(%node_id, %public, "advertise adresi public endpoint olarak ayarlandı");
+            net_config.node_info.listen_addr = public;
         }
 
         let net = NetworkService::new(net_config).with_peers(Arc::clone(&shared_peers));

@@ -57,6 +57,11 @@ pub struct NodeConfigFile {
     /// şifrelidir (tls.mode=disabled olsa bile self-signed cert kullanılır).
     #[serde(default)]
     pub transport: TransportKind,
+    /// NAT traversal: startup'ta STUN ile public adres keşfi (yalnızca QUIC).
+    /// Keşfedilen public adres peer'lara advertise edilir. Varsayılan false
+    /// (LAN — dış STUN sorgusu gereksiz).
+    #[serde(default)]
+    pub nat_traversal: bool,
 }
 
 /// Node-to-node taşıma protokolü seçimi.
@@ -106,6 +111,8 @@ pub struct NodeConfig {
     pub data_dir: PathBuf,
     /// Node-to-node taşıma protokolü.
     pub transport: TransportKind,
+    /// NAT traversal (STUN public adres keşfi) açık mı.
+    pub nat_traversal: bool,
 }
 
 impl NodeConfig {
@@ -219,6 +226,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             seed_peers,
             data_dir: file.data_dir,
             transport: file.transport,
+            nat_traversal: file.nat_traversal,
         })
     }
 }

@@ -37,6 +37,9 @@ pub struct NetworkConfig {
     /// Taşıma override'ı (örn. QUIC). `None` ise `security`'den türetilir
     /// (Plain/Tls — eski davranış).
     pub wire_transport: Option<WireTransport>,
+    /// Önceden kurulmuş QUIC server endpoint'i (STUN keşfi orchestrator'da
+    /// yapıldığında). Varsa serve_quic doğrudan bunu kullanır.
+    pub prebuilt_quic_server: Option<quinn::Endpoint>,
 }
 
 impl NetworkConfig {
@@ -68,6 +71,7 @@ impl NetworkConfig {
             message_handler: None,
             capability: None,
             wire_transport: None,
+            prebuilt_quic_server: None,
         }
     }
 }

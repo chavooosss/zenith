@@ -17,6 +17,7 @@ fn test_config() -> NodeConfig {
         jwt_secret: None,
         seed_peers: vec![],
         transport: zenith_infra::TransportKind::Tcp,
+        nat_traversal: false,
         data_dir: std::path::PathBuf::from("data"),
     }
 }

@@ -40,6 +40,60 @@ pub fn make_server_endpoint(
         .map_err(|e| net_err(format!("quic endpoint bind {listen_addr}: {e}")))
 }
 
+/// STUN ile public adresi keşfeden QUIC server endpoint'i kurar.
+///
+/// Kritik: STUN, endpoint'in kullanacağı **tam soketin** üstünde yapılır —
+/// önce `std::net::UdpSocket` bind edilir, STUN sorgusu o soketten gider,
+/// sonra aynı soket quinn'e devredilir. Böylece keşfedilen public adres
+/// QUIC trafiği için geçerlidir (NAT mapping aynı 5-tuple'a bağlı).
+///
+/// STUN başarısızsa (STUN sunucusu erişilemez / NAT yok) endpoint yine
+/// kurulur ama public adres `None` döner — LAN/port-forward senaryosu.
+pub fn make_server_endpoint_with_stun(
+    listen_addr: SocketAddr,
+    tls: &TlsConfig,
+    grid_secret: Option<&str>,
+    stun_servers: &[&str],
+) -> Result<(Endpoint, Option<SocketAddr>)> {
+    use quinn::{EndpointConfig, ServerConfig as QServerConfig};
+
+    let std_sock = std::net::UdpSocket::bind(listen_addr)
+        .map_err(|e| net_err(format!("udp bind {listen_addr}: {e}")))?;
+
+    // STUN keşfi — aynı soket üzerinde, quinn devralmadan önce.
+    let public = match crate::stun::discover_first(&std_sock, stun_servers) {
+        Ok(addr) => {
+            info!(%addr, "STUN: public endpoint keşfedildi (QUIC soketinde)");
+            Some(addr)
+        }
+        Err(e) => {
+            debug!(error = %e, "STUN keşfi başarısız — public adres yok (LAN/port-forward)");
+            None
+        }
+    };
+
+    // Soketi blocking-clear yapıp quinn'e ver.
+    std_sock
+        .set_read_timeout(None)
+        .map_err(|e| net_err(format!("udp timeout temizle: {e}")))?;
+
+    let rustls_config = zenith_security::build_quic_server_config(tls, grid_secret)?;
+    let quic_config = QuicServerConfig::try_from(rustls_config.as_ref().clone())
+        .map_err(|e| net_err(format!("quic server config: {e}")))?;
+    let server_config = QServerConfig::with_crypto(Arc::new(quic_config));
+
+    let runtime = quinn::default_runtime().ok_or_else(|| net_err("async runtime yok"))?;
+    let endpoint = Endpoint::new(
+        EndpointConfig::default(),
+        Some(server_config),
+        std_sock,
+        runtime,
+    )
+    .map_err(|e| net_err(format!("quic endpoint from socket: {e}")))?;
+
+    Ok((endpoint, public))
+}
+
 /// QUIC client endpoint'i kurar (ephemeral UDP portu).
 ///
 /// Aynı endpoint tüm outbound bağlantılar için paylaşılır — NAT traversal
