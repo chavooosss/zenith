@@ -106,13 +106,8 @@ pub fn spawn_seed_connector(
             }
         }
 
-        if !pending.is_empty() {
-            warn!(
-                remaining = pending.len(),
-                "bazı seed peer'lara bağlanılamadı"
-            );
-        } else {
-            info!("tüm seed peer'lara bağlanıldı");
-        }
+        // Buraya yalnızca pending boşken ulaşılır — döngü (shutdown dışında)
+        // sadece tüm seed'ler bağlanınca çıkar; shutdown erken return eder.
+        info!("tüm seed peer'lara bağlanıldı");
     });
 }
