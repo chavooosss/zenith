@@ -685,13 +685,9 @@ pub async fn kv_put(
         Err(KvProposeError::NotLeader) => {
             // Lider değiliz — istek zaten forward edilmediyse lidere forward et.
             if !headers.contains_key(KV_FORWARD_GUARD) {
-                if let Some(resp) = forward_kv_to_peers(
-                    &state,
-                    reqwest::Method::PUT,
-                    &key,
-                    Some(body.to_vec()),
-                )
-                .await
+                if let Some(resp) =
+                    forward_kv_to_peers(&state, reqwest::Method::PUT, &key, Some(body.to_vec()))
+                        .await
                 {
                     return resp;
                 }

@@ -446,9 +446,8 @@ mod tests {
             }
         }
 
-        let scheduler =
-            TaskScheduler::new(Arc::clone(&cluster), Arc::clone(&reputation), local_id)
-                .with_predictive(predictive);
+        let scheduler = TaskScheduler::new(Arc::clone(&cluster), Arc::clone(&reputation), local_id)
+            .with_predictive(predictive);
 
         let task = make_task(TaskPriority::Normal);
         let decision = scheduler.schedule(&task).await.expect("karar verilmeli");

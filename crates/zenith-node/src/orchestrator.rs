@@ -173,9 +173,7 @@ impl NodeOrchestrator {
 
         // Phi accrual failure detector — gelen mesajlarla beslenir
         // (key_transport), heartbeat monitor phi eşiğini denetler.
-        let phi_detector = Arc::new(tokio::sync::RwLock::new(
-            zenith_system::PhiDetector::new(),
-        ));
+        let phi_detector = Arc::new(tokio::sync::RwLock::new(zenith_system::PhiDetector::new()));
 
         let combined_handler: Arc<dyn zenith_net::MessageHandler> = ComposedKeyHandler::new(
             node_id,
@@ -414,7 +412,12 @@ impl NodeOrchestrator {
             let hb_phi = Arc::clone(&phi_detector);
             let hb_events = self.ctx.events().clone();
             let hb_shutdown = raft_shutdown_rx.clone();
-            tokio::spawn(run_heartbeat_monitor(hb_peers, hb_phi, hb_events, hb_shutdown));
+            tokio::spawn(run_heartbeat_monitor(
+                hb_peers,
+                hb_phi,
+                hb_events,
+                hb_shutdown,
+            ));
         }
 
         // Load Broadcaster — her 5 saniyede yük bilgisi yayınlar.
