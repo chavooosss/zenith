@@ -103,7 +103,11 @@ impl NodeOrchestrator {
         // trafik QUIC üzerinden (UDP, her zaman şifreli, NAT-uyumlu);
         // varsayılan tcp'de eski davranış (Plain/Tls).
         let transport = if self.ctx.config().transport == zenith_infra::TransportKind::Quic {
-            let t = WireTransport::quic(&self.ctx.config().tls)?;
+            // jwt_secret grid üyeliğini tanımlar — QUIC mTLS için CA kökü
+            // olarak kullanılır (secret'ı bilen = grid üyesi). Yoksa
+            // doğrulamasız dev moduna düşer (LAN/tek-makine).
+            let grid_secret = self.ctx.config().jwt_secret.clone();
+            let t = WireTransport::quic(&self.ctx.config().tls, grid_secret.as_deref())?;
             info!(%node_id, "quic transport aktif (comm_port UDP)");
             t
         } else {

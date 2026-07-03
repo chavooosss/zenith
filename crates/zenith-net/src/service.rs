@@ -138,12 +138,14 @@ impl NetworkService {
         let listen_addr = config.listen_addr;
 
         // QUIC seçildiyse UDP tabanlı accept döngüsü; yoksa TCP serve.
-        let tcp = if let WireTransport::Quic { tls, .. } = &transport {
-            let tls = tls.clone();
+        let tcp = if let WireTransport::Quic(q) = &transport {
+            let tls = q.tls.clone();
+            let grid_secret = q.grid_secret.clone();
             let info = config.node_info.clone();
             let h = Arc::clone(&handler);
             tokio::spawn(async move {
-                let endpoint = crate::quic::make_server_endpoint(listen_addr, &tls)?;
+                let endpoint =
+                    crate::quic::make_server_endpoint(listen_addr, &tls, grid_secret.as_deref())?;
                 crate::quic::serve_quic(endpoint, info, h, shutdown_tcp).await
             })
         } else {

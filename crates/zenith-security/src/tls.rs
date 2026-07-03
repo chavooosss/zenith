@@ -169,26 +169,51 @@ pub const QUIC_ALPN: &[u8] = b"zenith";
 /// içerdiğinden quinn'e verilemez. `TlsMode::Disabled` da kabul edilir:
 /// QUIC her zaman şifrelidir, bu modda geçici self-signed sertifika
 /// üretilir (dev ile aynı malzeme).
-pub fn build_quic_server_config(config: &TlsConfig) -> Result<Arc<ServerConfig>> {
+///
+/// `grid_secret` verilirse **gerçek mTLS** kurulur: node sertifikası
+/// secret'tan türetilen grid CA'sıyla imzalanır ve istemciden de aynı
+/// CA'nın imzaladığı sertifika istenir — secret'ı bilmeyen bağlanamaz.
+pub fn build_quic_server_config(
+    config: &TlsConfig,
+    grid_secret: Option<&str>,
+) -> Result<Arc<ServerConfig>> {
     install_crypto_provider();
-    let (certs, key) = match &config.mode {
-        TlsMode::Disabled => {
-            let CertifiedKey { cert, key_pair } = dev_certified_key()?;
-            (
-                vec![cert.der().clone()],
-                PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
-            )
-        }
-        _ => load_material(config)?,
-    };
 
-    let mut server =
+    let builder =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(map_tls_error)?;
+
+    let mut server = if let Some(secret) = grid_secret {
+        let ca = crate::grid_ca::GridCa::derive(secret)?;
+        let (chain, key) = ca.issue_node_cert(&config.server_name)?;
+        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(ca.root_store()?))
+            .build()
+            .map_err(|e| {
+                ZenithError::Security(SecurityError::CertificateInvalid(format!(
+                    "client verifier: {e}"
+                )))
+            })?;
+        builder
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(chain, key)
             .map_err(map_tls_error)?
+    } else {
+        let (certs, key) = match &config.mode {
+            TlsMode::Disabled => {
+                let CertifiedKey { cert, key_pair } = dev_certified_key()?;
+                (
+                    vec![cert.der().clone()],
+                    PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
+                )
+            }
+            _ => load_material(config)?,
+        };
+        builder
             .with_no_client_auth()
             .with_single_cert(certs, key)
-            .map_err(map_tls_error)?;
+            .map_err(map_tls_error)?
+    };
     server.alpn_protocols = vec![QUIC_ALPN.to_vec()];
 
     Ok(Arc::new(server))
@@ -196,15 +221,31 @@ pub fn build_quic_server_config(config: &TlsConfig) -> Result<Arc<ServerConfig>>
 
 /// QUIC için rustls client config — TLS 1.3-only + ALPN.
 ///
-/// `Disabled` ve `Dev` modlarında sertifika doğrulaması atlanır
-/// (self-signed dev sertifikaları); `Files` modunda CA doğrulaması yapılır.
-pub fn build_quic_client_config(config: &TlsConfig) -> Result<Arc<ClientConfig>> {
+/// `grid_secret` verilirse gerçek mTLS: sunucu sertifikası grid CA'sına
+/// karşı doğrulanır ve bizim CA imzalı istemci sertifikamız sunulur.
+/// Verilmezse: `Disabled`/`Dev` modlarında doğrulama atlanır (self-signed),
+/// `Files` modunda CA doğrulaması yapılır.
+pub fn build_quic_client_config(
+    config: &TlsConfig,
+    grid_secret: Option<&str>,
+) -> Result<Arc<ClientConfig>> {
     install_crypto_provider();
 
     let builder =
         ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(map_tls_error)?;
+
+    if let Some(secret) = grid_secret {
+        let ca = crate::grid_ca::GridCa::derive(secret)?;
+        let (chain, key) = ca.issue_node_cert(&config.server_name)?;
+        let mut client = builder
+            .with_root_certificates(ca.root_store()?)
+            .with_client_auth_cert(chain, key)
+            .map_err(map_tls_error)?;
+        client.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+        return Ok(Arc::new(client));
+    }
 
     let mut client = match &config.mode {
         TlsMode::Disabled | TlsMode::Dev => builder

@@ -16,20 +16,29 @@ use zenith_system::SystemMetrics;
 use crate::frame::{read_frame, write_frame};
 use crate::message::WireMessage;
 
+/// QUIC transport durumu — `WireTransport::Quic` içinde Box'lanır (enum
+/// varyantları arası boyut farkını önlemek için).
+#[derive(Debug, Clone)]
+pub struct QuicTransport {
+    /// Paylaşılan client endpoint: tüm outbound bağlantılar aynı UDP
+    /// soketinden çıkar (tek public adres eşlemesi — NAT traversal için önemli).
+    pub endpoint: quinn::Endpoint,
+    pub server_name: String,
+    pub tls: zenith_security::TlsConfig,
+    /// Grid secret — verilirse gerçek mTLS (secret'tan türetilen CA ile
+    /// karşılıklı sertifika doğrulaması). Sunucu tarafı serve_quic'e bunu
+    /// geçirir; istemci endpoint'i zaten bununla kuruldu.
+    pub grid_secret: Option<String>,
+}
+
 /// Peer wire transport mode.
 #[derive(Debug, Clone)]
 pub enum WireTransport {
     Plain,
     Tls(Arc<SecurityContext>),
     /// QUIC — UDP tabanlı, her zaman şifreli (TLS 1.3). NAT hole punching
-    /// ile uyumlu tek taşıma. `endpoint` paylaşılan client endpoint'idir:
-    /// tüm outbound bağlantılar aynı UDP soketinden çıkar (tek public
-    /// adres eşlemesi — NAT traversal için önemli).
-    Quic {
-        endpoint: quinn::Endpoint,
-        server_name: String,
-        tls: zenith_security::TlsConfig,
-    },
+    /// ile uyumlu tek taşıma.
+    Quic(Box<QuicTransport>),
 }
 
 impl WireTransport {
@@ -55,13 +64,18 @@ impl WireTransport {
     }
 
     /// QUIC transport kurar: paylaşılan client endpoint + TLS config.
-    pub fn quic(tls: &zenith_security::TlsConfig) -> Result<Self> {
-        let endpoint = crate::quic::make_client_endpoint(tls)?;
-        Ok(Self::Quic {
+    ///
+    /// `grid_secret` verilirse istemci endpoint'i gerçek mTLS ile kurulur
+    /// (secret'tan türetilen CA'ya karşı sunucu doğrulaması + kendi istemci
+    /// sertifikamız). Sunucu tarafı için secret `Quic` varyantında taşınır.
+    pub fn quic(tls: &zenith_security::TlsConfig, grid_secret: Option<&str>) -> Result<Self> {
+        let endpoint = crate::quic::make_client_endpoint(tls, grid_secret)?;
+        Ok(Self::Quic(Box::new(QuicTransport {
             endpoint,
             server_name: tls.server_name.clone(),
             tls: tls.clone(),
-        })
+            grid_secret: grid_secret.map(str::to_owned),
+        })))
     }
 }
 
@@ -170,7 +184,7 @@ pub async fn serve(
             info!(%listen_addr, "tls transport listening");
         }
 
-        WireTransport::Quic { .. } => {
+        WireTransport::Quic(_) => {
             // QUIC kendi accept döngüsünü kullanır (quic::serve_quic).
             return Err(ZenithError::Network(NetworkError::Protocol(
                 "quic transport requires serve_quic, not tcp serve".into(),
@@ -270,7 +284,7 @@ async fn accept_and_serve(
             handle_stream(tls, peer, local_info, handler).await
         }
 
-        WireTransport::Quic { .. } => Err(ZenithError::Network(NetworkError::Protocol(
+        WireTransport::Quic(_) => Err(ZenithError::Network(NetworkError::Protocol(
             "quic transport does not accept tcp connections".into(),
         ))),
     }
@@ -428,13 +442,10 @@ async fn open_client_stream(peer: SocketAddr, transport: &WireTransport) -> Resu
             Ok(ClientStream::Tls(Box::new(tls)))
         }
 
-        WireTransport::Quic {
-            endpoint,
-            server_name,
-            ..
-        } => {
-            let conn = endpoint
-                .connect(peer, server_name)
+        WireTransport::Quic(q) => {
+            let conn = q
+                .endpoint
+                .connect(peer, &q.server_name)
                 .map_err(|e| {
                     ZenithError::Network(NetworkError::Protocol(format!(
                         "quic connect {peer}: {e}"

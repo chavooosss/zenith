@@ -27,8 +27,12 @@ fn net_err(msg: impl Into<String>) -> ZenithError {
 }
 
 /// QUIC server endpoint'i kurar (UDP soketi `listen_addr`'a bağlanır).
-pub fn make_server_endpoint(listen_addr: SocketAddr, tls: &TlsConfig) -> Result<Endpoint> {
-    let rustls_config = zenith_security::build_quic_server_config(tls)?;
+pub fn make_server_endpoint(
+    listen_addr: SocketAddr,
+    tls: &TlsConfig,
+    grid_secret: Option<&str>,
+) -> Result<Endpoint> {
+    let rustls_config = zenith_security::build_quic_server_config(tls, grid_secret)?;
     let quic_config = QuicServerConfig::try_from(rustls_config.as_ref().clone())
         .map_err(|e| net_err(format!("quic server config: {e}")))?;
     let server_config = ServerConfig::with_crypto(Arc::new(quic_config));
@@ -40,8 +44,8 @@ pub fn make_server_endpoint(listen_addr: SocketAddr, tls: &TlsConfig) -> Result<
 ///
 /// Aynı endpoint tüm outbound bağlantılar için paylaşılır — NAT traversal
 /// için önemli: tek UDP soketi = tek dış (public) adres eşlemesi.
-pub fn make_client_endpoint(tls: &TlsConfig) -> Result<Endpoint> {
-    let rustls_config = zenith_security::build_quic_client_config(tls)?;
+pub fn make_client_endpoint(tls: &TlsConfig, grid_secret: Option<&str>) -> Result<Endpoint> {
+    let rustls_config = zenith_security::build_quic_client_config(tls, grid_secret)?;
     let quic_config = QuicClientConfig::try_from(rustls_config.as_ref().clone())
         .map_err(|e| net_err(format!("quic client config: {e}")))?;
     let bind: SocketAddr = "0.0.0.0:0".parse().expect("statik adres");
@@ -193,7 +197,7 @@ mod tests {
         let server_info = test_info("quic-server");
         let server_id = server_info.id;
 
-        let endpoint = make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls).unwrap();
+        let endpoint = make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls, None).unwrap();
         let server_addr = endpoint.local_addr().unwrap();
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let handler: Arc<dyn MessageHandler> = Arc::new(DefaultMessageHandler::new());
@@ -207,7 +211,7 @@ mod tests {
         // Sunucunun dinlemeye geçmesi için kısa bekleme.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        let client = make_client_endpoint(&tls).unwrap();
+        let client = make_client_endpoint(&tls, None).unwrap();
         let (mut stream, remote_info) = connect_quic(
             &client,
             server_addr,
@@ -246,15 +250,61 @@ mod tests {
             mode: TlsMode::Disabled,
             server_name: "zenith.local".into(),
         };
-        let endpoint = make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls).unwrap();
+        let endpoint = make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls, None).unwrap();
         let server_addr = endpoint.local_addr().unwrap();
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let handler: Arc<dyn MessageHandler> = Arc::new(DefaultMessageHandler::new());
         tokio::spawn(serve_quic(endpoint, test_info("srv"), handler, shutdown_rx));
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        let client = make_client_endpoint(&tls).unwrap();
+        let client = make_client_endpoint(&tls, None).unwrap();
         let result = connect_quic(&client, server_addr, "zenith.local", test_info("cli")).await;
         assert!(result.is_ok(), "disabled modda da bağlanmalı: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn mtls_accepts_matching_grid_secret() {
+        // Aynı grid secret → aynı CA → karşılıklı doğrulama geçer.
+        let tls = dev_tls();
+        let secret = "grid-uyeligi-secret-32-karakterden-uzun!";
+        let endpoint =
+            make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls, Some(secret)).unwrap();
+        let server_addr = endpoint.local_addr().unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let handler: Arc<dyn MessageHandler> = Arc::new(DefaultMessageHandler::new());
+        tokio::spawn(serve_quic(endpoint, test_info("srv"), handler, rx));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let client = make_client_endpoint(&tls, Some(secret)).unwrap();
+        let result = connect_quic(&client, server_addr, "zenith.local", test_info("cli")).await;
+        assert!(result.is_ok(), "aynı secret bağlanmalı: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn mtls_rejects_wrong_grid_secret() {
+        // Farklı secret → farklı CA → sunucu istemci sertifikasını
+        // reddeder (gerçek mTLS kanıtı: secret'ı bilmeyen giremez).
+        let tls = dev_tls();
+        let endpoint = make_server_endpoint(
+            "127.0.0.1:0".parse().unwrap(),
+            &tls,
+            Some("dogru-grid-secret-cok-uzun-key!!"),
+        )
+        .unwrap();
+        let server_addr = endpoint.local_addr().unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let handler: Arc<dyn MessageHandler> = Arc::new(DefaultMessageHandler::new());
+        tokio::spawn(serve_quic(endpoint, test_info("srv"), handler, rx));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let client = make_client_endpoint(&tls, Some("yanlis-secret-farkli-ca-key!!")).unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            connect_quic(&client, server_addr, "zenith.local", test_info("cli")),
+        )
+        .await;
+        // Timeout ya da hata — her ikisi de "bağlanamadı" demektir.
+        let rejected = matches!(result, Ok(Err(_)) | Err(_));
+        assert!(rejected, "yanlış secret reddedilmeliydi: {result:?}");
     }
 }
