@@ -47,7 +47,7 @@ Yes. Contributions to the `crates/` directory are welcome under Apache 2.0.
 By contributing, you agree to license your contribution under the same terms.
 
 **How do I get an Enterprise license?**
-Contact us at [email to be added]. We offer per-node, per-cluster,
+Contact us at veliercann10@gmail.com. We offer per-node, per-cluster,
 and unlimited licensing options.
 
 **What if I need one Enterprise feature but not all?**
