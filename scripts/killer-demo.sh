@@ -112,7 +112,8 @@ LEADERS=$(cat "$WORK"/node*/node.log | grep -c "became leader")
 [ "$LEADERS" -eq 1 ] || die "birden fazla lider ($LEADERS) — split-brain!"
 ok "tek lider seçildi (quorum ile)"
 sleep 3
-TOKEN=$(cat /tmp/zenith_token)
+TOKEN=$(cat "$WORK/node1/data/zenith_token" 2>/dev/null)
+[ -n "$TOKEN" ] || die "token dosyası okunamadı: $WORK/node1/data/zenith_token"
 
 # --- 3. Dosya yükle ---
 step "3/5 — 2MB dosya yükleniyor (node2 üzerinden)"
