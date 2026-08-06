@@ -239,7 +239,22 @@ impl NodeOrchestrator {
         );
 
         // Node capability'sini tespit et — discovery announce'a eklenecek.
-        let capability = detect_capability();
+        let mut capability = detect_capability();
+        // Raft oy hakkı capability bayrağıyla duyurulur: peer'lar bu bayrağa
+        // bakarak kimin voter kimin learner olduğunu ayırt eder.
+        let is_voter = self.ctx.config().raft_voter;
+        if is_voter {
+            capability.features = capability
+                .features
+                .with(zenith_core::CapabilityFlags::CONSENSUS_VOTER);
+        }
+        raft_node.set_voter(is_voter);
+        info!(
+            %node_id,
+            raft_voter = is_voter,
+            "consensus rolü: {}",
+            if is_voter { "voter (oy kullanır)" } else { "learner (replikasyon alır, oy kullanmaz)" }
+        );
         info!(
             cpu_cores = capability.cpu_cores,
             ram_mb = capability.ram_mb,
@@ -393,13 +408,23 @@ impl NodeOrchestrator {
             });
         }
 
-        // Discovery olaylarını dinle → Raft peer listesini dinamik güncelle.
+        // Discovery olaylarını dinle → Raft üyeliğini dinamik güncelle.
+        //
+        // Peer'lar voter ve learner olarak ayrılır: `CONSENSUS_VOTER` bayrağını
+        // duyuran node'lar quorum'a girer, geri kalanlar learner olur
+        // (replikasyon alır, oy kullanmaz). Bayrağı henüz bilinmeyen peer
+        // temkinli biçimde learner sayılır — capability geldiğinde periyodik
+        // yeniden sınıflandırma onu voter'a taşır.
         {
             let raft_handle_peers = raft_handle.clone();
+            let watcher_peers = Arc::clone(&shared_peers);
             let mut event_rx = self.ctx.events().subscribe();
             let mut peer_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(async move {
                 let mut known_peers: Vec<NodeId> = vec![];
+                let mut last_sent: Option<(Vec<NodeId>, Vec<NodeId>)> = None;
+                let mut reclassify = tokio::time::interval(std::time::Duration::from_secs(5));
+
                 loop {
                     tokio::select! {
                         biased;
@@ -411,30 +436,40 @@ impl NodeOrchestrator {
                             }
                         }
 
+                        _ = reclassify.tick() => {
+                            push_membership(
+                                &raft_handle_peers,
+                                &watcher_peers,
+                                &known_peers,
+                                &mut last_sent,
+                            )
+                            .await;
+                        }
+
                         result = event_rx.recv() => {
                             match result {
                                 Ok(ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. })) => {
                                     let pid = peer.node_id;
                                     if !known_peers.contains(&pid) {
                                         known_peers.push(pid);
-                                        if let Err(e) =
-                                            raft_handle_peers.update_peers(known_peers.clone()).await
-                                        {
-                                            warn!(%pid, error = %e, "raft update_peers başarısız");
-                                        } else {
-                                            debug!(%pid, peers = known_peers.len(), "raft peer eklendi");
-                                        }
+                                        push_membership(
+                                            &raft_handle_peers,
+                                            &watcher_peers,
+                                            &known_peers,
+                                            &mut last_sent,
+                                        )
+                                        .await;
                                     }
                                 }
                                 Ok(ZenithEvent::Node(NodeEvent::PeerLost { node_id: pid, .. })) => {
                                     known_peers.retain(|id| *id != pid);
-                                    if let Err(e) =
-                                        raft_handle_peers.update_peers(known_peers.clone()).await
-                                    {
-                                        warn!(%pid, error = %e, "raft update_peers başarısız");
-                                    } else {
-                                        debug!(%pid, peers = known_peers.len(), "raft peer çıkarıldı");
-                                    }
+                                    push_membership(
+                                        &raft_handle_peers,
+                                        &watcher_peers,
+                                        &known_peers,
+                                        &mut last_sent,
+                                    )
+                                    .await;
                                 }
                                 // Diğer event tipleri — ilgilenmiyoruz.
                                 Ok(_) => {}
@@ -897,6 +932,75 @@ impl NodeOrchestrator {
         })?;
         info!(%node_id, "zenith node stopped — graceful drain complete");
         Ok(())
+    }
+}
+
+/// Bilinen peer'ları voter/learner olarak ayırır ve değişiklik varsa Raft'a bildirir.
+///
+/// Voter = discovery anonsunda `CONSENSUS_VOTER` bayrağını taşıyan peer.
+/// Capability'si henüz bilinmeyen peer temkinli biçimde **learner** sayılır:
+/// quorum'u bilinmeyen bir node ile şişirmek, onu birkaç saniye geç eklemekten
+/// çok daha risklidir. Periyodik yeniden sınıflandırma capability geldiğinde
+/// node'u voter'a taşır.
+async fn push_membership(
+    raft: &zenith_consensus::RaftHandle,
+    peers: &Arc<zenith_net::PeerRegistry>,
+    known: &[NodeId],
+    last_sent: &mut Option<(Vec<NodeId>, Vec<NodeId>)>,
+) {
+    let entries = peers.list().await;
+
+    let mut voters = Vec::new();
+    let mut learners = Vec::new();
+    for &id in known {
+        let is_voter = entries
+            .iter()
+            .find(|e| e.info.id == id)
+            .and_then(|e| e.capability.as_ref())
+            .is_some_and(|c| {
+                c.features
+                    .contains(zenith_core::CapabilityFlags::CONSENSUS_VOTER)
+            });
+        if is_voter {
+            voters.push(id);
+        } else {
+            learners.push(id);
+        }
+    }
+
+    // Deterministik sıra — gereksiz güncelleme göndermemek için.
+    voters.sort_unstable_by_key(|id| *id.as_uuid());
+    learners.sort_unstable_by_key(|id| *id.as_uuid());
+
+    if last_sent.as_ref() == Some(&(voters.clone(), learners.clone())) {
+        return;
+    }
+
+    // Raft 3-7 üye için tasarlanmıştır; fazlası quorum'u ve dolayısıyla
+    // seçim/commit gecikmesini büyütür. Operatörü erkenden uyar.
+    let voter_count = voters.len() + 1; // + kendisi
+    if voter_count > 7 {
+        warn!(
+            voters = voter_count,
+            "Raft voter sayısı 7'yi aştı — seçim ve commit gecikmesi belirgin şekilde artar. \
+             Fazladan makinelerde config'te `raft_voter = false` yapın (learner olurlar: \
+             veriyi ve görevleri almaya devam ederler, sadece oy kullanmazlar)."
+        );
+    }
+
+    match raft
+        .update_membership(voters.clone(), learners.clone())
+        .await
+    {
+        Ok(()) => {
+            info!(
+                voters = voter_count,
+                learners = learners.len(),
+                "raft üyeliği güncellendi"
+            );
+            *last_sent = Some((voters, learners));
+        }
+        Err(e) => warn!(error = %e, "raft update_membership başarısız"),
     }
 }
 

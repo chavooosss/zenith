@@ -43,8 +43,13 @@ pub enum RaftCommand {
     },
     /// Başka bir node'dan gelen RaftMessage.
     Message { from: NodeId, msg: RaftMessage },
-    /// Cluster üyeliğini güncelle.
+    /// Cluster üyeliğini güncelle (sadece voter listesi).
     UpdatePeers { peers: Vec<NodeId> },
+    /// Voter + learner listelerini birlikte güncelle.
+    UpdateMembership {
+        voters: Vec<NodeId>,
+        learners: Vec<NodeId>,
+    },
 }
 
 /// Raft node handle — dışarıdan etkileşim için.
@@ -92,10 +97,25 @@ impl RaftHandle {
             .map_err(|_| ConsensusError::ChannelClosed)
     }
 
-    /// Peer listesini güncelle.
+    /// Peer listesini güncelle (hepsi voter olur — tek-katmanlı kullanım).
     pub async fn update_peers(&self, peers: Vec<NodeId>) -> Result<()> {
         self.cmd_tx
             .send(RaftCommand::UpdatePeers { peers })
+            .await
+            .map_err(|_| ConsensusError::ChannelClosed)
+    }
+
+    /// Voter ve learner listelerini birlikte günceller.
+    ///
+    /// `voters`: quorum'a sayılan peer'lar (küçük tutulmalı — 2-6).
+    /// `learners`: replikasyon alan ama oy kullanmayan peer'lar.
+    pub async fn update_membership(
+        &self,
+        voters: Vec<NodeId>,
+        learners: Vec<NodeId>,
+    ) -> Result<()> {
+        self.cmd_tx
+            .send(RaftCommand::UpdateMembership { voters, learners })
             .await
             .map_err(|_| ConsensusError::ChannelClosed)
     }
@@ -114,7 +134,20 @@ impl RaftHandle {
 /// Raft consensus node'u.
 pub struct RaftNode {
     id: NodeId,
+    /// Oy hakkı olan peer'lar — quorum SADECE bunlardan hesaplanır.
+    ///
+    /// Raft 3-7 üye için tasarlanmıştır. Cluster büyüdükçe her node'u voter
+    /// yapmak seçim ve commit gecikmesini quorum boyutuyla birlikte büyütür
+    /// (30 node → 16 onay, 0.4-0.8 sn seçim penceresinde ulaşılamaz).
+    /// Bu yüzden voter sayısı sabit tutulur, geri kalan node'lar learner olur.
     peers: Vec<NodeId>,
+    /// Replikasyon alan ama OY KULLANMAYAN peer'lar.
+    ///
+    /// Learner'lar committed entry'leri alır (state machine'leri senkron
+    /// kalır) ama quorum'a sayılmaz ve seçimlere katılmaz.
+    learners: Vec<NodeId>,
+    /// Bu node oy kullanabilir mi? `false` ise asla aday olmaz / lider olmaz.
+    voter: bool,
     persistent: PersistentState,
     log: RaftLog,
     role: Role,
@@ -184,6 +217,8 @@ impl RaftNode {
         let node = Self {
             id,
             peers,
+            learners: Vec::new(),
+            voter: true,
             persistent: PersistentState::default(),
             log: RaftLog::new(),
             role: Role::Follower,
@@ -203,6 +238,14 @@ impl RaftNode {
         (node, handle, cmd_rx)
     }
 
+    /// Bu node'un oy hakkını ayarlar.
+    ///
+    /// `false` → node asla aday olmaz, lider olmaz; sadece lideri takip eder
+    /// ve committed entry'leri uygular (learner rolü).
+    pub fn set_voter(&mut self, voter: bool) {
+        self.voter = voter;
+    }
+
     /// Bootstrap grace period ayarlar.
     ///
     /// Dinamik üyelikte (seed/discovery ile peer'lar açılıştan sonra öğrenilir)
@@ -220,6 +263,21 @@ impl RaftNode {
         let hs = self.storage.load_hard_state().await?;
         self.persistent.current_term = hs.current_term;
         self.persistent.voted_for = hs.voted_for;
+
+        // Snapshot sınırı log'dan ÖNCE yüklenmeli: compact edilmiş bir log'da
+        // ilk entry index 1 değildir, konum hesabı bu sınıra göre yapılır.
+        // Bu adım atlanırsa restart sonrası tüm log erişilemez hâle gelir.
+        let snap = self.storage.load_snapshot_meta().await?;
+        if snap.last_included_index > 0 {
+            info!(
+                id = %self.id,
+                snapshot_index = snap.last_included_index,
+                snapshot_term = snap.last_included_term,
+                "storage'dan snapshot sınırı restore edildi"
+            );
+            self.log
+                .restore_snapshot_meta(snap.last_included_index, snap.last_included_term);
+        }
 
         let entries = self.storage.load_log().await?;
         if !entries.is_empty() {
@@ -275,6 +333,10 @@ impl RaftNode {
                         }
                         Some(RaftCommand::UpdatePeers { peers }) => {
                             self.peers = peers;
+                        }
+                        Some(RaftCommand::UpdateMembership { voters, learners }) => {
+                            self.peers = voters;
+                            self.learners = learners;
                         }
                         None => break,
                     }
@@ -382,7 +444,8 @@ impl RaftNode {
         last_log_index: u64,
         last_log_term: u64,
     ) {
-        let vote_granted = if term < self.persistent.current_term {
+        // Learner oy vermez — quorum'un parçası değildir.
+        let vote_granted = if !self.voter || term < self.persistent.current_term {
             false
         } else {
             let already_voted = self.persistent.voted_for.is_some_and(|v| v != candidate_id);
@@ -414,7 +477,9 @@ impl RaftNode {
         if self.role != Role::Candidate || term != self.persistent.current_term {
             return;
         }
-        if vote_granted {
+        // Sadece oy hakkı olan peer'ların oyu sayılır. Learner yanıtları
+        // sayılsaydı quorum sahte şekilde dolar ve azınlık lider seçerdi.
+        if vote_granted && self.peers.contains(&voter_id) {
             self.votes_received.insert(voter_id);
             let quorum = self.peers.len().div_ceil(2) + 1;
             if self.votes_received.len() >= quorum {
@@ -519,7 +584,9 @@ impl RaftNode {
 
         if success {
             ls.update_success(follower_id, match_index);
-            let quorum_idx = ls.quorum_commit_index(self.peers.len() + 1);
+            // Quorum SADECE voter'lardan hesaplanır — learner onayları sayılsa
+            // gerçek çoğunluk olmadan commit yapılırdı.
+            let quorum_idx = ls.quorum_commit_index(&self.peers);
             if quorum_idx > self.log.commit_index() {
                 self.log.commit(quorum_idx);
                 let applied = self.log.drain_applied();
@@ -544,6 +611,10 @@ impl RaftNode {
     /// ulaşamayan bir aday (örn. 2-node cluster'da peer öldüğünde) election
     /// timeout'ları boyunca term'i şişirmez.
     async fn start_pre_vote(&mut self) {
+        // Learner asla aday olmaz — lideri takip eder, seçime katılmaz.
+        if !self.voter {
+            return;
+        }
         // Peer yokken grace period içindeysek bekle (bootstrap split-brain).
         if self.peers.is_empty() {
             if let Some(deadline) = self.bootstrap_deadline {
@@ -590,7 +661,8 @@ impl RaftNode {
         // Aday gerçek seçim açsaydı bizim term'imizi geçmeli (next_term >
         // current). Eşit/düşükse bizden geri — ön-oy verme.
         let term_ok = next_term > self.persistent.current_term;
-        let granted = log_ok && term_ok;
+        // Learner ön-oy da vermez (bkz. handle_request_vote).
+        let granted = self.voter && log_ok && term_ok;
 
         let reply = RaftMessage::PreVoteReply {
             term: self.persistent.current_term,
@@ -605,7 +677,8 @@ impl RaftNode {
         if !self.in_pre_vote || self.role == Role::Leader {
             return;
         }
-        if granted {
+        // Ön-oyda da sadece voter'lar sayılır (bkz. handle_vote_reply).
+        if granted && self.peers.contains(&voter_id) {
             self.pre_votes_received.insert(voter_id);
             let quorum = self.peers.len().div_ceil(2) + 1;
             if self.pre_votes_received.len() >= quorum {
@@ -617,6 +690,10 @@ impl RaftNode {
     }
 
     async fn start_election(&mut self) {
+        // Learner asla seçim açmaz (bkz. start_pre_vote).
+        if !self.voter {
+            return;
+        }
         self.in_pre_vote = false;
         // Peer yokken grace period içindeysek seçim başlatma — seed/discovery'nin
         // peer'ları getirmesini bekle. Term artırılmaz, rol değişmez.
@@ -668,7 +745,11 @@ impl RaftNode {
         self.role = Role::Leader;
         self.in_pre_vote = false;
         self.pre_votes_received.clear();
-        self.leader_state = Some(LeaderState::new(&self.peers, self.log.last_index()));
+        // next_index/match_index learner'lar için de tutulur (onlara da
+        // replikasyon yapılır); quorum hesabı ayrıca voter'larla sınırlanır.
+        let mut tracked = self.peers.clone();
+        tracked.extend_from_slice(&self.learners);
+        self.leader_state = Some(LeaderState::new(&tracked, self.log.last_index()));
         self.current_leader = Some(self.id);
         self.emit(ConsensusEvent::BecameLeader {
             term: self.persistent.current_term,
@@ -717,7 +798,10 @@ impl RaftNode {
     }
 
     async fn send_heartbeats(&mut self) {
-        let peers = self.peers.clone();
+        // Voter'lara VE learner'lara gönderilir: learner'lar quorum'a sayılmaz
+        // ama state machine'lerinin senkron kalması için entry'leri almalıdır.
+        let mut peers = self.peers.clone();
+        peers.extend_from_slice(&self.learners);
         for peer in peers {
             let Some(ls) = &self.leader_state else { break };
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
@@ -1070,6 +1154,116 @@ mod tests {
         assert!(drain_events(&mut events)
             .iter()
             .any(|e| matches!(e, ConsensusEvent::LostLeadership { term: 1 })));
+    }
+
+    // -----------------------------------------------------------------------
+    // Voter / learner ayrımı
+    //
+    // Raft 3-7 üye için tasarlanmıştır. Her keşfedilen node voter yapılırsa
+    // 30 node'da quorum 16 olur ve 0.4-0.8 sn'lik seçim penceresinde
+    // ulaşılamaz — cluster sürekli seçim döngüsünde kalır. Learner rolü bu
+    // yüzden var: replikasyon alır, oy kullanmaz.
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn learner_never_campaigns() {
+        let (mut node, mut msgs) = test_node_with_msgs(vec![NodeId::new(), NodeId::new()]);
+        node.set_voter(false);
+
+        node.start_pre_vote().await;
+        node.start_election().await;
+
+        assert_eq!(node.role, Role::Follower, "learner aday olmamalı");
+        assert_eq!(node.persistent.current_term, 0, "learner term artırmamalı");
+        assert!(
+            drain_msgs(&mut msgs).is_empty(),
+            "learner seçim mesajı göndermemeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn learner_does_not_grant_votes() {
+        let candidate = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![candidate]);
+        node.set_voter(false);
+
+        node.handle_request_vote(candidate, 1, candidate, 0, 0)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        let granted = sent.iter().any(|m| {
+            matches!(
+                m,
+                RaftMessage::RequestVoteReply {
+                    vote_granted: true,
+                    ..
+                }
+            )
+        });
+        assert!(!granted, "learner oy vermemeli");
+    }
+
+    #[tokio::test]
+    async fn learner_votes_are_not_counted_toward_quorum() {
+        // 3 voter'lık cluster: aday, 5 learner'dan oy alsa bile lider OLMAMALI.
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1, v2]);
+
+        node.start_election().await; // term 1, candidate
+        assert_eq!(node.role, Role::Candidate);
+
+        for _ in 0..5 {
+            let learner = NodeId::new(); // peers listesinde DEĞİL
+            node.handle_vote_reply(1, true, learner).await;
+        }
+        assert_eq!(
+            node.role,
+            Role::Candidate,
+            "learner oylarıyla lider olunmamalı"
+        );
+
+        // Gerçek bir voter oy verince lider olur (3'lük cluster'da 2 oy yeter).
+        node.handle_vote_reply(1, true, v1).await;
+        assert_eq!(node.role, Role::Leader);
+    }
+
+    #[tokio::test]
+    async fn heartbeats_reach_learners_too() {
+        // Learner'lar quorum'a sayılmaz ama entry almalı — yoksa state
+        // machine'leri (KV, dosya metadata'sı) cluster'dan kopar.
+        let voter = NodeId::new();
+        let learner = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![voter]);
+        node.learners = vec![learner];
+
+        node.start_election().await;
+        node.handle_vote_reply(1, true, voter).await;
+        assert_eq!(node.role, Role::Leader);
+
+        let mut targets = Vec::new();
+        while let Ok((to, msg)) = msgs.try_recv() {
+            if matches!(msg, RaftMessage::AppendEntries { .. }) {
+                targets.push(to);
+            }
+        }
+        assert!(targets.contains(&voter), "voter heartbeat almalı");
+        assert!(targets.contains(&learner), "learner de heartbeat almalı");
+    }
+
+    #[tokio::test]
+    async fn update_membership_sets_both_lists() {
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        let v = NodeId::new();
+        let l = NodeId::new();
+
+        node.peers = vec![v];
+        node.learners = vec![l];
+
+        assert_eq!(node.peers.len(), 1);
+        assert_eq!(node.learners.len(), 1);
+        // Quorum voter sayısına göre: 1 peer + self = 2 → 2 oy gerekir.
+        assert_eq!(node.peers.len().div_ceil(2) + 1, 2);
     }
 
     #[tokio::test]

@@ -62,6 +62,19 @@ pub struct NodeConfigFile {
     /// (LAN — dış STUN sorgusu gereksiz).
     #[serde(default)]
     pub nat_traversal: bool,
+    /// Bu node Raft'ta oy kullanabilir mi? Varsayılan `true`.
+    ///
+    /// Raft 3-7 üye için tasarlanmıştır — quorum üye sayısıyla büyür ve
+    /// seçim/commit gecikmesi artar. 7'den fazla makineli kurulumlarda
+    /// yalnızca 3 ya da 5 makinede `true` bırakın; geri kalanında `false`
+    /// yapın. `false` olan node'lar learner olur: veriyi ve görevleri alır,
+    /// replikasyonla senkron kalır, ama oy kullanmaz ve lider olmaz.
+    #[serde(default = "default_raft_voter")]
+    pub raft_voter: bool,
+}
+
+const fn default_raft_voter() -> bool {
+    true
 }
 
 /// Node-to-node taşıma protokolü seçimi.
@@ -113,6 +126,8 @@ pub struct NodeConfig {
     pub transport: TransportKind,
     /// NAT traversal (STUN public adres keşfi) açık mı.
     pub nat_traversal: bool,
+    /// Bu node Raft'ta oy kullanabilir mi (`false` = learner).
+    pub raft_voter: bool,
 }
 
 impl NodeConfig {
@@ -227,6 +242,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             data_dir: file.data_dir,
             transport: file.transport,
             nat_traversal: file.nat_traversal,
+            raft_voter: file.raft_voter,
         })
     }
 }
