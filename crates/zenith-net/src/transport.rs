@@ -377,7 +377,7 @@ where
 
             WireMessage::Pong { .. } => {}
 
-            WireMessage::ChunkPush { key, data: _, .. } => {
+            WireMessage::ChunkPush { key, .. } => {
                 // Handler chunk'ı işler; sonucu ack olarak gönder.
                 let ack = match handler.handle(peer, message.clone()).await {
                     Ok(()) => WireMessage::ChunkPushAck {
