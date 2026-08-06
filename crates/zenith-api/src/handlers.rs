@@ -114,6 +114,27 @@ pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
         uptime,
     );
 
+    // Wire trafiği — node-to-node mesaj sayaçları.
+    // Ölçek testinde "cihaz sayısı arttıkça trafik nasıl büyüyor" sorusunun
+    // ölçülebilir karşılığı. TCP ve QUIC aynı framing katmanını kullandığı
+    // için sayaçlar taşımadan bağımsızdır.
+    let wire = zenith_net::wire_counters();
+    body.push_str(&format!(
+        "# HELP zenith_wire_frames_sent Total frames sent to peers\n\
+         # TYPE zenith_wire_frames_sent counter\n\
+         zenith_wire_frames_sent{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_wire_frames_received Total frames received from peers\n\
+         # TYPE zenith_wire_frames_received counter\n\
+         zenith_wire_frames_received{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_wire_bytes_sent Total bytes sent to peers\n\
+         # TYPE zenith_wire_bytes_sent counter\n\
+         zenith_wire_bytes_sent{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_wire_bytes_received Total bytes received from peers\n\
+         # TYPE zenith_wire_bytes_received counter\n\
+         zenith_wire_bytes_received{{node_id=\"{node_id}\"}} {}\n",
+        wire.frames_sent, wire.frames_received, wire.bytes_sent, wire.bytes_received,
+    ));
+
     // Cluster metrics.
     if let Some(reg) = state.cluster_registry() {
         let (alive, total) = reg.node_counts().await;

@@ -12,7 +12,9 @@ pub mod stun;
 
 pub use connection_pool::{ConnectionGuard, ConnectionPool, PoolStats};
 pub use discovery::{run_discovery, DiscoveryConfig};
-pub use frame::{read_frame, write_frame, MAX_FRAME_PAYLOAD};
+pub use frame::{
+    read_frame, reset_wire_counters, wire_counters, write_frame, WireCounters, MAX_FRAME_PAYLOAD,
+};
 pub use message::{
     is_version_supported, AntiEntropyTask, DiscoveryAnnounce, WireMessage, FRAME_MAGIC,
     MAX_WIRE_VERSION, MIN_WIRE_VERSION, WIRE_VERSION,
