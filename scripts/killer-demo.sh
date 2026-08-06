@@ -112,8 +112,13 @@ LEADERS=$(cat "$WORK"/node*/node.log | grep -c "became leader")
 [ "$LEADERS" -eq 1 ] || die "birden fazla lider ($LEADERS) — split-brain!"
 ok "tek lider seçildi (quorum ile)"
 sleep 3
-TOKEN=$(cat "$WORK/node1/data/zenith_token" 2>/dev/null)
-[ -n "$TOKEN" ] || die "token dosyası okunamadı: $WORK/node1/data/zenith_token"
+# Token: node açılışta veri dizinine yazar. Bulunamazsa log'dan ayıkla —
+# demo'nun token yüzünden düşmesi anlamsız olur.
+TOKEN=$(cat "$WORK/node1/data/zenith_token" 2>/dev/null || true)
+if [ -z "$TOKEN" ]; then
+    TOKEN=$(grep -o 'token=eyJ[^[:space:]]*' "$WORK"/node1/node.log | head -1 | cut -d= -f2)
+fi
+[ -n "$TOKEN" ] || die "token ne dosyadan ne log'dan alınabildi"
 
 # --- 3. Dosya yükle ---
 step "3/5 — 2MB dosya yükleniyor (node2 üzerinden)"
