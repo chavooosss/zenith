@@ -177,8 +177,32 @@ impl RaftLog {
     ///
     /// `prev_index` snapshot'ın gerisindeyse boş döner — o follower'a normal
     /// replikasyon yapılamaz, snapshot transferi gerekir.
+    ///
+    /// Sınırsızdır; ağ üzerinden gönderim için `entries_from_capped` kullanın.
     #[must_use]
     pub fn entries_from(&self, prev_index: u64) -> Vec<LogEntry> {
+        self.entries_from_capped(prev_index, usize::MAX, usize::MAX)
+    }
+
+    /// `entries_from`'un sayı ve bayt sınırlı hâli — ağa gönderim için.
+    ///
+    /// Sınırsız sürüm, geride kalmış her follower için log kuyruğunun
+    /// TAMAMINI klonlar. Lider bunu her heartbeat'te (100 ms) her peer için
+    /// yaptığından, 20 peer'lık bir cluster'da saniyede 200 tam klon anlamına
+    /// gelir; üstelik ortaya çıkan mesaj wire frame sınırını (16 MiB) aşabilir.
+    ///
+    /// Geride kalan follower birkaç turda yetişir — heartbeat 100 ms olduğu
+    /// için bu pratikte gecikme yaratmaz.
+    ///
+    /// Not: tek bir entry `max_bytes`'ı aşsa bile en az bir entry döndürülür;
+    /// aksi hâlde büyük bir entry replikasyonu kalıcı olarak kilitlerdi.
+    #[must_use]
+    pub fn entries_from_capped(
+        &self,
+        prev_index: u64,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> Vec<LogEntry> {
         if prev_index < self.snapshot_index {
             return vec![];
         }
@@ -188,7 +212,20 @@ impl RaftLog {
         if start >= self.entries.len() {
             return vec![];
         }
-        self.entries[start..].to_vec()
+
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        for entry in &self.entries[start..] {
+            if !out.is_empty()
+                && (out.len() >= max_entries
+                    || bytes.saturating_add(entry.command.len()) > max_bytes)
+            {
+                break;
+            }
+            bytes = bytes.saturating_add(entry.command.len());
+            out.push(entry.clone());
+        }
+        out
     }
 
     /// Follower'da tutarsız entry'leri sil, yenileri ekle.
@@ -484,6 +521,72 @@ mod tests {
         assert_eq!(log.snapshot_index(), 0);
         assert_eq!(log.last_index(), 2);
         assert!(log.get(2).is_some());
+    }
+
+    // -----------------------------------------------------------------------
+    // Gönderim sınırları
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn capped_entries_respect_count_limit() {
+        let mut log = RaftLog::new();
+        for i in 1..=500u64 {
+            log.append(1, format!("cmd-{i}").into_bytes());
+        }
+
+        let batch = log.entries_from_capped(0, 64, usize::MAX);
+        assert_eq!(batch.len(), 64, "sayı sınırı uygulanmadı");
+        assert_eq!(batch[0].index, 1);
+        assert_eq!(batch[63].index, 64);
+
+        // Bir sonraki tur kaldığı yerden devam etmeli.
+        let next = log.entries_from_capped(64, 64, usize::MAX);
+        assert_eq!(next[0].index, 65);
+    }
+
+    #[test]
+    fn capped_entries_respect_byte_limit() {
+        let mut log = RaftLog::new();
+        for _ in 0..10 {
+            log.append(1, vec![0u8; 1000]);
+        }
+
+        // 2500 bayt sınırı → 1000 baytlık 2 entry sığar, 3.'sü aşar.
+        let batch = log.entries_from_capped(0, usize::MAX, 2500);
+        assert_eq!(batch.len(), 2, "bayt sınırı uygulanmadı");
+    }
+
+    #[test]
+    fn oversized_single_entry_still_sent() {
+        // Tek entry sınırı aşsa bile gönderilmeli — aksi hâlde replikasyon
+        // kalıcı olarak kilitlenirdi.
+        let mut log = RaftLog::new();
+        log.append(1, vec![0u8; 10_000]);
+        log.append(1, vec![0u8; 10]);
+
+        let batch = log.entries_from_capped(0, usize::MAX, 100);
+        assert_eq!(batch.len(), 1, "büyük entry atlanmamalı");
+        assert_eq!(batch[0].command.len(), 10_000);
+    }
+
+    #[test]
+    fn capped_entries_work_after_compaction() {
+        let log = compacted_log(); // 1..=1200, compact(1000)
+        let batch = log.entries_from_capped(1000, 64, usize::MAX);
+        assert_eq!(batch.len(), 64);
+        assert_eq!(batch[0].index, 1001, "snapshot sonrası ilk entry yanlış");
+    }
+
+    #[test]
+    fn uncapped_entries_from_is_unchanged() {
+        // entries_from artık capped sürüme delege ediyor — davranışı aynı kalmalı.
+        let mut log = RaftLog::new();
+        for i in 1..=200u64 {
+            log.append(1, format!("cmd-{i}").into_bytes());
+        }
+        assert_eq!(log.entries_from(0).len(), 200);
+        assert_eq!(log.entries_from(150).len(), 50);
+        assert!(log.entries_from(200).is_empty());
     }
 
     #[test]

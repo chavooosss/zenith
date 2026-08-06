@@ -12,6 +12,20 @@ pub const ELECTION_TIMEOUT_MAX_MS: u64 = 800;
 /// Heartbeat aralığı — election timeout'tan küçük olmalı.
 pub const HEARTBEAT_INTERVAL_MS: u64 = 100;
 
+/// Tek bir AppendEntries mesajında gönderilecek azami entry sayısı.
+///
+/// Sınır olmadan lider, geride kalmış her follower için log kuyruğunun
+/// tamamını klonlar — 20 peer × 10 heartbeat/sn = saniyede 200 tam klon.
+/// Geride kalan follower birkaç turda yetişir (heartbeat 100 ms).
+pub const MAX_ENTRIES_PER_APPEND: usize = 64;
+
+/// Tek bir AppendEntries mesajındaki azami toplam komut baytı (4 MiB).
+///
+/// Wire frame sınırı 16 MiB; MessagePack çerçeveleme payı için altında
+/// tutulur. KV değerleri 1 MiB ile sınırlı olduğundan tek entry bu sınırı
+/// tek başına aşamaz.
+pub const MAX_APPEND_BYTES: usize = 4 * 1024 * 1024;
+
 /// Bootstrap grace period (ms) — peer listesi boşken node bu süre boyunca
 /// kendini tek-node cluster sanıp lider seçmez. Seed bağlantısı (5s retry)
 /// ve UDP discovery (3s announce) için yeterli pay bırakır.

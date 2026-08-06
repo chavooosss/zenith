@@ -807,7 +807,13 @@ impl RaftNode {
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
             let prev_index = next.saturating_sub(1);
             let prev_term = self.log.get(prev_index).map_or(0, |e| e.term);
-            let entries = self.log.entries_from(prev_index);
+            // Sınırlı gönderim: sınırsız sürüm her peer için log kuyruğunun
+            // tamamını klonlar ve mesaj wire sınırını aşabilir.
+            let entries = self.log.entries_from_capped(
+                prev_index,
+                crate::timer::MAX_ENTRIES_PER_APPEND,
+                crate::timer::MAX_APPEND_BYTES,
+            );
 
             let msg = RaftMessage::AppendEntries {
                 term: self.persistent.current_term,
