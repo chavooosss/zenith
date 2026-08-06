@@ -51,3 +51,7 @@ enterprise/*/data/
 
 # Personal notes (not for repo)
 discovery-kit.md
+
+# Olcum ciktilari (calisma artigi)
+measurements/
+scale-results-*.csv
