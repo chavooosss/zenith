@@ -682,12 +682,21 @@ impl NodeOrchestrator {
         match zenith_api::generate_token("admin", vec!["admin".into()], 86400, &jwt_secret) {
             Ok(token) => {
                 info!(token = %token, "başlangıç JWT token (24h geçerli)");
-                // Token'ı dosyaya yaz — curl testleri için kolaylık.
-                let token_path = std::path::Path::new("/tmp/zenith_token");
-                if let Err(e) = std::fs::write(token_path, &token) {
-                    warn!(error = %e, "token dosyaya yazılamadı");
-                } else {
-                    info!("token /tmp/zenith_token dosyasına yazıldı");
+                // Token dosyası veri dizinine yazılır. Eskiden "/tmp/zenith_token"
+                // sabit yazılıydı: Windows'ta böyle bir dizin yok, dolayısıyla
+                // yazma sessizce başarısız oluyordu. Veri dizini her platformda
+                // mevcut ve konumu config'ten biliniyor — çok makineli
+                // kurulumlarda token'ı her node'da aynı göreli yoldan okumak
+                // için de gerekli.
+                let token_path = self.ctx.config().data_dir.join("zenith_token");
+                match std::fs::write(&token_path, &token) {
+                    Ok(()) => {
+                        restrict_token_file(&token_path);
+                        info!(path = %token_path.display(), "token dosyaya yazıldı");
+                    }
+                    Err(e) => {
+                        warn!(path = %token_path.display(), error = %e, "token dosyaya yazılamadı");
+                    }
                 }
             }
             Err(e) => {
@@ -932,6 +941,25 @@ impl NodeOrchestrator {
         })?;
         info!(%node_id, "zenith node stopped — graceful drain complete");
         Ok(())
+    }
+}
+
+/// Token dosyasını yalnızca sahibinin okuyabileceği hâle getirir.
+///
+/// Dosya 24 saat geçerli bir admin token'ı içerir; ortak kullanılan
+/// makinelerde diğer kullanıcıların okuyabilmesi cluster'ın tamamına erişim
+/// demektir. Windows'ta dosya veri dizininin ACL'lerini devralır.
+fn restrict_token_file(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            warn!(error = %e, "token dosyası izinleri kısıtlanamadı");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
 }
 
