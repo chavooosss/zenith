@@ -1,4 +1,4 @@
-# Zenith Grid OS
+﻿# Zenith Grid OS
 
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
@@ -314,7 +314,9 @@ mode = "dev"
 
 ### gRPC Gateway
 
-`zenith-gateway` exposes the cluster over gRPC (status, KV, files, chunks) with round-robin load balancing across nodes. Give it the cluster's JWT secret and it mints its own admin token:
+`zenith-gateway` exposes the cluster over gRPC (status, KV, files, chunks) with round-robin load balancing across nodes.
+
+**Callers must authenticate.** The gateway validates the caller's JWT against the cluster secret and enforces roles (viewer = read-only; operator/admin = read+write) before forwarding. Without `--jwt-secret` or `ZENITH_TOKEN` the gateway **refuses to start** — it connects to backends with admin rights, so serving unauthenticated would hand full cluster access to anyone who can reach the port.
 
 ```bash
 ./target/release/zenith-gateway \
@@ -322,10 +324,13 @@ mode = "dev"
   --grpc-port 9090 \
   --jwt-secret "your-shared-secret-min-32-chars"   # or env ZENITH_JWT_SECRET
 
-# Alternatively, supply a ready token via env ZENITH_TOKEN instead of the secret.
-grpcurl -plaintext -proto proto/zenith.proto -d '{}' \
+# Callers pass their own token; the gateway checks it, then talks to backends.
+grpcurl -plaintext -proto proto/zenith.proto \
+  -H "authorization: Bearer $TOKEN" -d '{}' \
   localhost:9090 zenith.ZenithGateway/ClusterStatus
 ```
+
+> With `ZENITH_TOKEN` (instead of `--jwt-secret`) the gateway can only compare the caller's token against that fixed value — role checks are unavailable in that mode.
 
 ---
 

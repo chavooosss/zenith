@@ -21,6 +21,74 @@ struct GatewayClaims {
     iat: u64,
 }
 
+// ---------------------------------------------------------------------------
+// Gelen çağrıların kimlik doğrulaması
+//
+// Gateway backend'lere KENDİ admin token'ını üretip gönderiyor. Dolayısıyla
+// gRPC portuna erişebilen herkes, giriş denetimi olmadan cluster üzerinde tam
+// yetki kazanır (ZENITH-GW-AUTH). Aşağıdaki katman her çağrıdan önce arayanın
+// kimliğini ve yetkisini doğrular.
+// ---------------------------------------------------------------------------
+
+/// Gelen token'dan okunan alanlar (imza doğrulandıktan sonra).
+#[derive(serde::Deserialize)]
+struct IncomingClaims {
+    #[serde(default)]
+    sub: String,
+    #[serde(default)]
+    scope: Vec<String>,
+}
+
+/// Bir gRPC metodunun gerektirdiği yetki seviyesi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Okuma — viewer dahil herkes.
+    Read,
+    /// Değiştirme — operator veya admin gerekir.
+    Write,
+}
+
+/// Gateway gelen çağrıları nasıl doğrulayacak?
+#[derive(Clone)]
+enum GatewayAuth {
+    /// JWT imzası bu secret ile doğrulanır (normal mod — rol denetimi yapılır).
+    Jwt(String),
+    /// Sabit token birebir karşılaştırılır (ZENITH_TOKEN fallback — rol yok).
+    SharedToken(String),
+}
+
+// Secret'ların log'a sızmaması için Debug elle yazıldı.
+impl std::fmt::Debug for GatewayAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Jwt(_) => f.write_str("Jwt(<redacted>)"),
+            Self::SharedToken(_) => f.write_str("SharedToken(<redacted>)"),
+        }
+    }
+}
+
+/// Sabit zamanlı karşılaştırma — token uzunluğu/içeriği zamanlama ile sızmasın.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Scope listesi yazma yetkisi veriyor mu?
+fn scopes_allow_write(scopes: &[String]) -> bool {
+    scopes.iter().any(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "admin" | "operator" | "op" | "write"
+        )
+    })
+}
+
 /// Round-robin load balancer
 #[derive(Debug, Clone)]
 struct NodePool {
@@ -30,10 +98,12 @@ struct NodePool {
     jwt_secret: Option<String>,
     /// (token, exp) — jwt_secret'tan üretilen token'ın cache'i.
     token_cache: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>>,
+    /// Gelen çağrıların doğrulama yöntemi.
+    auth: GatewayAuth,
 }
 
 impl NodePool {
-    fn new(nodes: Vec<String>, jwt_secret: Option<String>) -> Self {
+    fn new(nodes: Vec<String>, jwt_secret: Option<String>, auth: GatewayAuth) -> Self {
         Self {
             nodes,
             counter: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -43,6 +113,63 @@ impl NodePool {
                 .unwrap(),
             jwt_secret,
             token_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            auth,
+        }
+    }
+
+    /// Gelen çağrıyı doğrular. Her gRPC metodunun İLK satırı bu olmalıdır.
+    ///
+    /// `authorization: Bearer <token>` metadata'sı bekler.
+    // `Status` 176 bayt — boyutu tonic tarafından belirleniyor ve tüm gRPC
+    // metotları zaten onu döndürüyor. Box'lamak her çağrı yerinde açmayı
+    // gerektirir, kazanç yok.
+    #[allow(clippy::result_large_err)]
+    fn authorize<T>(&self, req: &Request<T>, need: Access) -> Result<(), Status> {
+        let raw = req
+            .metadata()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                Status::unauthenticated("authorization metadata eksik (Bearer <token> bekleniyor)")
+            })?;
+
+        let token = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
+        if token.is_empty() {
+            return Err(Status::unauthenticated("bearer token boş"));
+        }
+
+        match &self.auth {
+            GatewayAuth::Jwt(secret) => {
+                let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+                validation.validate_exp = true;
+                let data = jsonwebtoken::decode::<IncomingClaims>(
+                    token,
+                    &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
+                    &validation,
+                )
+                .map_err(|e| {
+                    tracing::warn!(error = %e, "gateway: token doğrulanamadı");
+                    Status::unauthenticated("geçersiz veya süresi dolmuş token")
+                })?;
+
+                if need == Access::Write && !scopes_allow_write(&data.claims.scope) {
+                    tracing::warn!(
+                        subject = %data.claims.sub,
+                        "gateway: yazma yetkisi olmayan çağrı reddedildi"
+                    );
+                    return Err(Status::permission_denied(
+                        "bu işlem için operator veya admin yetkisi gerekir",
+                    ));
+                }
+                Ok(())
+            }
+            GatewayAuth::SharedToken(expected) => {
+                if constant_time_eq(token.as_bytes(), expected.as_bytes()) {
+                    Ok(())
+                } else {
+                    Err(Status::unauthenticated("token eşleşmedi"))
+                }
+            }
         }
     }
 
@@ -218,7 +345,11 @@ impl NodePool {
 #[tonic::async_trait]
 impl ZenithGateway for NodePool {
     // ── Status ──────────────────────────────────────────
-    async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
+    async fn status(
+        &self,
+        req: Request<StatusRequest>,
+    ) -> Result<Response<StatusResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let v = self.get("/v1/status").await?;
         Ok(Response::new(StatusResponse {
             node_id: v["node"]["id"].as_str().unwrap_or("").to_string(),
@@ -233,8 +364,9 @@ impl ZenithGateway for NodePool {
 
     async fn cluster_status(
         &self,
-        _: Request<ClusterStatusRequest>,
+        req: Request<ClusterStatusRequest>,
     ) -> Result<Response<ClusterStatusResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let v = self.get("/v1/cluster").await?;
         let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
         Ok(Response::new(ClusterStatusResponse {
@@ -254,6 +386,7 @@ impl ZenithGateway for NodePool {
 
     // ── KV ──────────────────────────────────────────────
     async fn kv_get(&self, req: Request<KvGetRequest>) -> Result<Response<KvGetResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let key = &req.into_inner().key;
         let v = self.get(&format!("/v1/kv/{key}")).await?;
         Ok(Response::new(KvGetResponse {
@@ -264,6 +397,7 @@ impl ZenithGateway for NodePool {
     }
 
     async fn kv_put(&self, req: Request<KvPutRequest>) -> Result<Response<KvPutResponse>, Status> {
+        self.authorize(&req, Access::Write)?;
         let inner = req.into_inner();
         let v = self
             .put_bytes(
@@ -282,6 +416,7 @@ impl ZenithGateway for NodePool {
         &self,
         req: Request<KvDeleteRequest>,
     ) -> Result<Response<KvDeleteResponse>, Status> {
+        self.authorize(&req, Access::Write)?;
         let key = &req.into_inner().key;
         let v = self.delete(&format!("/v1/kv/{key}")).await?;
         Ok(Response::new(KvDeleteResponse {
@@ -294,6 +429,7 @@ impl ZenithGateway for NodePool {
         &self,
         req: Request<KvListRequest>,
     ) -> Result<Response<KvListResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let prefix = req.into_inner().prefix;
         let path = if prefix.is_empty() {
             "/v1/kv".to_string()
@@ -320,6 +456,7 @@ impl ZenithGateway for NodePool {
         &self,
         req: Request<UploadFileRequest>,
     ) -> Result<Response<UploadFileResponse>, Status> {
+        self.authorize(&req, Access::Write)?;
         let inner = req.into_inner();
         let ct = if inner.content_type.is_empty() {
             "application/octet-stream"
@@ -341,6 +478,7 @@ impl ZenithGateway for NodePool {
         &self,
         req: Request<DownloadFileRequest>,
     ) -> Result<Response<DownloadFileResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let path = req.into_inner().path;
         let (data, content_type) = self
             .get_bytes(&format!("/v1/files/{path}/download"))
@@ -352,6 +490,7 @@ impl ZenithGateway for NodePool {
         &self,
         req: Request<ListFilesRequest>,
     ) -> Result<Response<ListFilesResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let prefix = req.into_inner().prefix;
         let path = if prefix.is_empty() {
             "/v1/files".to_string()
@@ -378,6 +517,7 @@ impl ZenithGateway for NodePool {
         &self,
         req: Request<DeleteFileRequest>,
     ) -> Result<Response<DeleteFileResponse>, Status> {
+        self.authorize(&req, Access::Write)?;
         let path = req.into_inner().path;
         let v = self.delete(&format!("/v1/files/{path}")).await?;
         Ok(Response::new(DeleteFileResponse {
@@ -389,8 +529,9 @@ impl ZenithGateway for NodePool {
     // ── Chunks ───────────────────────────────────────────
     async fn list_chunks(
         &self,
-        _: Request<ListChunksRequest>,
+        req: Request<ListChunksRequest>,
     ) -> Result<Response<ListChunksResponse>, Status> {
+        self.authorize(&req, Access::Read)?;
         let v = self.get("/v1/chunks").await?;
         let chunks = v["chunks"].as_array().cloned().unwrap_or_default();
         Ok(Response::new(ListChunksResponse {
@@ -407,10 +548,37 @@ impl ZenithGateway for NodePool {
 }
 
 pub async fn run(nodes: Vec<String>, grpc_port: u16, jwt_secret: Option<String>) -> Result<()> {
-    let addr = format!("0.0.0.0:{grpc_port}").parse()?;
-    let pool = NodePool::new(nodes, jwt_secret);
+    let env_token = std::env::var("ZENITH_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty());
 
-    info!(%addr, "gRPC gateway dinleniyor");
+    // Gateway backend'lere kendi admin token'ını üretir. Giriş denetimi
+    // olmadan açılırsa gRPC portuna erişen herkes cluster'da tam yetki kazanır.
+    // Bu yüzden doğrulama yöntemi yoksa BAŞLAMAYI REDDEDİYORUZ.
+    let auth = match (jwt_secret.as_ref(), env_token.as_ref()) {
+        (Some(secret), _) => GatewayAuth::Jwt(secret.clone()),
+        (None, Some(token)) => {
+            tracing::warn!(
+                "--jwt-secret verilmedi — gelen çağrılar ZENITH_TOKEN ile birebir \
+                 karşılaştırılacak. Bu modda rol denetimi (viewer/operator) YAPILAMAZ; \
+                 token'ı bilen herkes yazma işlemi yapabilir."
+            );
+            GatewayAuth::SharedToken(token.clone())
+        }
+        (None, None) => {
+            anyhow::bail!(
+                "gateway kimlik doğrulaması yapılandırılmadı — başlatma reddedildi.\n\
+                 --jwt-secret (veya ZENITH_JWT_SECRET) ya da ZENITH_TOKEN verilmelidir.\n\
+                 Gateway backend'lere admin yetkisiyle bağlandığı için, doğrulamasız \
+                 çalıştırmak gRPC portuna erişen herkese cluster üzerinde tam yetki verir."
+            );
+        }
+    };
+
+    let addr = format!("0.0.0.0:{grpc_port}").parse()?;
+    let pool = NodePool::new(nodes, jwt_secret, auth);
+
+    info!(%addr, "gRPC gateway dinleniyor (gelen çağrılar kimlik doğrulamasına tabi)");
 
     Server::builder()
         .add_service(ZenithGatewayServer::new(pool))
@@ -418,4 +586,200 @@ pub async fn run(nodes: Vec<String>, grpc_port: u16, jwt_secret: Option<String>)
         .await?;
 
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonic::Code;
+
+    const SECRET: &str = "gateway-test-secret-minimum-32-karakter!";
+
+    fn pool_with(auth: GatewayAuth) -> NodePool {
+        NodePool::new(vec!["http://127.0.0.1:8080".into()], None, auth)
+    }
+
+    fn token_with(scope: Vec<&str>, ttl_secs: i64) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let claims = GatewayClaims {
+            sub: "test".into(),
+            scope: scope.into_iter().map(String::from).collect(),
+            exp: (now + ttl_secs).max(0) as u64,
+            iat: now as u64,
+        };
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        )
+        .expect("token üretilmeli")
+    }
+
+    /// Verilen authorization header'ı ile bir istek kurar.
+    fn request_with_auth(header: Option<&str>) -> Request<()> {
+        let mut req = Request::new(());
+        if let Some(h) = header {
+            req.metadata_mut()
+                .insert("authorization", h.parse().expect("geçerli metadata"));
+        }
+        req
+    }
+
+    // --- Kimlik doğrulama yokluğu ---
+
+    #[test]
+    fn missing_authorization_is_rejected() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let err = pool
+            .authorize(&request_with_auth(None), Access::Read)
+            .expect_err("header'sız çağrı reddedilmeli");
+        assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    #[test]
+    fn empty_bearer_is_rejected() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let err = pool
+            .authorize(&request_with_auth(Some("Bearer ")), Access::Read)
+            .expect_err("boş token reddedilmeli");
+        assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    // --- JWT modu ---
+
+    #[test]
+    fn valid_token_passes_read() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let header = format!("Bearer {}", token_with(vec!["viewer"], 3600));
+        assert!(pool
+            .authorize(&request_with_auth(Some(&header)), Access::Read)
+            .is_ok());
+    }
+
+    #[test]
+    fn viewer_cannot_write() {
+        // Asıl regresyon: eskiden HİÇBİR kontrol yoktu, herkes yazabiliyordu.
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let header = format!("Bearer {}", token_with(vec!["viewer"], 3600));
+        let err = pool
+            .authorize(&request_with_auth(Some(&header)), Access::Write)
+            .expect_err("viewer yazma yapamamalı");
+        assert_eq!(err.code(), Code::PermissionDenied);
+    }
+
+    #[test]
+    fn operator_can_write() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let header = format!("Bearer {}", token_with(vec!["operator"], 3600));
+        assert!(pool
+            .authorize(&request_with_auth(Some(&header)), Access::Write)
+            .is_ok());
+    }
+
+    #[test]
+    fn admin_can_write() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let header = format!("Bearer {}", token_with(vec!["admin"], 3600));
+        assert!(pool
+            .authorize(&request_with_auth(Some(&header)), Access::Write)
+            .is_ok());
+    }
+
+    #[test]
+    fn token_signed_with_other_secret_is_rejected() {
+        let pool = pool_with(GatewayAuth::Jwt(
+            "bambaska-bir-secret-32-karakterden-uzun".into(),
+        ));
+        let header = format!("Bearer {}", token_with(vec!["admin"], 3600));
+        let err = pool
+            .authorize(&request_with_auth(Some(&header)), Access::Read)
+            .expect_err("yanlış secret ile imzalı token reddedilmeli");
+        assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    #[test]
+    fn expired_token_is_rejected() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let header = format!("Bearer {}", token_with(vec!["admin"], -3600));
+        let err = pool
+            .authorize(&request_with_auth(Some(&header)), Access::Read)
+            .expect_err("süresi dolmuş token reddedilmeli");
+        assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    #[test]
+    fn garbage_token_is_rejected() {
+        let pool = pool_with(GatewayAuth::Jwt(SECRET.into()));
+        let err = pool
+            .authorize(
+                &request_with_auth(Some("Bearer bu-jwt-degil")),
+                Access::Read,
+            )
+            .expect_err("bozuk token reddedilmeli");
+        assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    // --- Paylaşılan token modu ---
+
+    #[test]
+    fn shared_token_matches() {
+        let pool = pool_with(GatewayAuth::SharedToken("gizli-token".into()));
+        assert!(pool
+            .authorize(
+                &request_with_auth(Some("Bearer gizli-token")),
+                Access::Write
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn shared_token_mismatch_is_rejected() {
+        let pool = pool_with(GatewayAuth::SharedToken("gizli-token".into()));
+        let err = pool
+            .authorize(
+                &request_with_auth(Some("Bearer yanlis-token")),
+                Access::Read,
+            )
+            .expect_err("eşleşmeyen token reddedilmeli");
+        assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    // --- Yardımcılar ---
+
+    #[test]
+    fn scope_write_permissions() {
+        assert!(scopes_allow_write(&["admin".into()]));
+        assert!(scopes_allow_write(&["operator".into()]));
+        assert!(scopes_allow_write(&["OP".into()]));
+        assert!(scopes_allow_write(&["viewer".into(), "write".into()]));
+        assert!(!scopes_allow_write(&["viewer".into()]));
+        assert!(!scopes_allow_write(&["read".into()]));
+        assert!(!scopes_allow_write(&[]));
+    }
+
+    #[test]
+    fn constant_time_eq_behaves_like_eq() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn auth_debug_does_not_leak_secret() {
+        let d = format!("{:?}", GatewayAuth::Jwt("cok-gizli-secret".into()));
+        assert!(
+            !d.contains("cok-gizli"),
+            "secret Debug çıktısına sızdı: {d}"
+        );
+        let d = format!("{:?}", GatewayAuth::SharedToken("cok-gizli-token".into()));
+        assert!(!d.contains("cok-gizli"), "token Debug çıktısına sızdı: {d}");
+    }
 }
