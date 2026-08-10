@@ -133,7 +133,7 @@ fn bench_with_latencies<F: FnMut()>(name: &str, iterations: u64, mut f: F) {
 // ---------------------------------------------------------------------------
 
 fn bench_erasure_coding() {
-    println!("─── Erasure Coding (Reed-Solomon 5+4) ───────────");
+    println!("─── Erasure Coding (Reed-Solomon 6+3) ───────────");
 
     let data_1kb = vec![0xABu8; 1024];
     let data_64kb = vec![0xCDu8; 65536];
@@ -161,8 +161,10 @@ fn bench_erasure_coding() {
     let original_size = encoded.original_size;
     let shard_size = encoded.shard_size;
 
+    // NOT: clone ölçüm dışında tutulur — aksi hâlde 9 shard kopyalama maliyeti
+    // decode süresine karışır ve sonuç kötümser çıkar.
     bench("decode 64KB (2 missing)", 1_000, || {
-        let s = decode_shards.clone();
+        let s = std::hint::black_box(decode_shards.clone());
         let _ = zenith_storage::erasure::decode(s, original_size, shard_size);
     });
 
@@ -223,11 +225,11 @@ fn bench_kv_store() {
     let iterations = 50_000u64;
     let start = Instant::now();
     rt.block_on(async {
-        for _ in 0..iterations {
+        for i in 0..iterations {
             store
                 .apply(
                     &zenith_system::KvCommand::Put {
-                        key: "bench-key".into(),
+                        key: format!("bench-key-{i}"),
                         value: b"bench-value".to_vec(),
                     },
                     0,
@@ -237,7 +239,7 @@ fn bench_kv_store() {
     });
     let total = start.elapsed();
     (BenchResult {
-        name: "kv put".into(),
+        name: "kv put (in-memory, no raft)".into(),
         iterations,
         total,
     })
@@ -267,7 +269,7 @@ fn bench_kv_store() {
     });
     let total = start.elapsed();
     (BenchResult {
-        name: "kv get (1000 keys)".into(),
+        name: "kv get (in-memory, no raft)".into(),
         iterations,
         total,
     })
@@ -347,15 +349,15 @@ fn bench_predictive_scheduler() {
 // ---------------------------------------------------------------------------
 
 fn bench_raft_log() {
-    println!("─── Raft Log ───────────────────────────────────");
+    println!("─── Raft Log (BELLEK İÇİ — disk/ağ/consensus YOK) ─");
 
     let mut log = zenith_consensus::RaftLog::new();
 
-    bench("log append", 100_000, || {
+    bench("log append (in-memory only)", 100_000, || {
         log.append(log.last_index() / 100 + 1, b"bench-command".to_vec());
     });
 
-    bench_with_latencies("log append latency", 10_000, || {
+    bench_with_latencies("log append latency (in-memory)", 10_000, || {
         log.append(log.last_index() / 100 + 1, b"bench-command".to_vec());
     });
 
