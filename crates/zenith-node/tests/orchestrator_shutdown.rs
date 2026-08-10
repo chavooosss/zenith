@@ -24,6 +24,7 @@ fn test_config(drain_timeout_ms: u64) -> NodeConfig {
         transport: zenith_infra::TransportKind::Tcp,
         nat_traversal: false,
         raft_voter: true,
+        simulated_latency_ms: 0,
         data_dir: std::path::PathBuf::from("data"),
     }
 }

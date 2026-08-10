@@ -71,6 +71,16 @@ pub struct NodeConfigFile {
     /// replikasyonla senkron kalır, ama oy kullanmaz ve lider olmaz.
     #[serde(default = "default_raft_voter")]
     pub raft_voter: bool,
+    /// DENEY AYARI — alınan her mesaja eklenecek yapay gecikme (ms).
+    ///
+    /// Varsayılan 0 (kapalı). Ölçek testlerinde makineler tek bilgisayarda
+    /// çalıştığında aralarında hiç ağ gecikmesi olmaz; bu ayar "ayrı
+    /// makinelerdeymiş gibi" davranmalarını sağlar.
+    ///
+    /// Gerçek ağ simülasyonu DEĞİLDİR: paket kaybı, dalgalanma ve bant
+    /// genişliği sınırı modellenmez. Üretimde 0 bırakın.
+    #[serde(default)]
+    pub simulated_latency_ms: u64,
 }
 
 const fn default_raft_voter() -> bool {
@@ -128,6 +138,8 @@ pub struct NodeConfig {
     pub nat_traversal: bool,
     /// Bu node Raft'ta oy kullanabilir mi (`false` = learner).
     pub raft_voter: bool,
+    /// Deney ayarı: alınan mesajlara eklenecek yapay gecikme (ms). 0 = kapalı.
+    pub simulated_latency_ms: u64,
 }
 
 impl NodeConfig {
@@ -243,6 +255,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             transport: file.transport,
             nat_traversal: file.nat_traversal,
             raft_voter: file.raft_voter,
+            simulated_latency_ms: file.simulated_latency_ms,
         })
     }
 }

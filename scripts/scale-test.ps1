@@ -67,6 +67,7 @@ param(
     [int]$Repeat     = 1,
     [int]$Duration   = 30,
     [int]$Writes     = 50,
+    [int]$LatencyMs  = 0,
     [int]$ApiBase    = 9300,
     [int]$CommBase   = 7300,
     [int]$DiscBase   = 5300,
@@ -166,6 +167,7 @@ bind_addr = "127.0.0.1"
 advertise_addr = "127.0.0.1"
 drain_timeout_ms = 200
 raft_voter = $isVoter
+simulated_latency_ms = $LatencyMs
 seed_peers = [$seedList]
 
 [tls]
@@ -193,6 +195,7 @@ mode = "disabled"
         Run            = $RunIndex
         Nodes          = $N
         Voters         = $voterCount
+        LatencyMs      = $LatencyMs
         ElectionSecs   = $null
         Elections      = 0
         LeaderChanges  = 0
@@ -395,7 +398,7 @@ foreach ($n in $Nodes) {
 
 Write-Head "SONUCLAR"
 $results | Format-Table -AutoSize `
-    Run, Nodes, Voters, ElectionSecs, Elections, LeaderChanges, PeersSeen,
+    Run, Nodes, Voters, LatencyMs, ElectionSecs, Elections, LeaderChanges, PeersSeen,
     WriteP50ms, WriteP95ms, WriteFails, MsgPerSecTotal, MsgPerSecNode, RamMbAvg, Note
 
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"

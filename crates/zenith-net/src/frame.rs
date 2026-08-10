@@ -52,6 +52,40 @@ pub fn wire_counters() -> WireCounters {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Yapay ağ gecikmesi (yalnızca ölçüm/deney için)
+// ---------------------------------------------------------------------------
+
+/// Her alınan çerçeveye eklenecek yapay gecikme (ms). 0 = kapalı.
+static SIMULATED_LATENCY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Yapay ağ gecikmesini ayarlar (ms). 0 kapatır.
+///
+/// # Neden ALICI tarafında?
+///
+/// Gerçek ağda gönderen, paketi yazdıktan sonra beklemez — gecikme yolda
+/// geçer ve alıcıya geç ulaşır. Gecikmeyi gönderme yoluna koymak göndereni
+/// bloke eder ve bağlantı başına yazma kilidini tutarsa aynı hat üzerindeki
+/// tüm mesajları sıraya sokar; bu, ölçmek istediğimiz davranışı bozar.
+/// Alıcı tarafında beklemek yayılma gecikmesini daha doğru modeller: her
+/// bağlantının kendi görevi olduğundan hatlar birbirini bekletmez.
+///
+/// # Sınırları — dürüst olmak gerekirse
+///
+/// Bu GERÇEK ağ simülasyonu DEĞİLDİR. Paket kaybı, gecikme dalgalanması
+/// (jitter), bant genişliği sınırı ve yeniden sıralama yoktur. Yalnızca sabit
+/// yayılma gecikmesini modeller. Sonuçlar "gecikme enjeksiyonu" olarak
+/// raporlanmalı, "ağ simülasyonu" olarak değil.
+pub fn set_simulated_latency_ms(ms: u64) {
+    SIMULATED_LATENCY_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Ayarlı yapay gecikme (ms).
+#[must_use]
+pub fn simulated_latency_ms() -> u64 {
+    SIMULATED_LATENCY_MS.load(Ordering::Relaxed)
+}
+
 /// Sayaçları sıfırlar — yalnızca testler için.
 #[doc(hidden)]
 pub fn reset_wire_counters() {
@@ -143,6 +177,12 @@ where
 
     FRAMES_RECEIVED.fetch_add(1, Ordering::Relaxed);
     BYTES_RECEIVED.fetch_add((HEADER_LEN + payload.len()) as u64, Ordering::Relaxed);
+
+    // Yapay yayılma gecikmesi (deney kipi). Varsayılan 0 — üretimde etkisiz.
+    let latency = SIMULATED_LATENCY_MS.load(Ordering::Relaxed);
+    if latency > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(latency)).await;
+    }
 
     rmp_serde::from_slice(&payload)
         .map_err(|e| ZenithError::Network(NetworkError::Framing(format!("decode failed: {e}"))))

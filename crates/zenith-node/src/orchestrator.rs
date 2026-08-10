@@ -252,6 +252,17 @@ impl NodeOrchestrator {
         // Yeteneği el sıkışma katmanına duyur: peer'lar bu node'u seed/NAT
         // üzerinden tanıdığında da voter/learner ayrımını yapabilsin.
         zenith_net::set_local_capability(capability.clone());
+
+        // Deney kipi: yapay ağ gecikmesi. Üretimde 0 (etkisiz).
+        let sim_latency = self.ctx.config().simulated_latency_ms;
+        if sim_latency > 0 {
+            zenith_net::set_simulated_latency_ms(sim_latency);
+            warn!(
+                %node_id,
+                latency_ms = sim_latency,
+                "DENEY KİPİ: alınan her mesaja yapay gecikme ekleniyor — üretim kurulumu değildir"
+            );
+        }
         info!(
             %node_id,
             raft_voter = is_voter,

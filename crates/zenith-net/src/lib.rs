@@ -13,7 +13,8 @@ pub mod stun;
 pub use connection_pool::{ConnectionGuard, ConnectionPool, PoolStats};
 pub use discovery::{run_discovery, DiscoveryConfig};
 pub use frame::{
-    read_frame, reset_wire_counters, wire_counters, write_frame, WireCounters, MAX_FRAME_PAYLOAD,
+    read_frame, reset_wire_counters, set_simulated_latency_ms, simulated_latency_ms, wire_counters,
+    write_frame, WireCounters, MAX_FRAME_PAYLOAD,
 };
 pub use message::{
     is_version_supported, local_capability, set_local_capability, AntiEntropyTask,
