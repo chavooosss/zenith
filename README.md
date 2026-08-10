@@ -144,11 +144,11 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - 5-minute load forecasting per node
 - Task placement by predicted load once forecast confidence ≥ 0.3 (~90s of data); falls back to current load below that
 
-### Enterprise Edition
+### Operations
 - Web monitoring dashboard (dark/light mode, TR/EN)
 - Real-time cluster visualization with CPU/RAM metrics
 - Audit logging (14 event types, REST API)
-- RBAC endpoint-level access control
+- RBAC endpoint-level access control (Admin / Operator / Viewer)
 
 ### Deployment
 - Docker Compose: 3-node cluster with health checks and volume persistence
@@ -519,11 +519,16 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 
 ## License
 
-**Community Edition**: Apache 2.0 — free for any use, including commercial.
+Apache 2.0 — one license, the whole repository. See [LICENSE](LICENSE).
 
-**Enterprise Edition**: Commercial license — advanced features for production at scale.
-
-See [LICENSING.md](LICENSING.md) for details.
+Earlier revisions split the tree into a free "Community Edition" and a
+proprietary "Enterprise Edition" under `enterprise/`. That split did not hold
+up: the Apache-licensed crates had a hard, non-optional dependency on the
+proprietary crate, so the Community Edition could not actually be built or
+redistributed on its own — and the `enterprise/` directory only ever contained
+RBAC and audit logging, not the feature list it advertised. The split has been
+removed and those modules now live in `crates/zenith-enterprise` under the same
+Apache 2.0 license as everything else.
 
 ---
 

@@ -13,7 +13,6 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY tools/ tools/
 COPY benches/ benches/
-COPY enterprise/ enterprise/
 
 RUN cargo build --release -p zenith-node
 
