@@ -182,7 +182,7 @@ impl MessageHandler for ComposedKeyHandler {
             // Inbound handshake — gelen peer'ı kaydet ve PeerDiscovered yay.
             // PeerLost sonrası dönen node'un tek geri dönüş yolu bu (UDP
             // discovery'siz ortamda). Zaten kayıtlıysa upsert zararsızdır.
-            WireMessage::Handshake { info } => {
+            WireMessage::Handshake { info, capability } => {
                 if info.id == self.local_id {
                     return Ok(());
                 }
@@ -193,7 +193,19 @@ impl MessageHandler for ComposedKeyHandler {
                     info.listen_addr
                 };
                 let remote_id = info.id;
-                self.peers.upsert(info.clone(), addr).await;
+                // Yetenek el sıkışmada geldiyse onunla kaydet. Bu bilgi
+                // düşerse peer sonsuza dek learner sayılır ve quorum sessizce
+                // 1'e iner — yani gerçek consensus olmaz.
+                match capability {
+                    Some(cap) => {
+                        self.peers
+                            .upsert_with_capability(info.clone(), addr, cap.clone())
+                            .await;
+                    }
+                    None => {
+                        self.peers.upsert(info.clone(), addr).await;
+                    }
+                }
                 if let Some(events) = &self.events {
                     events
                         .publish_typed(zenith_core::NodeEvent::PeerDiscovered {

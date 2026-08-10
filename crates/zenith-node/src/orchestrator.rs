@@ -249,6 +249,9 @@ impl NodeOrchestrator {
                 .with(zenith_core::CapabilityFlags::CONSENSUS_VOTER);
         }
         raft_node.set_voter(is_voter);
+        // Yeteneği el sıkışma katmanına duyur: peer'lar bu node'u seed/NAT
+        // üzerinden tanıdığında da voter/learner ayrımını yapabilsin.
+        zenith_net::set_local_capability(capability.clone());
         info!(
             %node_id,
             raft_voter = is_voter,

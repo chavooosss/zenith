@@ -22,6 +22,30 @@ pub fn is_version_supported(version: u8) -> bool {
     version >= MIN_WIRE_VERSION && version <= MAX_WIRE_VERSION
 }
 
+// ---------------------------------------------------------------------------
+// Bu node'un yeteneği (el sıkışmaya eklenir)
+// ---------------------------------------------------------------------------
+
+/// Bu sürecin kendi yeteneği. Açılışta bir kez yazılır.
+///
+/// Süreç başına tek bir değer olduğu ve el sıkışma ~20 farklı yerde kurulduğu
+/// için, `NodeCapability`'yi tüm çağrı yollarından geçirmek yerine burada
+/// tutuluyor. `WireMessage::handshake()` bunu otomatik ekler.
+static LOCAL_CAPABILITY: std::sync::OnceLock<zenith_core::NodeCapability> =
+    std::sync::OnceLock::new();
+
+/// Bu node'un yeteneğini kaydeder — orchestrator açılışta bir kez çağırır.
+/// İkinci çağrı yok sayılır.
+pub fn set_local_capability(cap: zenith_core::NodeCapability) {
+    let _ = LOCAL_CAPABILITY.set(cap);
+}
+
+/// Kayıtlı yerel yetenek (henüz ayarlanmadıysa `None`).
+#[must_use]
+pub fn local_capability() -> Option<zenith_core::NodeCapability> {
+    LOCAL_CAPABILITY.get().cloned()
+}
+
 /// Messages sent over the framed TCP transport.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +60,18 @@ pub enum WireMessage {
     },
     Handshake {
         info: NodeInfo,
+        /// Gönderenin statik yetenekleri (CPU/RAM/OS + özellik bayrakları).
+        ///
+        /// Eskiden yetenek YALNIZCA UDP discovery anonsuyla yayılıyordu. Peer'ı
+        /// doğrudan bağlantıyla (seed_peers, NAT, Docker) tanıyan node onun
+        /// yeteneğini hiç öğrenemiyordu. `CONSENSUS_VOTER` bayrağı bu bilgiye
+        /// dayandığı için, seed ile kurulan kümelerde her peer sessizce learner
+        /// sayılıyor ve quorum 1'e düşüyordu — yani gerçek consensus olmuyordu.
+        ///
+        /// `Option` + `serde(default)`: bu alanı göndermeyen eski sürümlerle
+        /// el sıkışma bozulmaz.
+        #[serde(default)]
+        capability: Option<zenith_core::NodeCapability>,
     },
 
     /// Sender pushes a chunk to the peer.
@@ -199,6 +235,19 @@ impl DiscoveryAnnounce {
 
 /// Converts raw bytes into a `ChunkPush` message.
 impl WireMessage {
+    /// Bu node'un kayıtlı yeteneğini otomatik ekleyerek el sıkışma üretir.
+    ///
+    /// El sıkışmayı elle kurmak yerine bunu kullanın: `capability` alanını
+    /// doldurmayı unutmak, karşı tarafın bu node'u learner sanmasına ve
+    /// quorum'un sessizce küçülmesine yol açar.
+    #[must_use]
+    pub fn handshake(info: NodeInfo) -> Self {
+        Self::Handshake {
+            info,
+            capability: local_capability(),
+        }
+    }
+
     #[must_use]
     pub fn chunk_push(key: ChunkKey, data: Bytes) -> Self {
         Self::ChunkPush {

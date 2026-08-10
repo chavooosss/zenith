@@ -179,10 +179,12 @@ impl PeerConnManager {
     {
         use crate::frame::read_frame;
 
-        write_frame(&mut writer, &WireMessage::Handshake { info: info.clone() }).await?;
+        write_frame(&mut writer, &WireMessage::handshake(info.clone())).await?;
 
         match read_frame(&mut reader).await? {
-            WireMessage::Handshake { info: peer_info } => {
+            WireMessage::Handshake {
+                info: peer_info, ..
+            } => {
                 debug!(peer_id = %peer_info.id, "persistent handshake complete (plain)");
             }
             other => {
@@ -206,10 +208,12 @@ impl PeerConnManager {
     {
         use crate::frame::read_frame;
 
-        write_frame(&mut writer, &WireMessage::Handshake { info: info.clone() }).await?;
+        write_frame(&mut writer, &WireMessage::handshake(info.clone())).await?;
 
         match read_frame(&mut reader).await? {
-            WireMessage::Handshake { info: peer_info } => {
+            WireMessage::Handshake {
+                info: peer_info, ..
+            } => {
                 debug!(peer_id = %peer_info.id, "persistent handshake complete (tls)");
             }
             other => {

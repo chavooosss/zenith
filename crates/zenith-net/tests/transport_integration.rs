@@ -122,14 +122,9 @@ async fn handshake_inside_message_loop_is_protocol_error() {
     let client_info = node_info(free_addr(), "client");
 
     // Initial valid handshake
-    write_frame(
-        &mut stream,
-        &WireMessage::Handshake {
-            info: client_info.clone(),
-        },
-    )
-    .await
-    .unwrap();
+    write_frame(&mut stream, &WireMessage::handshake(client_info.clone()))
+        .await
+        .unwrap();
 
     let response: WireMessage = read_frame(&mut stream).await.unwrap();
 
@@ -140,7 +135,7 @@ async fn handshake_inside_message_loop_is_protocol_error() {
     }
 
     // Illegal second handshake inside message loop
-    write_frame(&mut stream, &WireMessage::Handshake { info: client_info })
+    write_frame(&mut stream, &WireMessage::handshake(client_info))
         .await
         .unwrap();
 

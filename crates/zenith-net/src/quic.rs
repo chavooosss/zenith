@@ -214,12 +214,12 @@ pub async fn connect_quic(
     // Uygulama seviyesi handshake — TCP ile aynı protokol.
     crate::frame::write_frame(
         &mut stream,
-        &crate::message::WireMessage::Handshake { info: local_info },
+        &crate::message::WireMessage::handshake(local_info),
     )
     .await?;
     let reply: crate::message::WireMessage = crate::frame::read_frame(&mut stream).await?;
     let remote_info = match reply {
-        crate::message::WireMessage::Handshake { info } => info,
+        crate::message::WireMessage::Handshake { info, .. } => info,
         other => {
             return Err(net_err(format!("expected handshake, got {other:?}")));
         }

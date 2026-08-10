@@ -16,8 +16,8 @@ pub use frame::{
     read_frame, reset_wire_counters, wire_counters, write_frame, WireCounters, MAX_FRAME_PAYLOAD,
 };
 pub use message::{
-    is_version_supported, AntiEntropyTask, DiscoveryAnnounce, WireMessage, FRAME_MAGIC,
-    MAX_WIRE_VERSION, MIN_WIRE_VERSION, WIRE_VERSION,
+    is_version_supported, local_capability, set_local_capability, AntiEntropyTask,
+    DiscoveryAnnounce, WireMessage, FRAME_MAGIC, MAX_WIRE_VERSION, MIN_WIRE_VERSION, WIRE_VERSION,
 };
 pub use nat_traversal::{
     detect_nat_type, HolePuncher, NatType, PunchResult, RendezvousMessage, RendezvousServer,
