@@ -530,6 +530,8 @@ RBAC and audit logging, not the feature list it advertised. The split has been
 removed and those modules now live in `crates/zenith-enterprise` under the same
 Apache 2.0 license as everything else.
 
+Licensing questions: veliercann10@gmail.com
+
 ---
 
 *Built from scratch in Rust. Solo project — 1.5 years of development.*
