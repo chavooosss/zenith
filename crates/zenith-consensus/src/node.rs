@@ -587,7 +587,23 @@ impl RaftNode {
             // Quorum SADECE voter'lardan hesaplanır — learner onayları sayılsa
             // gerçek çoğunluk olmadan commit yapılırdı.
             let quorum_idx = ls.quorum_commit_index(&self.peers);
-            if quorum_idx > self.log.commit_index() {
+
+            // Raft §5.4.2 — lider, ÖNCEKİ dönemlerden kalan entry'leri kopya
+            // sayarak commit ETMEZ. Yalnızca kendi döneminden bir entry quorum'a
+            // ulaştığında commit ilerletilir; Log Matching gereği ondan önceki
+            // tüm entry'ler de o anda kesinleşmiş olur.
+            //
+            // Bu kural olmadan (Raft makalesi Şekil 8): bir entry çoğunluğa
+            // yayılmış ama henüz commit edilmemişken lider düşerse, farklı bir
+            // log'a sahip yeni bir lider seçilebilir ve o entry'nin ÜZERİNE
+            // yazabilir. Eğer eski lider onu "commit edildi" diye raporlamışsa,
+            // istemciye onaylanmış bir yazma geri alınmış olur.
+            let quorum_entry_is_current_term = self
+                .log
+                .get(quorum_idx)
+                .is_some_and(|e| e.term == self.persistent.current_term);
+
+            if quorum_idx > self.log.commit_index() && quorum_entry_is_current_term {
                 self.log.commit(quorum_idx);
                 let applied = self.log.drain_applied();
                 for entry in applied {
@@ -751,10 +767,46 @@ impl RaftNode {
         tracked.extend_from_slice(&self.learners);
         self.leader_state = Some(LeaderState::new(&tracked, self.log.last_index()));
         self.current_leader = Some(self.id);
+
+        // Raft §5.4.2 gereği lider, önceki dönemlerden kalan entry'leri kopya
+        // sayarak commit edemez. Tek başına bu kural bir canlılık (liveness)
+        // boşluğu bırakır: yeni lider devraldığı, çoğunluğa yayılmış ama
+        // commit edilmemiş entry'leri, KENDİ döneminden bir entry quorum'a
+        // ulaşana kadar kesinleştiremez. Yeni yazma gelmezse bu sonsuza kadar
+        // sürebilir.
+        //
+        // Standart çözüm: lider seçilir seçilmez kendi döneminde boş bir entry
+        // ekle. O commit edildiğinde öncekiler de Log Matching gereği
+        // kesinleşir. Boş komut state machine tarafından yok sayılır.
+        let noop_index = self.log.append(self.persistent.current_term, Vec::new());
+        let noop = LogEntry {
+            term: self.persistent.current_term,
+            index: noop_index,
+            command: Vec::new(),
+        };
+        if let Err(e) = self.storage.append_log_entries(&[noop]).await {
+            warn!(id = %self.id, error = %e, "no-op entry persist başarısız");
+        }
+        debug!(id = %self.id, index = noop_index, "liderlik no-op entry'si eklendi");
+
         self.emit(ConsensusEvent::BecameLeader {
             term: self.persistent.current_term,
         })
         .await;
+
+        // Tek-node cluster: quorum yalnızca kendisi, no-op anında commit olur.
+        if self.peers.is_empty() {
+            self.log.commit(noop_index);
+            let applied = self.log.drain_applied();
+            for entry in applied {
+                self.emit(ConsensusEvent::EntryCommitted {
+                    index: entry.index,
+                    command: entry.command,
+                })
+                .await;
+            }
+        }
+
         self.send_heartbeats().await;
     }
 
@@ -1270,6 +1322,86 @@ mod tests {
         assert_eq!(node.learners.len(), 1);
         // Quorum voter sayısına göre: 1 peer + self = 2 → 2 oy gerekir.
         assert_eq!(node.peers.len().div_ceil(2) + 1, 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // Raft §5.4.2 — önceki dönem entry'leri kopya sayarak commit edilmez
+    // (makaledeki Şekil 8 senaryosu)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn previous_term_entry_not_committed_by_replica_count() {
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1, v2]);
+
+        // Önceki dönemden (term 1) devralınan bir entry.
+        node.persistent.current_term = 2;
+        node.log.append(1, b"onceki-donem".to_vec());
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[v1, v2], 0));
+
+        // Bir voter entry'yi aldığını bildirir → 3'lük cluster'da çoğunluk.
+        node.handle_append_entries_reply(2, true, v1, 1).await;
+
+        assert_eq!(
+            node.log.commit_index(),
+            0,
+            "önceki dönem entry'si kopya sayılarak commit edilmemeli (§5.4.2)"
+        );
+    }
+
+    #[tokio::test]
+    async fn current_term_entry_commits_and_carries_earlier_ones() {
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1, v2]);
+
+        node.persistent.current_term = 2;
+        node.log.append(1, b"onceki-donem".to_vec()); // index 1, term 1
+        node.log.append(2, b"bu-donem".to_vec()); // index 2, term 2
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[v1, v2], 0));
+
+        // Voter her iki entry'yi de aldı.
+        node.handle_append_entries_reply(2, true, v1, 2).await;
+
+        // Kendi döneminden entry quorum'a ulaştı → o da öncekiler de kesinleşir.
+        assert_eq!(
+            node.log.commit_index(),
+            2,
+            "kendi döneminden entry commit edilmeli ve öncekini de taşımalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_leader_appends_noop_in_its_own_term() {
+        // §5.4.2 kuralının canlılık boşluğunu kapatan no-op.
+        let v1 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1]);
+
+        node.persistent.current_term = 3;
+        node.log.append(1, b"devralinan".to_vec());
+        let before = node.log.last_index();
+
+        node.become_leader().await;
+
+        assert_eq!(node.log.last_index(), before + 1, "no-op eklenmedi");
+        let noop = node.log.get(before + 1).expect("no-op entry olmalı");
+        assert_eq!(noop.term, 3, "no-op liderin kendi döneminde olmalı");
+        assert!(noop.command.is_empty(), "no-op boş komut taşımalı");
+    }
+
+    #[tokio::test]
+    async fn single_node_leader_commits_its_noop_immediately() {
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        node.become_leader().await;
+
+        assert_eq!(
+            node.log.commit_index(),
+            node.log.last_index(),
+            "tek-node cluster'da no-op anında commit olmalı"
+        );
     }
 
     #[tokio::test]
