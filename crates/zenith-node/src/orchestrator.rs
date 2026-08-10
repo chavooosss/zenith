@@ -106,6 +106,37 @@ impl NodeOrchestrator {
         let nat_traversal = is_quic && self.ctx.config().nat_traversal;
         let grid_secret = self.ctx.config().jwt_secret.clone();
 
+        // GÜVENLİ VARSAYILAN KONTROLÜ.
+        //
+        // `jwt_secret` yalnızca API şifresi değil, grid üyeliğinin tanımıdır:
+        // keşif anonsları onunla HMAC'lenir ve QUIC mTLS'in sertifika kökü
+        // ondan türetilir. Secret yoksa bu iki koruma da SESSİZCE devre dışı
+        // kalıyordu — ağa erişen herkes kümeye katılabilir, sahte anons
+        // yollayabilir. Kullanıcıya hiçbir uyarı gitmiyordu.
+        //
+        // Localhost'ta bu kabul edilebilir (tek makine, dış erişim yok).
+        // Dış arayüze açılırken değil.
+        match check_security_posture(
+            grid_secret.is_some(),
+            self.ctx.config().bind_addr,
+            self.ctx.config().allow_insecure,
+        )? {
+            SecurityPosture::Secured => {}
+            SecurityPosture::LocalOnlyUnsecured => {
+                warn!(
+                    "jwt_secret ayarlanmamış — grid üyeliği doğrulaması ve mTLS devre dışı. \
+                     Yalnızca localhost'a bağlanıldığı için başlatmaya izin verildi."
+                );
+            }
+            SecurityPosture::ExposedUnsecured => {
+                warn!(
+                    bind = %self.ctx.config().bind_addr,
+                    "GÜVENSİZ: jwt_secret yok ve node dış arayüze açık — grid üyeliği \
+                     doğrulanmıyor (allow_insecure ile açıkça izin verildi)"
+                );
+            }
+        }
+
         let mut prebuilt_quic_server = None;
         let mut discovered_public = None;
 
@@ -965,6 +996,52 @@ impl NodeOrchestrator {
     }
 }
 
+/// Açılıştaki güvenlik duruşu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityPosture {
+    /// Grid secret var — keşif HMAC'li, mTLS kökü türetilebilir.
+    Secured,
+    /// Secret yok ama yalnızca localhost dinleniyor — dış erişim yok.
+    LocalOnlyUnsecured,
+    /// Secret yok, dışa açık; kullanıcı riski açıkça kabul etmiş.
+    ExposedUnsecured,
+}
+
+/// Güvenli varsayılan denetimi.
+///
+/// `jwt_secret` yalnızca API şifresi değil, **grid üyeliğinin tanımıdır**:
+/// keşif anonsları onunla HMAC'lenir ve QUIC mTLS'in sertifika kökü ondan
+/// türetilir. Secret yoksa bu iki koruma da sessizce devre dışı kalır — ağa
+/// erişen herkes kümeye katılabilir, sahte anons yollayabilir. Eskiden bu
+/// durumda hiçbir uyarı verilmiyordu.
+///
+/// Localhost'ta secret'sız çalışmak kabul edilebilir (dış erişim yok).
+/// Dış arayüze açılırken değil: bu durumda ya secret verilmeli ya da risk
+/// `allow_insecure` ile açıkça kabul edilmeli.
+fn check_security_posture(
+    has_secret: bool,
+    bind: std::net::IpAddr,
+    allow_insecure: bool,
+) -> Result<SecurityPosture> {
+    if has_secret {
+        return Ok(SecurityPosture::Secured);
+    }
+    if bind.is_loopback() {
+        return Ok(SecurityPosture::LocalOnlyUnsecured);
+    }
+    if allow_insecure {
+        return Ok(SecurityPosture::ExposedUnsecured);
+    }
+    Err(ZenithError::Internal(format!(
+        "güvensiz kurulum reddedildi: jwt_secret ayarlanmamış ve node dış arayüze \
+         bağlanıyor ({bind}).\n\
+         jwt_secret grid üyeliğini tanımlar — o olmadan keşif anonsları doğrulanmaz \
+         ve QUIC mTLS devre dışı kalır; ağa erişen herkes kümeye katılabilir.\n\
+         Çözüm: config'e jwt_secret ekleyin (en az 32 karakter).\n\
+         Riski bilerek kabul ediyorsanız: allow_insecure = true"
+    )))
+}
+
 /// Token dosyasını yalnızca sahibinin okuyabileceği hâle getirir.
 ///
 /// Dosya 24 saat geçerli bir admin token'ı içerir; ortak kullanılan
@@ -1087,5 +1164,64 @@ async fn apply_committed_entry(
         other => {
             tracing::debug!(tag = other, index, "bilinmeyen komut tag — atlandı");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().expect("geçerli IP")
+    }
+
+    #[test]
+    fn secret_present_is_always_secured() {
+        for addr in ["127.0.0.1", "0.0.0.0", "192.168.1.10", "::1"] {
+            assert_eq!(
+                check_security_posture(true, ip(addr), false).unwrap(),
+                SecurityPosture::Secured,
+                "secret varken {addr} güvenli sayılmalı"
+            );
+        }
+    }
+
+    #[test]
+    fn no_secret_on_loopback_is_allowed() {
+        for addr in ["127.0.0.1", "::1"] {
+            assert_eq!(
+                check_security_posture(false, ip(addr), false).unwrap(),
+                SecurityPosture::LocalOnlyUnsecured,
+                "{addr} localhost — dış erişim yok, başlatmaya izin verilmeli"
+            );
+        }
+    }
+
+    #[test]
+    fn no_secret_exposed_is_refused() {
+        // Asıl koruma: secret'sız dış arayüze açılmak sessizce geçmemeli.
+        for addr in ["0.0.0.0", "192.168.1.10", "10.0.0.5"] {
+            let err = check_security_posture(false, ip(addr), false)
+                .expect_err("{addr} için başlatma reddedilmeliydi");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("jwt_secret"),
+                "hata mesajı çözümü söylemeli: {msg}"
+            );
+            assert!(
+                msg.contains("allow_insecure"),
+                "hata mesajı bilinçli geçiş yolunu söylemeli: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_secret_exposed_allowed_when_opted_in() {
+        assert_eq!(
+            check_security_posture(false, ip("0.0.0.0"), true).unwrap(),
+            SecurityPosture::ExposedUnsecured,
+            "risk açıkça kabul edildiyse başlatılmalı"
+        );
     }
 }

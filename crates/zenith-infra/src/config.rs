@@ -81,6 +81,18 @@ pub struct NodeConfigFile {
     /// genişliği sınırı modellenmez. Üretimde 0 bırakın.
     #[serde(default)]
     pub simulated_latency_ms: u64,
+    /// `jwt_secret` olmadan dış ağa açılmaya izin ver.
+    ///
+    /// `jwt_secret` yalnızca API kimlik doğrulaması değil, **grid üyeliğinin
+    /// tanımıdır**: keşif anonsları onunla HMAC'lenir ve QUIC mTLS sertifika
+    /// kökü ondan türetilir. Secret yoksa bu iki koruma da sessizce devre dışı
+    /// kalır — ağa erişen herkes kümeye katılabilir.
+    ///
+    /// Bu yüzden secret'sız kurulum yalnızca localhost'a bağlanırken serbest.
+    /// Dış arayüze (0.0.0.0 gibi) açılmak için ya `jwt_secret` verin ya da
+    /// riski bilerek `allow_insecure = true` deyin.
+    #[serde(default)]
+    pub allow_insecure: bool,
 }
 
 const fn default_raft_voter() -> bool {
@@ -140,6 +152,8 @@ pub struct NodeConfig {
     pub raft_voter: bool,
     /// Deney ayarı: alınan mesajlara eklenecek yapay gecikme (ms). 0 = kapalı.
     pub simulated_latency_ms: u64,
+    /// `jwt_secret` olmadan dış ağa açılmaya izin ver (bkz. dosya biçimi).
+    pub allow_insecure: bool,
 }
 
 impl NodeConfig {
@@ -256,6 +270,7 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             nat_traversal: file.nat_traversal,
             raft_voter: file.raft_voter,
             simulated_latency_ms: file.simulated_latency_ms,
+            allow_insecure: file.allow_insecure,
         })
     }
 }

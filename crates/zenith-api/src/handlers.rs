@@ -830,7 +830,11 @@ async fn forward_kv_to_peers(
 ) -> Option<axum::response::Response> {
     let peers = state.peer_registry()?;
     let secret = state.jwt_secret()?;
-    let tok = crate::auth::generate_token("internal", vec!["admin".into()], 300, &secret).ok()?;
+    // EN AZ YETKİ: KV yazma/silme için `operator` yeterli. `admin` göndermek,
+    // yolda ele geçirilen ya da hatalı bir peer'a ulaşan token'a shutdown ve
+    // audit erişimi de verirdi. Bu çağrılar düz HTTP üzerinden ve registry'deki
+    // TÜM peer'lara gidiyor; yetkiyi dar tutmak tek gerçek koruma.
+    let tok = crate::auth::generate_token("internal", vec!["operator".into()], 60, &secret).ok()?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -1029,10 +1033,11 @@ pub async fn upload_file(
                                     peer_ip, peer.info.api_port, meta_key
                                 );
                                 use crate::auth::generate_token;
+                                // EN AZ YETKİ: metadata yazmak için operator yeter.
                                 let tok = match generate_token(
                                     "internal",
-                                    vec!["admin".into()],
-                                    300,
+                                    vec!["operator".into()],
+                                    60,
                                     &secret,
                                 ) {
                                     Ok(t) => t,
@@ -1138,7 +1143,8 @@ async fn fetch_chunk_from_peers(state: &ApiState, key: &str) -> Option<Vec<u8>> 
             peer.info.api_port,
             key
         );
-        let Ok(tok) = crate::auth::generate_token("internal", vec!["admin".into()], 300, &secret)
+        // EN AZ YETKİ: chunk indirmek salt okuma işlemidir; `viewer` yeterli.
+        let Ok(tok) = crate::auth::generate_token("internal", vec!["viewer".into()], 60, &secret)
         else {
             continue;
         };

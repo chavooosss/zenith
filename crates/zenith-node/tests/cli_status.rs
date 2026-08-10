@@ -19,6 +19,7 @@ fn test_config() -> NodeConfig {
         transport: zenith_infra::TransportKind::Tcp,
         nat_traversal: false,
         raft_voter: true,
+        allow_insecure: false,
         simulated_latency_ms: 0,
         data_dir: std::path::PathBuf::from("data"),
     }

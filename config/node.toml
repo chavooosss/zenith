@@ -3,9 +3,44 @@ api_port = 8080
 comm_port = 7000
 discovery_port = 5005
 
+# Dinlenecek adres. Varsayılan localhost — yalnızca bu makineden erişilir.
+# Başka makinelerin katılması için "0.0.0.0" yapın; o durumda AŞAĞIDAKİ
+# jwt_secret ZORUNLU hale gelir (node aksi hâlde başlamayı reddeder).
+bind_addr = "127.0.0.1"
+
+# --- GRID ÜYELİĞİ ---------------------------------------------------------
+# jwt_secret yalnızca API şifresi DEĞİLDİR; grid üyeliğinin tanımıdır:
+#   * keşif anonsları bununla imzalanır (bilmeyenin anonsu yok sayılır)
+#   * QUIC mTLS sertifika kökü bundan türetilir (bilmeyen el sıkışamaz)
+#
+# Aynı kümedeki TÜM node'larda AYNI değer olmalı. En az 32 karakter.
+# Rastgele üretmek için:  openssl rand -base64 48
+#
+# Localhost'ta bırakılabilir; dış arayüze açılırken zorunludur.
+# jwt_secret = "buraya-en-az-32-karakterlik-rastgele-bir-deger"
+
+# Kümedeki diğer node'lar. UDP yayınının çalışmadığı ortamlarda
+# (Docker, farklı alt ağlar, NAT) gereklidir.
+# seed_peers = ["192.168.1.11:7000", "192.168.1.12:7000"]
+
 # Graceful shutdown sırasında bekleme süresi (ms)
 drain_timeout_ms = 500
 
-# Peer transport TLS: disabled | dev | files
+# --- CONSENSUS ------------------------------------------------------------
+# Bu node Raft'ta oy kullanabilir mi? (varsayılan: true)
+#
+# Raft 3-7 üye için tasarlanmıştır: oy kullanan sayısı arttıkça bir kararın
+# onaylanması için gereken makine sayısı da artar ve seçim yavaşlar.
+# 7'den fazla makineli kurulumlarda YALNIZCA 3 ya da 5 makinede true bırakın,
+# geri kalanında false yapın. false olan node'lar veriyi ve görevleri almaya
+# devam eder, sadece oy kullanmaz.
+# raft_voter = true
+
+# --- TAŞIMA ---------------------------------------------------------------
+# "tcp" (varsayılan) veya "quic". QUIC her zaman şifrelidir ve NAT arkasında
+# çalışabilir; makineler farklı ağlardaysa bunu seçin.
+# transport = "quic"
+
+# Peer taşıma TLS'i: disabled | dev | files
 [tls]
 mode = "disabled"
