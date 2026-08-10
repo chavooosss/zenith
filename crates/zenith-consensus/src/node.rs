@@ -28,6 +28,23 @@ pub enum ConsensusEvent {
     LeaderElected { leader_id: NodeId, term: u64 },
 }
 
+/// Durum makinesinin fotoğrafını üretip geri yükleyen uygulama arayüzü.
+///
+/// Raft'ın kendisi uygulamanın durumunu bilmez; yalnızca komutları sıraya
+/// koyar. Compaction sırasında "şu ana kadarki durumu ver" diye sorar, çok
+/// geride kalmış bir follower'a bunu gönderir, follower da "bunu uygula" der.
+///
+/// Bu arayüz olmadan compaction sonrası geride kalan bir node kümeye bir daha
+/// asla yetişemez: ihtiyaç duyduğu entry'ler silinmiştir ve yerine koyacak
+/// bir durum fotoğrafı yoktur.
+#[async_trait::async_trait]
+pub trait StateSnapshot: Send + Sync + 'static {
+    /// Durum makinesinin o anki hâlini serileştirir.
+    async fn capture(&self) -> Vec<u8>;
+    /// Alınan fotoğrafı uygular — mevcut durumun YERİNE geçer.
+    async fn restore(&self, data: &[u8]);
+}
+
 /// Raft node'una gönderilen komutlar.
 #[derive(Debug)]
 pub enum RaftCommand {
@@ -169,6 +186,9 @@ pub struct RaftNode {
     /// Bootstrap grace deadline — peer listesi boşken bu ana kadar seçim
     /// başlatılmaz. `None` = grace yok (tek-node anında lider olabilir).
     bootstrap_deadline: Option<Instant>,
+    /// Durum makinesi fotoğraf arayüzü. `None` ise compaction fotoğraf
+    /// üretmez ve geride kalan follower'lara InstallSnapshot gönderilemez.
+    state_snapshot: Option<Arc<dyn StateSnapshot>>,
 }
 
 impl std::fmt::Debug for RaftNode {
@@ -233,9 +253,18 @@ impl RaftNode {
             shared_term,
             storage,
             bootstrap_deadline: None,
+            state_snapshot: None,
         };
 
         (node, handle, cmd_rx)
+    }
+
+    /// Durum makinesi fotoğraf arayüzünü bağlar.
+    ///
+    /// Bağlanmazsa compaction yalnızca log'u kırpar; geride kalan bir
+    /// follower'a gönderilecek fotoğraf üretilmez ve o node yetişemez.
+    pub fn set_state_snapshot(&mut self, snapshot: Arc<dyn StateSnapshot>) {
+        self.state_snapshot = Some(snapshot);
     }
 
     /// Bu node'un oy hakkını ayarlar.
@@ -433,7 +462,129 @@ impl RaftNode {
                 self.handle_append_entries_reply(term, success, follower_id, match_index)
                     .await;
             }
+
+            RaftMessage::InstallSnapshot {
+                term,
+                leader_id,
+                last_included_index,
+                last_included_term,
+                data,
+            } => {
+                self.handle_install_snapshot(
+                    term,
+                    leader_id,
+                    last_included_index,
+                    last_included_term,
+                    data,
+                )
+                .await;
+            }
+
+            RaftMessage::InstallSnapshotReply {
+                term: _,
+                follower_id,
+                last_included_index,
+            } => {
+                self.handle_install_snapshot_reply(follower_id, last_included_index);
+            }
         }
+    }
+
+    /// Lider'den gelen durum fotoğrafını uygular (Raft §7).
+    ///
+    /// Bu node'un ihtiyaç duyduğu entry'ler lider tarafından silinmiş demektir;
+    /// tek tek yetişmek imkânsızdır. Fotoğraf sınırına kadar olan her şey
+    /// tanım gereği commit edilmiş sayılır.
+    async fn handle_install_snapshot(
+        &mut self,
+        term: u64,
+        leader_id: NodeId,
+        last_included_index: u64,
+        last_included_term: u64,
+        data: Vec<u8>,
+    ) {
+        // Eski term'den gelen fotoğrafı uygulama — kendi term'imizi bildir.
+        if term < self.persistent.current_term {
+            self.send(
+                leader_id,
+                RaftMessage::InstallSnapshotReply {
+                    term: self.persistent.current_term,
+                    follower_id: self.id,
+                    last_included_index: self.log.snapshot_index(),
+                },
+            )
+            .await;
+            return;
+        }
+
+        self.current_leader = Some(leader_id);
+
+        if !self
+            .log
+            .install_snapshot(last_included_index, last_included_term)
+        {
+            // Zaten bu kadarına sahibiz — yine de bulunduğumuz yeri bildir.
+            debug!(
+                id = %self.id,
+                last_included_index,
+                "fotoğraf zaten kapsanıyor, atlandı"
+            );
+        } else {
+            // Diske yaz: restart sonrası bu sınır geri yüklenmeli.
+            if let Err(e) = self.storage.save_snapshot_data(&data).await {
+                warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi");
+            }
+            let meta = crate::storage::SnapshotMeta {
+                last_included_index,
+                last_included_term,
+            };
+            if let Err(e) = self.storage.save_snapshot_meta(&meta).await {
+                warn!(id = %self.id, error = %e, "fotoğraf meta persist edilemedi");
+            }
+            if let Err(e) = self.storage.compact_log(last_included_index).await {
+                warn!(id = %self.id, error = %e, "fotoğraf sonrası log kırpılamadı");
+            }
+
+            // Durum makinesine uygula.
+            if let Some(sm) = &self.state_snapshot {
+                sm.restore(&data).await;
+                info!(
+                    id = %self.id,
+                    last_included_index,
+                    bytes = data.len(),
+                    "durum fotoğrafı uygulandı — kümeye yetişildi"
+                );
+            } else {
+                warn!(
+                    id = %self.id,
+                    "fotoğraf alındı ama durum makinesi arayüzü bağlı değil — \
+                     log sınırı taşındı fakat uygulama durumu güncellenmedi"
+                );
+            }
+        }
+
+        self.send(
+            leader_id,
+            RaftMessage::InstallSnapshotReply {
+                term: self.persistent.current_term,
+                follower_id: self.id,
+                last_included_index: self.log.snapshot_index(),
+            },
+        )
+        .await;
+    }
+
+    /// Follower fotoğrafı uyguladı — takip index'lerini ileri al.
+    fn handle_install_snapshot_reply(&mut self, follower_id: NodeId, last_included_index: u64) {
+        let Some(ls) = &mut self.leader_state else {
+            return;
+        };
+        ls.update_success(follower_id, last_included_index);
+        debug!(
+            follower = %follower_id,
+            last_included_index,
+            "follower fotoğrafı uyguladı"
+        );
     }
 
     async fn handle_request_vote(
@@ -854,7 +1005,73 @@ impl RaftNode {
         // ama state machine'lerinin senkron kalması için entry'leri almalıdır.
         let mut peers = self.peers.clone();
         peers.extend_from_slice(&self.learners);
+
+        // Fotoğraf gereken peer'ları önce belirle: göndermemiz gereken entry
+        // compaction ile silinmişse AppendEntries ile yetişemez (Raft §7).
+        let snapshot_index = self.log.snapshot_index();
+        let needs_snapshot: Vec<NodeId> = if snapshot_index == 0 {
+            Vec::new()
+        } else {
+            peers
+                .iter()
+                .copied()
+                .filter(|p| {
+                    self.leader_state
+                        .as_ref()
+                        .and_then(|ls| ls.next_index.get(p).copied())
+                        .is_some_and(|next| next.saturating_sub(1) < snapshot_index)
+                })
+                .collect()
+        };
+
+        // Fotoğrafı bir kez oku — birden çok geride kalan peer aynısını alır.
+        let snapshot_data = if needs_snapshot.is_empty() {
+            None
+        } else {
+            match self.storage.load_snapshot_data().await {
+                Ok(d) if d.is_empty() => {
+                    warn!(
+                        id = %self.id,
+                        peers = needs_snapshot.len(),
+                        "peer geride kaldı ama kayıtlı fotoğraf yok — yetişemez"
+                    );
+                    None
+                }
+                Ok(d) if d.len() > crate::timer::MAX_SNAPSHOT_BYTES => {
+                    warn!(
+                        id = %self.id,
+                        bytes = d.len(),
+                        limit = crate::timer::MAX_SNAPSHOT_BYTES,
+                        "fotoğraf tek mesaja sığmıyor — parçalı aktarım gerekiyor"
+                    );
+                    None
+                }
+                Ok(d) => Some(d),
+                Err(e) => {
+                    warn!(id = %self.id, error = %e, "fotoğraf okunamadı");
+                    None
+                }
+            }
+        };
+
         for peer in peers {
+            // Geride kalan peer'a entry yerine fotoğraf gönder.
+            if needs_snapshot.contains(&peer) {
+                if let Some(data) = &snapshot_data {
+                    let msg = RaftMessage::InstallSnapshot {
+                        term: self.persistent.current_term,
+                        leader_id: self.id,
+                        last_included_index: snapshot_index,
+                        last_included_term: self.log.snapshot_term(),
+                        data: data.clone(),
+                    };
+                    debug!(%peer, snapshot_index, "fotoğraf gönderiliyor");
+                    self.send(peer, msg).await;
+                    continue;
+                }
+                // Fotoğraf yoksa normal akışa düş — başarısız olacak ama
+                // sessiz kalmaktansa follower reddederek durumu belli eder.
+            }
             let Some(ls) = &self.leader_state else { break };
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
             let prev_index = next.saturating_sub(1);
@@ -975,8 +1192,29 @@ impl RaftNode {
             return;
         }
 
-        // Snapshot meta'yı kaydet.
         let compact_to = applied;
+
+        // Log'u kırpmadan ÖNCE durum fotoğrafını al ve kaydet.
+        //
+        // Sıra kritik: önce kırpıp sonra fotoğraf almaya kalkarsak, arada
+        // geride kalan bir follower'a gönderecek hiçbir şeyimiz kalmaz.
+        // Fotoğraf üretilemiyorsa compaction'ı hiç yapma — entry'leri silmek,
+        // yerine koyacak bir şey olmadan, o follower'ı kalıcı olarak dışarıda
+        // bırakır.
+        let Some(sm) = self.state_snapshot.clone() else {
+            debug!(
+                id = %self.id,
+                "durum makinesi fotoğraf arayüzü yok — compaction atlanıyor"
+            );
+            return;
+        };
+
+        let data = sm.capture().await;
+        if let Err(e) = self.storage.save_snapshot_data(&data).await {
+            warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi — compaction iptal");
+            return;
+        }
+
         let meta = crate::storage::SnapshotMeta {
             last_included_index: compact_to,
             last_included_term: self.log.get(compact_to).map_or(0, |e| e.term),
@@ -1401,6 +1639,231 @@ mod tests {
             node.log.commit_index(),
             node.log.last_index(),
             "tek-node cluster'da no-op anında commit olmalı"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // InstallSnapshot (Raft §7) — çok geride kalan node'un tek kurtuluşu
+    // -----------------------------------------------------------------------
+
+    /// Testte durum makinesi yerine geçen basit fotoğraf sağlayıcı.
+    #[derive(Debug, Default)]
+    struct FakeState {
+        captured: Arc<Mutex<Vec<u8>>>,
+        restored: Arc<Mutex<Option<Vec<u8>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl StateSnapshot for FakeState {
+        async fn capture(&self) -> Vec<u8> {
+            self.captured.lock().await.clone()
+        }
+        async fn restore(&self, data: &[u8]) {
+            *self.restored.lock().await = Some(data.to_vec());
+        }
+    }
+
+    #[tokio::test]
+    async fn leader_sends_snapshot_to_far_behind_follower() {
+        let behind = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![behind]);
+
+        // Lider: 1..=50 entry, sonra 40'a kadar compact edilmiş.
+        node.persistent.current_term = 5;
+        for i in 1..=50u64 {
+            node.log.append(5, format!("cmd-{i}").into_bytes());
+        }
+        let state = Arc::new(FakeState::default());
+        *state.captured.lock().await = b"durum-fotografi".to_vec();
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.log.commit(50);
+        let _ = node.log.drain_applied();
+        node.log.compact(40);
+        node.storage
+            .save_snapshot_data(b"durum-fotografi")
+            .await
+            .unwrap();
+
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[behind], 50));
+        // Follower çok geride: silinmiş bölgeye denk geliyor.
+        if let Some(ls) = &mut node.leader_state {
+            ls.next_index.insert(behind, 5);
+        }
+
+        node.send_heartbeats().await;
+
+        let sent = drain_msgs(&mut msgs);
+        let snap = sent.iter().find(|m| {
+            matches!(
+                m,
+                RaftMessage::InstallSnapshot {
+                    last_included_index: 40,
+                    ..
+                }
+            )
+        });
+        assert!(
+            snap.is_some(),
+            "geride kalan follower'a fotoğraf gönderilmeliydi: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn leader_sends_entries_to_caught_up_follower() {
+        // Regresyon: geride OLMAYAN follower'a fotoğraf değil entry gitmeli.
+        let peer = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![peer]);
+
+        node.persistent.current_term = 5;
+        for i in 1..=50u64 {
+            node.log.append(5, format!("cmd-{i}").into_bytes());
+        }
+        node.log.commit(50);
+        let _ = node.log.drain_applied();
+        node.log.compact(40);
+
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[peer], 50));
+        if let Some(ls) = &mut node.leader_state {
+            ls.next_index.insert(peer, 45); // snapshot sınırının ilerisinde
+        }
+
+        node.send_heartbeats().await;
+
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter()
+                .all(|m| !matches!(m, RaftMessage::InstallSnapshot { .. })),
+            "yetişmiş follower'a fotoğraf gönderilmemeli"
+        );
+        assert!(
+            sent.iter()
+                .any(|m| matches!(m, RaftMessage::AppendEntries { .. })),
+            "yetişmiş follower AppendEntries almalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn follower_applies_snapshot_and_catches_up() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 7;
+
+        node.handle_install_snapshot(7, leader, 100, 6, b"lider-durumu".to_vec())
+            .await;
+
+        // Log sınırı fotoğrafın kapsadığı yere taşınmalı.
+        assert_eq!(node.log.snapshot_index(), 100);
+        assert_eq!(node.log.last_index(), 100);
+        assert_eq!(
+            node.log.commit_index(),
+            100,
+            "fotoğraf sınırı commit sayılır"
+        );
+
+        // Durum makinesine uygulanmalı.
+        assert_eq!(
+            state.restored.lock().await.as_deref(),
+            Some(b"lider-durumu".as_ref()),
+            "fotoğraf durum makinesine verilmedi"
+        );
+
+        // Lider'e bulunduğu yer bildirilmeli.
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                RaftMessage::InstallSnapshotReply {
+                    last_included_index: 100,
+                    ..
+                }
+            )),
+            "fotoğraf yanıtı gönderilmedi: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_term_snapshot_is_rejected() {
+        let leader = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 9;
+
+        // Eski term'den (3) gelen fotoğraf uygulanmamalı.
+        node.handle_install_snapshot(3, leader, 100, 2, b"eski".to_vec())
+            .await;
+
+        assert_eq!(
+            node.log.snapshot_index(),
+            0,
+            "eski term fotoğrafı uygulanmamalı"
+        );
+        assert!(state.restored.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn snapshot_reply_advances_follower_tracking() {
+        let follower = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![follower]);
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[follower], 200));
+
+        node.handle_install_snapshot_reply(follower, 150);
+
+        let ls = node.leader_state.as_ref().unwrap();
+        assert_eq!(ls.match_index[&follower], 150);
+        assert_eq!(ls.next_index[&follower], 151);
+    }
+
+    #[tokio::test]
+    async fn compaction_skipped_without_state_snapshot() {
+        // Fotoğraf üretemiyorsak log'u kırpmak, geride kalanı kalıcı olarak
+        // dışarıda bırakırdı — compaction hiç yapılmamalı.
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        node.persistent.current_term = 1;
+        for i in 1..=1200u64 {
+            node.log.append(1, format!("c-{i}").into_bytes());
+        }
+        node.log.commit(1200);
+        let _ = node.log.drain_applied();
+
+        node.maybe_compact().await;
+
+        assert_eq!(
+            node.log.snapshot_index(),
+            0,
+            "fotoğraf arayüzü yokken compaction yapılmamalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_captures_snapshot_before_trimming() {
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        let state = Arc::new(FakeState::default());
+        *state.captured.lock().await = b"anlik-durum".to_vec();
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 1;
+        for i in 1..=1200u64 {
+            node.log.append(1, format!("c-{i}").into_bytes());
+        }
+        node.log.commit(1200);
+        let _ = node.log.drain_applied();
+
+        node.maybe_compact().await;
+
+        assert_eq!(node.log.snapshot_index(), 1200, "compaction yapılmalıydı");
+        let saved = node.storage.load_snapshot_data().await.unwrap();
+        assert_eq!(
+            saved, b"anlik-durum",
+            "log kırpılmadan önce fotoğraf kaydedilmeliydi"
         );
     }
 

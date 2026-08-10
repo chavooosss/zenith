@@ -187,6 +187,23 @@ impl NodeOrchestrator {
             zenith_consensus::BOOTSTRAP_GRACE_MS,
         ));
 
+        // KV store — Raft'ın durum makinesi. Raft döngüsü başlamadan ÖNCE
+        // kurulmalı: compaction sırasında fotoğrafı bu üretir ve çok geride
+        // kalmış node'lara gönderilecek olan odur. Bağlanmazsa compaction hiç
+        // çalışmaz (fotoğrafsız log kırpmak, geride kalanı kalıcı olarak
+        // dışarıda bırakırdı).
+        let kv_path = self.ctx.config().kv_db_path();
+        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
+            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
+                warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
+                zenith_system::KvStore::new()
+            })
+        } else {
+            zenith_system::KvStore::new()
+        };
+        raft_node.set_state_snapshot(crate::kv_snapshot::KvSnapshot::new(Arc::clone(&kv_store)));
+        info!(%node_id, "kv durum makinesi raft fotoğraf arayüzüne bağlandı");
+
         // Gelen TCP mesajlarını Raft + Key + Task + Load handler'larına yönlendir.
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
 
@@ -734,16 +751,6 @@ impl NodeOrchestrator {
         let api_state = api_state.with_peers(Arc::clone(&peers));
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
 
-        // KV store — distributed key-value, SQLite ile kalıcı depolama.
-        let kv_path = self.ctx.config().kv_db_path();
-        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
-            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
-                zenith_system::KvStore::new()
-            })
-        } else {
-            zenith_system::KvStore::new()
-        };
         let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
         let api_state = api_state.with_raft_handle(raft_handle.clone());
         info!(%node_id, "kv store + raft handle hazır");

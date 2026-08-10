@@ -63,6 +63,12 @@ impl RaftLog {
         self.snapshot_index
     }
 
+    /// Snapshot sınırındaki entry'nin term'i.
+    #[must_use]
+    pub fn snapshot_term(&self) -> u64 {
+        self.snapshot_term
+    }
+
     /// Entry sayısını döner.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -161,6 +167,40 @@ impl RaftLog {
         // kapsadığı entry'ler tanım gereği zaten apply edilmiştir.
         self.commit_index = self.commit_index.max(self.snapshot_index);
         self.last_applied = self.last_applied.max(self.snapshot_index);
+    }
+
+    /// Alınan bir fotoğrafı uygular: log tamamen atılır ve sınır fotoğrafın
+    /// kapsadığı yere taşınır.
+    ///
+    /// Follower çok geride kaldığında (ihtiyaç duyduğu entry'ler lider
+    /// tarafından compact edilmiş) tek kurtuluş yolu budur. Fotoğraf sınırına
+    /// kadar olan her şey tanım gereği commit edilmiş ve uygulanmıştır.
+    ///
+    /// Fotoğrafın kapsadığı index mevcut son index'ten küçükse çağrı yok
+    /// sayılır — geriye gitmek log kaybına yol açardı.
+    pub fn install_snapshot(&mut self, last_included_index: u64, last_included_term: u64) -> bool {
+        if last_included_index <= self.snapshot_index {
+            return false;
+        }
+
+        // Fotoğraf sınırındaki entry elimizde ve term'i uyuşuyorsa, log'un
+        // gerisi tutarlıdır — sadece o noktaya kadarını kes, kalanı koru.
+        if let Some(entry) = self.get(last_included_index) {
+            if entry.term == last_included_term {
+                self.compact(last_included_index);
+                self.commit_index = self.commit_index.max(last_included_index);
+                self.last_applied = self.last_applied.max(last_included_index);
+                return true;
+            }
+        }
+
+        // Aksi hâlde log'umuz fotoğrafla çelişiyor: tamamen at.
+        self.entries.clear();
+        self.snapshot_index = last_included_index;
+        self.snapshot_term = last_included_term;
+        self.commit_index = last_included_index;
+        self.last_applied = last_included_index;
+        true
     }
 
     /// Restart sonrası snapshot sınırını geri yükler (storage'daki meta'dan).

@@ -11,10 +11,10 @@ pub mod timer;
 pub use errors::{ConsensusError, Result};
 pub use log::{LogEntry, RaftLog};
 pub use message::RaftMessage;
-pub use node::{ConsensusEvent, RaftCommand, RaftHandle, RaftNode};
+pub use node::{ConsensusEvent, RaftCommand, RaftHandle, RaftNode, StateSnapshot};
 pub use state::Role;
 pub use storage::{FileRaftStorage, HardState, MemoryStorage, RaftStorage, SnapshotMeta};
 pub use timer::{
     ElectionTimer, BOOTSTRAP_GRACE_MS, ELECTION_TIMEOUT_MAX_MS, ELECTION_TIMEOUT_MIN_MS,
-    HEARTBEAT_INTERVAL_MS, MAX_APPEND_BYTES, MAX_ENTRIES_PER_APPEND,
+    HEARTBEAT_INTERVAL_MS, MAX_APPEND_BYTES, MAX_ENTRIES_PER_APPEND, MAX_SNAPSHOT_BYTES,
 };
