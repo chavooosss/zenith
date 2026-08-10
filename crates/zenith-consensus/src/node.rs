@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{interval, Duration, Instant};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use zenith_core::NodeId;
 
 use crate::errors::{ConsensusError, Result};
@@ -606,15 +606,37 @@ impl RaftNode {
             !already_voted && log_ok
         };
 
-        if vote_granted {
+        // Raft güvenliği: oy DİSKE YAZILMADAN verilmiş sayılamaz.
+        //
+        // Yazma başarısız olup yine de "oy verdim" dersek, node yeniden
+        // başladığında oyunu hatırlamaz ve AYNI term'de ikinci kez oy
+        // verebilir — aynı term'de iki lider seçilir, kümenin durumu ayrışır.
+        // Bu yüzden persist hatası oyu İPTAL eder.
+        let vote_granted = if vote_granted {
             self.persistent.voted_for = Some(candidate_id);
-            debug!(id = %self.id, candidate = %candidate_id, term, "granted vote");
-            // Raft güvenliği: oy vermeden önce persist et.
             let hs = self.hard_state();
-            if let Err(e) = self.storage.save_hard_state(&hs).await {
-                warn!(id = %self.id, error = %e, "hard state persist başarısız");
+            match self.storage.save_hard_state(&hs).await {
+                Ok(()) => {
+                    debug!(id = %self.id, candidate = %candidate_id, term, "granted vote");
+                    true
+                }
+                Err(e) => {
+                    // Bellekteki oyu da geri al: diske yazılmamış bir oyu
+                    // taşımak, sonraki isteklerde bizi yanlış "zaten oy verdim"
+                    // durumuna sokar.
+                    self.persistent.voted_for = None;
+                    error!(
+                        id = %self.id,
+                        candidate = %candidate_id,
+                        error = %e,
+                        "oy diske yazılamadı — oy VERİLMEDİ (çifte oy riski)"
+                    );
+                    false
+                }
             }
-        }
+        } else {
+            false
+        };
 
         let reply = RaftMessage::RequestVoteReply {
             term: self.persistent.current_term,
@@ -689,14 +711,28 @@ impl RaftNode {
         } else {
             vec![]
         };
-        let success = self
+        let mut success = self
             .log
             .append_entries(prev_log_index, prev_log_term, entries);
 
         if success && !entries_to_persist.is_empty() {
-            // Follower: yeni entry'leri persist et.
+            // Follower entry'leri DİSKE YAZMADAN "aldım" diyemez.
+            //
+            // Lider bu onayı quorum'a sayar ve entry'yi commit eder. Bu node
+            // çökerse, quorum'un dayandığı kopya yok olur — commit edilmiş,
+            // istemciye onaylanmış bir yazma kaybolabilir. Bu yüzden persist
+            // hatası başarısızlık olarak raporlanır; lider tekrar dener.
             if let Err(e) = self.storage.append_log_entries(&entries_to_persist).await {
-                warn!(id = %self.id, error = %e, "follower log persist başarısız");
+                error!(
+                    id = %self.id,
+                    error = %e,
+                    entries = entries_to_persist.len(),
+                    "follower log diske yazılamadı — lidere BAŞARISIZ bildiriliyor"
+                );
+                // Bellekteki kopyayı da geri al: diske yazılmamış entry'leri
+                // taşımak, sonraki turlarda sahte bir ilerleme gösterir.
+                self.log.truncate_after(prev_log_index);
+                success = false;
             }
         }
 
@@ -876,6 +912,7 @@ impl RaftNode {
             }
         }
 
+        let previous_term = self.persistent.current_term;
         self.persistent.current_term += 1;
         self.role = Role::Candidate;
         self.persistent.voted_for = Some(self.id);
@@ -884,10 +921,22 @@ impl RaftNode {
 
         info!(id = %self.id, term = self.persistent.current_term, "starting election");
 
-        // Yeni term ve vote persist et.
+        // Yeni term ve kendine verilen oy DİSKE YAZILMADAN seçim açılamaz:
+        // node çökerse bu term'i ve oyunu unutur, yeniden başladığında aynı
+        // term'de başkasına oy verebilir — aynı term'de iki lider doğar.
+        // Yazma başarısızsa aday olmaktan vazgeç ve eski term'e dön.
         let hs = self.hard_state();
         if let Err(e) = self.storage.save_hard_state(&hs).await {
-            warn!(id = %self.id, error = %e, "hard state persist başarısız");
+            error!(
+                id = %self.id,
+                error = %e,
+                "term/oy diske yazılamadı — seçim İPTAL edildi (çifte oy riski)"
+            );
+            self.persistent.current_term = previous_term;
+            self.persistent.voted_for = None;
+            self.role = Role::Follower;
+            self.votes_received.clear();
+            return;
         }
 
         let msg = RaftMessage::RequestVote {
@@ -1109,9 +1158,15 @@ impl RaftNode {
         };
         let index = self.log.append(self.persistent.current_term, command);
 
-        // Log entry persist et.
+        // İstemciye "yazıldı" demeden önce DİSKE yazılmalı. Yazılamıyorsa
+        // hem bellekteki entry geri alınır hem de hata istemciye döner —
+        // sessizce başarılı demek, kaybolacak bir yazmayı onaylamaktır.
         if let Err(e) = self.storage.append_log_entries(&[entry]).await {
-            warn!(id = %self.id, error = %e, "log entry persist başarısız");
+            self.log.truncate_after(index - 1);
+            error!(id = %self.id, error = %e, "log entry diske yazılamadı — propose reddedildi");
+            return Err(ConsensusError::Storage(format!(
+                "log entry diske yazılamadı: {e}"
+            )));
         }
 
         // Tek node cluster'da peer yok — direkt commit et.
@@ -1156,9 +1211,14 @@ impl RaftNode {
             "batch propose"
         );
 
-        // Tüm entry'leri tek seferde persist et.
+        // Tüm entry'leri tek seferde persist et — yazılamıyorsa hepsi geri alınır
+        // (bkz. propose: onaylanmış ama kaybolacak yazma üretmemek için).
         if let Err(e) = self.storage.append_log_entries(&entries).await {
-            warn!(id = %self.id, error = %e, "batch log persist başarısız");
+            self.log.truncate_after(first_index - 1);
+            error!(id = %self.id, error = %e, "batch log diske yazılamadı — propose reddedildi");
+            return Err(ConsensusError::Storage(format!(
+                "batch log diske yazılamadı: {e}"
+            )));
         }
 
         if self.peers.is_empty() {
@@ -1640,6 +1700,173 @@ mod tests {
             node.log.last_index(),
             "tek-node cluster'da no-op anında commit olmalı"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Dayanıklılık — diske yazılamayan hiçbir şey "oldu" sayılmaz
+    //
+    // Raft'ın güvenlik kanıtı, term/oy/entry'nin YANIT VERMEDEN ÖNCE kalıcı
+    // hâle gelmesine dayanır. Yazma başarısızken yanıtı olumlu vermek,
+    // çifte oy (aynı term'de iki lider) ve commit edilmiş yazmanın kaybı
+    // demektir. Aşağıdaki testler bunu bozuk disk taklidiyle doğrular.
+    // -----------------------------------------------------------------------
+
+    /// Her yazma isteğini reddeden storage — disk arızası taklidi.
+    #[derive(Debug, Default)]
+    struct FailingStorage {
+        inner: MemoryStorage,
+    }
+
+    #[async_trait::async_trait]
+    impl RaftStorage for FailingStorage {
+        async fn load_hard_state(&self) -> Result<HardState> {
+            self.inner.load_hard_state().await
+        }
+        async fn save_hard_state(&mut self, _hs: &HardState) -> Result<()> {
+            Err(ConsensusError::Storage("disk arızası (test)".into()))
+        }
+        async fn load_log(&self) -> Result<Vec<LogEntry>> {
+            self.inner.load_log().await
+        }
+        async fn append_log_entries(&mut self, _e: &[LogEntry]) -> Result<()> {
+            Err(ConsensusError::Storage("disk arızası (test)".into()))
+        }
+        async fn truncate_log(&mut self, from: u64) -> Result<()> {
+            self.inner.truncate_log(from).await
+        }
+        async fn load_snapshot_meta(&self) -> Result<crate::storage::SnapshotMeta> {
+            self.inner.load_snapshot_meta().await
+        }
+        async fn save_snapshot_meta(&mut self, m: &crate::storage::SnapshotMeta) -> Result<()> {
+            self.inner.save_snapshot_meta(m).await
+        }
+        async fn save_snapshot_data(&mut self, d: &[u8]) -> Result<()> {
+            self.inner.save_snapshot_data(d).await
+        }
+        async fn load_snapshot_data(&self) -> Result<Vec<u8>> {
+            self.inner.load_snapshot_data().await
+        }
+        async fn compact_log(&mut self, through: u64) -> Result<()> {
+            self.inner.compact_log(through).await
+        }
+    }
+
+    fn failing_node(peers: Vec<NodeId>) -> (RaftNode, mpsc::Receiver<(NodeId, RaftMessage)>) {
+        let (msg_tx, msg_rx) = mpsc::channel(64);
+        let (event_tx, _event_rx) = mpsc::channel(64);
+        let (node, _handle, _cmd_rx) = RaftNode::with_storage(
+            NodeId::new(),
+            peers,
+            msg_tx,
+            event_tx,
+            Box::new(FailingStorage::default()),
+        );
+        (node, msg_rx)
+    }
+
+    #[tokio::test]
+    async fn vote_is_not_granted_when_persist_fails() {
+        let candidate = NodeId::new();
+        let (mut node, mut msgs) = failing_node(vec![candidate]);
+
+        node.handle_request_vote(candidate, 1, candidate, 0, 0)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        let granted = sent.iter().any(|m| {
+            matches!(
+                m,
+                RaftMessage::RequestVoteReply {
+                    vote_granted: true,
+                    ..
+                }
+            )
+        });
+        assert!(!granted, "diske yazılamayan oy verilmiş sayılmamalı");
+        assert!(
+            node.persistent.voted_for.is_none(),
+            "bellekteki oy da geri alınmalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn election_aborts_when_term_persist_fails() {
+        let (mut node, mut msgs) = failing_node(vec![NodeId::new(), NodeId::new()]);
+        let term_before = node.persistent.current_term;
+
+        node.start_election().await;
+
+        assert_eq!(
+            node.persistent.current_term, term_before,
+            "term diske yazılamadıysa artırılmış kalmamalı"
+        );
+        assert_eq!(node.role, Role::Follower, "aday olarak kalmamalı");
+        assert!(node.persistent.voted_for.is_none());
+        assert!(
+            drain_msgs(&mut msgs).is_empty(),
+            "seçim iptalse oy isteği gönderilmemeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn follower_reports_failure_when_log_persist_fails() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = failing_node(vec![leader]);
+
+        let entries = vec![LogEntry {
+            term: 1,
+            index: 1,
+            command: b"veri".to_vec(),
+        }];
+        node.handle_append_entries(leader, 1, leader, 0, 0, entries, 0)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        let reported_ok = sent
+            .iter()
+            .any(|m| matches!(m, RaftMessage::AppendEntriesReply { success: true, .. }));
+        assert!(
+            !reported_ok,
+            "diske yazılamayan entry için lidere başarı bildirilmemeli"
+        );
+        assert_eq!(
+            node.log.last_index(),
+            0,
+            "yazılamayan entry bellekten de geri alınmalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_fails_when_log_persist_fails() {
+        let (mut node, _msgs) = failing_node(vec![]);
+        node.role = Role::Leader;
+        node.persistent.current_term = 1;
+
+        let result = node.propose(b"kayit".to_vec()).await;
+
+        assert!(
+            result.is_err(),
+            "diske yazılamayan propose başarılı dönmemeli"
+        );
+        assert_eq!(
+            node.log.last_index(),
+            0,
+            "yazılamayan entry log'da kalmamalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_propose_fails_when_log_persist_fails() {
+        let (mut node, _msgs) = failing_node(vec![]);
+        node.role = Role::Leader;
+        node.persistent.current_term = 1;
+
+        let result = node
+            .propose_batch(vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()])
+            .await;
+
+        assert!(result.is_err(), "batch propose başarılı dönmemeli");
+        assert_eq!(node.log.last_index(), 0, "hiçbir entry log'da kalmamalı");
     }
 
     // -----------------------------------------------------------------------

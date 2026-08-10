@@ -305,6 +305,23 @@ impl RaftLog {
         true
     }
 
+    /// `index`'ten SONRAKİ entry'leri siler (`index`'in kendisi kalır).
+    ///
+    /// Diske yazılamayan entry'leri bellekten geri almak için kullanılır:
+    /// yazılmamış bir entry'yi log'da tutmak, sonraki turlarda gerçekte var
+    /// olmayan bir ilerleme gösterir.
+    pub fn truncate_after(&mut self, index: u64) {
+        if index < self.snapshot_index {
+            return;
+        }
+        let Ok(keep) = usize::try_from(index - self.snapshot_index) else {
+            return;
+        };
+        if keep < self.entries.len() {
+            self.entries.truncate(keep);
+        }
+    }
+
     /// Commit index'i günceller (sadece ileri gidebilir).
     pub fn commit(&mut self, index: u64) {
         if index > self.commit_index {
