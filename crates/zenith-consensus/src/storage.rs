@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
-use tracing::debug;
+use tokio::io::AsyncWriteExt;
+use tracing::{debug, info, warn};
 
 use crate::errors::{ConsensusError, Result};
 use crate::log::LogEntry;
@@ -45,6 +46,20 @@ struct PersistedRaftState {
     hard_state: HardState,
     log: Vec<LogEntry>,
     snapshot_meta: SnapshotMeta,
+}
+
+/// `raft-state.json` içeriği: hard state + snapshot meta.
+///
+/// Log ARTIK burada tutulmaz — ayrı bir append-only dosyadadır. `legacy_log`
+/// yalnızca eski kurulumlardan göç için okunur ve bir daha yazılmaz.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedMeta {
+    hard_state: HardState,
+    #[serde(default)]
+    snapshot_meta: SnapshotMeta,
+    /// ESKİ BİÇİM. Yalnızca okunur; serileştirmeye dahil edilmez.
+    #[serde(default, rename = "log", skip_serializing)]
+    legacy_log: Vec<LogEntry>,
 }
 
 // ---------------------------------------------------------------------------
@@ -160,14 +175,43 @@ impl RaftStorage for MemoryStorage {
 
 /// Dosya tabanlı Raft storage.
 ///
-/// Tüm state tek bir JSON dosyasında tutulur: `<dir>/raft-state.json`
-/// Yazma atomic değil (rename trick yok) — production'da WAL gerekir.
-/// Şimdilik correctness için yeterli.
+/// İki dosya kullanılır:
+///
+///   `<dir>/raft-state.json` — hard state (term + oy) ve snapshot meta.
+///                             Küçüktür; her değişimde geçici dosyaya yazılıp
+///                             rename ile atomik olarak yerine konur.
+///   `<dir>/raft-log.jsonl`  — her satır bir `LogEntry`. SADECE EKLENİR.
+///
+/// # Neden log ayrı bir dosyada?
+///
+/// Önceden her şey tek JSON dosyasındaydı ve her entry eklenişinde dosyanın
+/// TAMAMI yeniden yazılıyordu — N entry eklemek O(N²) disk yazması demekti.
+/// 1000 entry'de her ekleme bin satırlık dosyayı baştan yazıyordu. Üstelik
+/// `to_vec_pretty` kullanıldığından çıktı gereksizce büyüktü.
+///
+/// Append-only satır biçiminde her ekleme yalnızca kendi baytlarını yazar.
+///
+/// # Dayanıklılık
+///
+/// Her yazmadan sonra `sync_all()` çağrılır. Bu olmadan işletim sistemi veriyi
+/// önbellekte tutar ve elektrik kesintisinde kaybolur — biz ise çağırana
+/// "yazıldı" demiş oluruz. Raft'ın güvenlik kanıtı tam olarak bu sözün
+/// tutulmasına dayanır.
+///
+/// Not: dizin girdisinin kendisi fsync'lenmez (Windows'ta taşınabilir
+/// karşılığı yok); rename sonrası dizin metadata'sı işletim sistemine bırakılır.
 #[derive(Debug)]
 pub struct FileRaftStorage {
-    path: PathBuf,
-    /// In-memory cache — her işlemde diskten okuma yapmaktan kaçınmak için.
-    cached: PersistedRaftState,
+    /// Hard state + snapshot meta dosyası.
+    state_path: PathBuf,
+    /// Append-only log dosyası (JSON Lines).
+    log_path: PathBuf,
+    /// Snapshot verisi dosyası.
+    snapshot_path: PathBuf,
+    /// Bellekteki kopya — her işlemde diskten okumamak için.
+    hard_state: HardState,
+    snapshot_meta: SnapshotMeta,
+    log: Vec<LogEntry>,
 }
 
 impl FileRaftStorage {
@@ -178,112 +222,255 @@ impl FileRaftStorage {
             .await
             .map_err(|e| ConsensusError::Internal(format!("storage dir oluşturulamadı: {e}")))?;
 
-        let path = dir.join("raft-state.json");
+        let state_path = dir.join("raft-state.json");
+        let log_path = dir.join("raft-log.jsonl");
+        let snapshot_path = dir.join("raft-state.snapshot");
 
-        let cached = if path.exists() {
-            let bytes = fs::read(&path)
+        let mut meta: PersistedMeta = if state_path.exists() {
+            let bytes = fs::read(&state_path)
                 .await
                 .map_err(|e| ConsensusError::Internal(format!("raft-state.json okunamadı: {e}")))?;
             serde_json::from_slice(&bytes).map_err(|e| {
                 ConsensusError::Internal(format!("raft-state.json parse edilemedi: {e}"))
             })?
         } else {
-            debug!(path = %path.display(), "yeni raft storage başlatılıyor");
-            PersistedRaftState::default()
+            debug!(path = %state_path.display(), "yeni raft storage başlatılıyor");
+            PersistedMeta::default()
         };
 
-        Ok(Self { path, cached })
+        let mut log = if log_path.exists() {
+            read_log_file(&log_path).await?
+        } else {
+            Vec::new()
+        };
+
+        // ESKİ BİÇİM GÖÇÜ: log eskiden raft-state.json içindeydi. Eski bir
+        // kurulumdan geliniyorsa entry'ler yeni dosyaya taşınır — aksi hâlde
+        // node açılışta tüm log'unu kaybeder.
+        if !meta.legacy_log.is_empty() {
+            if log.is_empty() {
+                info!(
+                    entries = meta.legacy_log.len(),
+                    "eski biçimden log göçü (raft-state.json → raft-log.jsonl)"
+                );
+                log = std::mem::take(&mut meta.legacy_log);
+                write_log_file(&log_path, &log).await?;
+            } else {
+                warn!("hem eski hem yeni log biçimi bulundu — yeni dosya kullanılıyor");
+                meta.legacy_log.clear();
+            }
+            write_meta_file(&state_path, &meta).await?;
+        }
+
+        Ok(Self {
+            state_path,
+            log_path,
+            snapshot_path,
+            hard_state: meta.hard_state,
+            snapshot_meta: meta.snapshot_meta,
+            log,
+        })
     }
 
-    /// Cache'i diske yazar.
-    async fn flush(&self) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.cached).map_err(|e| {
-            ConsensusError::Internal(format!("raft state serialize edilemedi: {e}"))
-        })?;
+    /// Hard state + snapshot meta'yı diske yazar (atomik + fsync).
+    async fn flush_meta(&self) -> Result<()> {
+        let meta = PersistedMeta {
+            hard_state: self.hard_state.clone(),
+            snapshot_meta: self.snapshot_meta.clone(),
+            legacy_log: Vec::new(),
+        };
+        write_meta_file(&self.state_path, &meta).await
+    }
 
-        // Atomic write: temp dosyaya yaz, sonra rename.
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, &bytes).await.map_err(|e| {
-            ConsensusError::Internal(format!("raft state geçici dosyaya yazılamadı: {e}"))
-        })?;
-        fs::rename(&tmp, &self.path)
+    /// Log dosyasını bellekteki hâliyle baştan yazar.
+    ///
+    /// Yalnızca truncate/compact gibi ENDER işlemlerde çağrılır; normal ekleme
+    /// yolu append-only'dir.
+    async fn rewrite_log(&self) -> Result<()> {
+        write_log_file(&self.log_path, &self.log).await
+    }
+}
+
+/// JSON Lines log dosyasını okur.
+async fn read_log_file(path: &Path) -> Result<Vec<LogEntry>> {
+    let bytes = fs::read(path)
+        .await
+        .map_err(|e| ConsensusError::Storage(format!("raft-log.jsonl okunamadı: {e}")))?;
+    let text = String::from_utf8_lossy(&bytes);
+
+    let mut entries = Vec::new();
+    for (lineno, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<LogEntry>(line) {
+            Ok(e) => entries.push(e),
+            Err(e) => {
+                // Yarım yazılmış son satır çökme anında oluşabilir. Bu satırdan
+                // sonrasını atmak doğru davranıştır: commit edilmemiş entry
+                // kaybı Raft için güvenlidir, bozuk entry ise değildir.
+                warn!(
+                    line = lineno + 1,
+                    error = %e,
+                    "raft log satırı çözülemedi — bu satırdan sonrası atlanıyor"
+                );
+                break;
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// Log dosyasını baştan yazar (atomik + fsync).
+async fn write_log_file(path: &Path, entries: &[LogEntry]) -> Result<()> {
+    let mut buf = String::new();
+    for e in entries {
+        let line = serde_json::to_string(e)
+            .map_err(|err| ConsensusError::Internal(format!("log entry serialize: {err}")))?;
+        buf.push_str(&line);
+        buf.push('\n');
+    }
+    atomic_write(path, buf.as_bytes()).await
+}
+
+/// Meta dosyasını atomik olarak yazar.
+async fn write_meta_file(path: &Path, meta: &PersistedMeta) -> Result<()> {
+    let bytes = serde_json::to_vec(meta)
+        .map_err(|e| ConsensusError::Internal(format!("raft meta serialize edilemedi: {e}")))?;
+    atomic_write(path, &bytes).await
+}
+
+/// Geçici dosyaya yaz → fsync → rename.
+///
+/// Rename atomiktir, ama fsync olmadan atomiklik veriyi kurtarmaz: içerik
+/// hâlâ işletim sistemi önbelleğinde olabilir.
+async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut file = fs::File::create(&tmp)
             .await
-            .map_err(|e| ConsensusError::Internal(format!("raft state rename başarısız: {e}")))?;
-
-        Ok(())
+            .map_err(|e| ConsensusError::Storage(format!("geçici dosya açılamadı: {e}")))?;
+        file.write_all(bytes)
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("geçici dosyaya yazılamadı: {e}")))?;
+        file.sync_all()
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("fsync başarısız: {e}")))?;
     }
+    fs::rename(&tmp, path)
+        .await
+        .map_err(|e| ConsensusError::Storage(format!("rename başarısız: {e}")))?;
+    Ok(())
 }
 
 #[async_trait]
 impl RaftStorage for FileRaftStorage {
     async fn load_hard_state(&self) -> Result<HardState> {
-        Ok(self.cached.hard_state.clone())
+        Ok(self.hard_state.clone())
     }
 
     async fn save_hard_state(&mut self, hs: &HardState) -> Result<()> {
-        if self.cached.hard_state == *hs {
+        if self.hard_state == *hs {
             return Ok(());
         }
-        self.cached.hard_state = hs.clone();
-        self.flush().await
+        self.hard_state = hs.clone();
+        self.flush_meta().await
     }
 
     async fn load_log(&self) -> Result<Vec<LogEntry>> {
-        Ok(self.cached.log.clone())
+        Ok(self.log.clone())
     }
 
     async fn append_log_entries(&mut self, entries: &[LogEntry]) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
-        self.cached.log.extend_from_slice(entries);
-        self.flush().await
-    }
 
-    async fn truncate_log(&mut self, from_index: u64) -> Result<()> {
-        let pos = from_index.saturating_sub(1) as usize;
-        if pos >= self.cached.log.len() {
-            return Ok(());
+        // Raft: gelen entry'lerle ÇAKIŞAN eski entry'ler ve sonrası silinir.
+        //
+        // Bellekteki log bunu zaten yapıyor ama append-only dosya yapamaz —
+        // eski satırlar dosyada kalır ve restart'ta aynı index birden çok kez
+        // görünür (log bozulur). Bu yüzden storage kendi tutarlılığını burada
+        // korur: gelen ilk index'e eşit ya da ondan büyük eski entry varsa
+        // dosya yeniden yazılır. Normal akışta (index'ler kesintisiz artıyor)
+        // bu dal hiç çalışmaz, append-only hızlı yol korunur.
+        let first = entries[0].index;
+        if self.log.iter().any(|e| e.index >= first) {
+            debug!(
+                from_index = first,
+                "çakışan log entry'leri siliniyor (dosya yeniden yazılıyor)"
+            );
+            self.log.retain(|e| e.index < first);
+            self.rewrite_log().await?;
         }
-        self.cached.log.truncate(pos);
-        self.flush().await
-    }
 
-    async fn load_snapshot_meta(&self) -> Result<SnapshotMeta> {
-        Ok(self.cached.snapshot_meta.clone())
-    }
+        // Append-only: yalnızca yeni entry'lerin baytları yazılır.
+        let mut buf = String::new();
+        for e in entries {
+            let line = serde_json::to_string(e)
+                .map_err(|err| ConsensusError::Internal(format!("log entry serialize: {err}")))?;
+            buf.push_str(&line);
+            buf.push('\n');
+        }
 
-    async fn save_snapshot_meta(&mut self, meta: &SnapshotMeta) -> Result<()> {
-        self.cached.snapshot_meta = meta.clone();
-        self.flush().await
-    }
-
-    async fn save_snapshot_data(&mut self, data: &[u8]) -> Result<()> {
-        let snap_path = self.path.with_extension("snapshot");
-        tokio::fs::write(&snap_path, data)
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
             .await
-            .map_err(|e| ConsensusError::Storage(format!("snapshot write failed: {e}")))?;
+            .map_err(|e| ConsensusError::Storage(format!("raft log açılamadı: {e}")))?;
+        file.write_all(buf.as_bytes())
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("raft log yazılamadı: {e}")))?;
+        // fsync olmadan "yazıldı" demek yalan olur (bkz. tip dokümantasyonu).
+        file.sync_all()
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("raft log fsync başarısız: {e}")))?;
+
+        self.log.extend_from_slice(entries);
         Ok(())
     }
 
+    async fn truncate_log(&mut self, from_index: u64) -> Result<()> {
+        let before = self.log.len();
+        self.log.retain(|e| e.index < from_index);
+        if self.log.len() == before {
+            return Ok(());
+        }
+        self.rewrite_log().await
+    }
+
+    async fn load_snapshot_meta(&self) -> Result<SnapshotMeta> {
+        Ok(self.snapshot_meta.clone())
+    }
+
+    async fn save_snapshot_meta(&mut self, meta: &SnapshotMeta) -> Result<()> {
+        self.snapshot_meta = meta.clone();
+        self.flush_meta().await
+    }
+
+    async fn save_snapshot_data(&mut self, data: &[u8]) -> Result<()> {
+        atomic_write(&self.snapshot_path, data).await
+    }
+
     async fn load_snapshot_data(&self) -> Result<Vec<u8>> {
-        let snap_path = self.path.with_extension("snapshot");
-        match tokio::fs::read(&snap_path).await {
+        match fs::read(&self.snapshot_path).await {
             Ok(data) => Ok(data),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(ConsensusError::Storage(format!(
                 "snapshot read failed: {e}"
-            )))?,
+            ))),
         }
     }
 
     async fn compact_log(&mut self, through_index: u64) -> Result<()> {
-        let before = self.cached.log.len();
-        self.cached.log.retain(|e| e.index > through_index);
-        if self.cached.log.len() != before {
-            self.flush().await?;
+        let before = self.log.len();
+        self.log.retain(|e| e.index > through_index);
+        if self.log.len() == before {
+            return Ok(());
         }
-        Ok(())
+        self.rewrite_log().await
     }
 }
 
@@ -352,6 +539,184 @@ mod tests {
         let loaded = s.load_log().await.unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[1].command, b"b");
+    }
+
+    fn entry(index: u64, cmd: &str) -> LogEntry {
+        LogEntry {
+            term: 1,
+            index,
+            command: cmd.as_bytes().to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn log_is_appended_not_rewritten() {
+        // Append-only: her ekleme dosyayı büyütmeli, baştan yazmamalı.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        for i in 1..=100u64 {
+            s.append_log_entries(&[entry(i, &format!("cmd-{i}"))])
+                .await
+                .unwrap();
+        }
+
+        let log_path = dir.path().join("raft-log.jsonl");
+        let text = std::fs::read_to_string(&log_path).unwrap();
+        assert_eq!(
+            text.lines().filter(|l| !l.trim().is_empty()).count(),
+            100,
+            "her entry bir satır olmalı"
+        );
+
+        // Yeniden açınca hepsi geri gelmeli.
+        drop(s);
+        let s2 = FileRaftStorage::open(dir.path()).await.unwrap();
+        assert_eq!(s2.load_log().await.unwrap().len(), 100);
+    }
+
+    #[tokio::test]
+    async fn legacy_single_file_log_is_migrated() {
+        // ESKİ BİÇİM: log raft-state.json içindeydi. Göç olmazsa node açılışta
+        // tüm log'unu kaybeder — bu testin varlık sebebi o.
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = serde_json::json!({
+            "hard_state": { "current_term": 4, "voted_for": null },
+            "log": [
+                { "term": 1, "index": 1, "command": [104, 101, 121] },
+                { "term": 2, "index": 2, "command": [121, 111] }
+            ],
+            "snapshot_meta": { "last_included_index": 0, "last_included_term": 0 }
+        });
+        std::fs::write(
+            dir.path().join("raft-state.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        let log = s.load_log().await.unwrap();
+        assert_eq!(log.len(), 2, "eski log göç etmeliydi");
+        assert_eq!(log[0].command, b"hey");
+        assert_eq!(s.load_hard_state().await.unwrap().current_term, 4);
+
+        // Yeni dosyaya taşınmış ve eski alan temizlenmiş olmalı.
+        assert!(dir.path().join("raft-log.jsonl").exists());
+        let meta_text = std::fs::read_to_string(dir.path().join("raft-state.json")).unwrap();
+        assert!(
+            !meta_text.contains("\"log\""),
+            "eski log alanı meta dosyasında kalmamalı: {meta_text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_and_truncate_rewrite_log_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+        for i in 1..=10u64 {
+            s.append_log_entries(&[entry(i, "x")]).await.unwrap();
+        }
+
+        s.compact_log(4).await.unwrap();
+        assert_eq!(s.load_log().await.unwrap().len(), 6);
+
+        s.truncate_log(9).await.unwrap();
+        let remaining = s.load_log().await.unwrap();
+        assert_eq!(remaining.len(), 4, "5,6,7,8 kalmalı");
+        assert_eq!(remaining.first().unwrap().index, 5);
+
+        // Disk de aynı olmalı.
+        drop(s);
+        let s2 = FileRaftStorage::open(dir.path()).await.unwrap();
+        assert_eq!(s2.load_log().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn conflicting_entries_replace_old_ones_on_disk() {
+        // Regresyon: append-only dosyada üzerine yazma. Follower çakışan
+        // entry aldığında eskisi dosyada KALMAMALI — kalırsa restart'ta aynı
+        // index birden çok kez görünür ve log bozulur.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        s.append_log_entries(&[entry(1, "eski-1"), entry(2, "eski-2"), entry(3, "eski-3")])
+            .await
+            .unwrap();
+
+        // Lider değişti: index 2'den itibaren farklı entry'ler geliyor.
+        s.append_log_entries(&[
+            LogEntry {
+                term: 2,
+                index: 2,
+                command: b"yeni-2".to_vec(),
+            },
+            LogEntry {
+                term: 2,
+                index: 3,
+                command: b"yeni-3".to_vec(),
+            },
+        ])
+        .await
+        .unwrap();
+
+        let log = s.load_log().await.unwrap();
+        assert_eq!(log.len(), 3, "index başına tek entry kalmalı");
+        assert_eq!(log[1].command, b"yeni-2");
+        assert_eq!(log[2].command, b"yeni-3");
+        assert_eq!(log[1].term, 2);
+
+        // Disk de aynı olmalı — dosyada eski satırlar kalmamalı.
+        drop(s);
+        let s2 = FileRaftStorage::open(dir.path()).await.unwrap();
+        let reloaded = s2.load_log().await.unwrap();
+        assert_eq!(reloaded.len(), 3, "diskte fazladan satır kalmış");
+        assert_eq!(reloaded[1].command, b"yeni-2");
+    }
+
+    #[tokio::test]
+    async fn repeated_same_index_append_keeps_one() {
+        // Lider birden çok kez seçilirse her seferinde kendi no-op'unu aynı
+        // index'e yazabilir. Dosyada tek kopya kalmalı.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        for term in 1..=5u64 {
+            s.append_log_entries(&[LogEntry {
+                term,
+                index: 1,
+                command: Vec::new(),
+            }])
+            .await
+            .unwrap();
+        }
+
+        let log = s.load_log().await.unwrap();
+        assert_eq!(log.len(), 1, "aynı index tek kez tutulmalı");
+        assert_eq!(log[0].term, 5, "en son yazılan geçerli olmalı");
+    }
+
+    #[tokio::test]
+    async fn truncated_last_line_is_tolerated() {
+        // Çökme anında son satır yarım kalabilir. O satır atılmalı, öncekiler
+        // korunmalı — bozuk entry taşımaktansa commit edilmemiş entry kaybı
+        // Raft için güvenlidir.
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+            s.append_log_entries(&[entry(1, "bir"), entry(2, "iki")])
+                .await
+                .unwrap();
+        }
+        let log_path = dir.path().join("raft-log.jsonl");
+        let mut text = std::fs::read_to_string(&log_path).unwrap();
+        text.push_str("{\"term\":1,\"index\":3,\"comm");
+        std::fs::write(&log_path, text).unwrap();
+
+        let s = FileRaftStorage::open(dir.path()).await.unwrap();
+        let log = s.load_log().await.unwrap();
+        assert_eq!(log.len(), 2, "yarım satır atlanmalı, öncekiler kalmalı");
+        assert_eq!(log[1].command, b"iki");
     }
 
     #[tokio::test]
