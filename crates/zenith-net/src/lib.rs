@@ -5,7 +5,6 @@
 pub mod connection_pool;
 mod discovery;
 pub mod frame;
-pub mod nat_traversal;
 pub mod peer_conn;
 pub mod quic;
 pub mod stun;
@@ -19,10 +18,6 @@ pub use frame::{
 pub use message::{
     is_version_supported, local_capability, set_local_capability, AntiEntropyTask,
     DiscoveryAnnounce, WireMessage, FRAME_MAGIC, MAX_WIRE_VERSION, MIN_WIRE_VERSION, WIRE_VERSION,
-};
-pub use nat_traversal::{
-    detect_nat_type, HolePuncher, NatType, PunchResult, RendezvousMessage, RendezvousServer,
-    StunMessage, StunProbe,
 };
 pub use peer_conn::PeerConnManager;
 pub use peer_registry::{PeerEntry, PeerRegistry};
