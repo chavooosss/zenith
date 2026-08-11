@@ -2,7 +2,7 @@
 
 **Zaten sahip olduğun cihazları tek bir dayanıklı kişisel bulut'a dönüştür.** Zenith, eski laptop ve masaüstü bilgisayarlarının CPU, RAM ve depolamasını tek bir grid'de birleştirir: dosyalar erasure coding ile cihazlara dağılır — bir makine ölse hiçbir şey kaybolmaz — ve ağır işler en boştaki node'da çalışır.
 
-**405 test · 13 crate · ~30.000 satır Rust · clippy temiz**
+**405 test · 13 crate · ~30.060 satır Rust · clippy temiz**
 
 👉 İlk kez mi kuruyorsunuz? [Başlangıç Kılavuzu](QUICKSTART.md)
 
