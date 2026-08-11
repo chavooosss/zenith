@@ -713,14 +713,7 @@ pub async fn kv_put(
                     return resp;
                 }
             }
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "not the leader — retry against the cluster leader",
-                    "hint": "use GET /v1/cluster to find the current leader"
-                })),
-            )
-                .into_response()
+            not_leader_response(&state).await
         }
         Err(KvProposeError::Timeout) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -784,13 +777,7 @@ pub async fn kv_delete(
                     return resp;
                 }
             }
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "not the leader — retry against the cluster leader"
-                })),
-            )
-                .into_response()
+            not_leader_response(&state).await
         }
         Err(KvProposeError::Timeout) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -818,6 +805,46 @@ enum KvProposeError {
 
 /// Forward döngüsü koruması: bu header'ı taşıyan istek tekrar forward edilmez.
 const KV_FORWARD_GUARD: &str = "x-zenith-kv-forwarded";
+
+/// Yazma isteği lidere ulaşmadığında doğru yönlendirmeyi veren yanıt.
+///
+/// İki farklı durum aynı hatayla karışıyordu:
+///
+///   1. Küme henüz açılıyor, HİÇ lider seçilmemiş. Bu durumda "lideri bul"
+///      demek kullanıcıyı olmayan bir şeyin peşine düşürür. Node'lar açılışta
+///      peer beklemek için ~10 sn bekler (bootstrap grace); tek node'lu bir
+///      kurulumda ilk yazma bu yüzden ~12 sn boyunca reddedilir. İlk kez
+///      deneyen biri tam burada "bozuk" deyip bırakıyordu.
+///   2. Lider var ama biz değiliz — burada gerçekten lidere yönlendirmek doğru.
+///
+/// Term 0 birinci durumun işaretidir: hiç seçim yapılmamış.
+async fn not_leader_response(state: &ApiState) -> Response {
+    let term = match state.raft_handle() {
+        Some(h) => h.term().await,
+        None => 0,
+    };
+
+    if term == 0 {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "cluster is still starting up — no leader has been elected yet",
+                "hint": "nodes wait ~10s at startup before electing (bootstrap grace); \
+                         retry in a few seconds"
+            })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "not the leader — retry against the cluster leader",
+                "hint": "use GET /v1/cluster to find the current leader"
+            })),
+        )
+            .into_response()
+    }
+}
 
 /// NotLeader durumunda KV komutunu peer'lara forward et — biri liderdir.
 /// Follower peer'lar 503 döner ve (guard header sayesinde) kendileri forward

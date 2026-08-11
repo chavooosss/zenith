@@ -5,7 +5,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-384%20passing-brightgreen.svg)]()
 [![Lines](https://img.shields.io/badge/lines-~28K%20Rust-informational.svg)]()
-[🇹🇷 Türkçe README](README.tr.md)
+[🇹🇷 Türkçe README](README.tr.md) · [🚀 Başlangıç Kılavuzu](QUICKSTART.md)
 
 **Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
 
