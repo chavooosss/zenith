@@ -7,7 +7,35 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 
 use zenith_core::{ChunkKey, NodeId, NodeInfo};
-use zenith_net::{push_chunk, serve, DefaultMessageHandler, WireMessage, WireTransport};
+use zenith_net::{
+    fetch_chunk, push_chunk, serve, DefaultMessageHandler, MessageHandler, WireMessage,
+    WireTransport,
+};
+
+/// Tek bir parçayı elinde tutan test handler'ı.
+///
+/// Gerçek node'da bu rolü ChunkManager'a bağlı handler oynar; burada
+/// protokolün kendisini izole test etmek için sabit bir parça yeterli.
+#[derive(Debug)]
+struct ChunkHoldingHandler {
+    key: ChunkKey,
+    data: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl MessageHandler for ChunkHoldingHandler {
+    async fn handle(&self, _peer: SocketAddr, _message: WireMessage) -> zenith_core::Result<()> {
+        Ok(())
+    }
+
+    async fn fetch_chunk(&self, key: ChunkKey) -> zenith_core::Result<Option<Vec<u8>>> {
+        if key == self.key {
+            Ok(Some(self.data.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+}
 
 fn free_addr() -> SocketAddr {
     let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
@@ -84,6 +112,106 @@ async fn push_chunk_large_data_succeeds() {
 
     let result = push_chunk(addr, key, data, client_info, &WireTransport::Plain).await;
     assert!(result.is_ok(), "büyük chunk push başarısız: {result:?}");
+
+    tx.send(true).unwrap();
+    assert!(server.await.unwrap().is_ok());
+}
+
+/// Parça okuma yolu: peer'da olan bir parça şifreli/framed kanaldan
+/// bit düzeyinde aynı şekilde geri gelmeli.
+#[tokio::test]
+async fn fetch_chunk_returns_peer_data() {
+    let addr = free_addr();
+    let server_info = node_info(addr, "server");
+    let (tx, rx) = watch::channel(false);
+
+    let key = ChunkKey::new();
+    let data = b"parca okuma yolu artik sifreli kanaldan".to_vec();
+
+    let handler = Arc::new(ChunkHoldingHandler {
+        key,
+        data: data.clone(),
+    });
+
+    let server = tokio::spawn(async move {
+        serve(addr, server_info, WireTransport::Plain, handler, None, rx).await
+    });
+
+    sleep(Duration::from_millis(100)).await;
+
+    let client_info = node_info(free_addr(), "client");
+    let got = fetch_chunk(addr, key, client_info, &WireTransport::Plain).await;
+
+    assert!(got.is_ok(), "chunk fetch başarısız: {got:?}");
+    assert_eq!(
+        got.unwrap(),
+        Some(data),
+        "geri gelen parça gönderilenle birebir aynı değil"
+    );
+
+    tx.send(true).unwrap();
+    assert!(server.await.unwrap().is_ok());
+}
+
+/// Peer'da parça yoksa bu bir hata değil — shard'lar tanım gereği
+/// düğümlere dağılmış, çağıran sıradaki peer'a geçmeli.
+#[tokio::test]
+async fn fetch_chunk_missing_is_none_not_error() {
+    let addr = free_addr();
+    let server_info = node_info(addr, "server");
+    let (tx, rx) = watch::channel(false);
+
+    let server = tokio::spawn(async move {
+        serve(
+            addr,
+            server_info,
+            WireTransport::Plain,
+            // Varsayılan handler'ın parça deposu yok.
+            Arc::new(DefaultMessageHandler::new()),
+            None,
+            rx,
+        )
+        .await
+    });
+
+    sleep(Duration::from_millis(100)).await;
+
+    let client_info = node_info(free_addr(), "client");
+    let got = fetch_chunk(addr, ChunkKey::new(), client_info, &WireTransport::Plain).await;
+
+    assert!(got.is_ok(), "eksik parça hata olarak dönmemeli: {got:?}");
+    assert_eq!(got.unwrap(), None);
+
+    tx.send(true).unwrap();
+    assert!(server.await.unwrap().is_ok());
+}
+
+/// Gerçek shard boyutu mertebesinde veri de tek parça hâlinde dönmeli
+/// (framing sınırına takılmamalı).
+#[tokio::test]
+async fn fetch_chunk_large_data_roundtrip() {
+    let addr = free_addr();
+    let server_info = node_info(addr, "server");
+    let (tx, rx) = watch::channel(false);
+
+    let key = ChunkKey::new();
+    let data: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+
+    let handler = Arc::new(ChunkHoldingHandler {
+        key,
+        data: data.clone(),
+    });
+
+    let server = tokio::spawn(async move {
+        serve(addr, server_info, WireTransport::Plain, handler, None, rx).await
+    });
+
+    sleep(Duration::from_millis(100)).await;
+
+    let client_info = node_info(free_addr(), "client");
+    let got = fetch_chunk(addr, key, client_info, &WireTransport::Plain).await;
+
+    assert_eq!(got.unwrap(), Some(data), "1MB parça bozulmadan dönmeli");
 
     tx.send(true).unwrap();
     assert!(server.await.unwrap().is_ok());

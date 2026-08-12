@@ -9,7 +9,7 @@ use tokio::io::{split, AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
-use zenith_core::{now_epoch_millis, NetworkError, NodeInfo, Result, ZenithError};
+use zenith_core::{now_epoch_millis, ChunkKey, NetworkError, NodeInfo, Result, ZenithError};
 use zenith_security::SecurityContext;
 use zenith_system::SystemMetrics;
 
@@ -101,6 +101,15 @@ impl WireTransport {
 #[async_trait]
 pub trait MessageHandler: Send + Sync + std::fmt::Debug {
     async fn handle(&self, peer: SocketAddr, message: WireMessage) -> Result<()>;
+
+    /// Peer bir parça istediğinde (`ChunkRequest`) çağrılır.
+    ///
+    /// `Ok(None)` = bu handler'da parça yok. Varsayılan davranış budur, çünkü
+    /// handler'ların çoğunun (raft, anahtar, görev) depoya erişimi yok. Parça
+    /// deposuna erişen handler bunu override eder.
+    async fn fetch_chunk(&self, _key: ChunkKey) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
 }
 
 /// Logs inbound messages.
@@ -140,6 +149,9 @@ impl MessageHandler for DefaultMessageHandler {
             }
             WireMessage::ChunkRequest { key, from } => {
                 debug!(%peer, %key, %from, "chunk request received");
+            }
+            WireMessage::ChunkResponse { key, error, .. } => {
+                debug!(%peer, %key, ?error, "chunk response received");
             }
             WireMessage::RaftConsensus { from, payload } => {
                 debug!(%peer, %from, bytes = payload.len(), "raft consensus message received (no handler registered)");
@@ -392,6 +404,9 @@ where
 
             WireMessage::ChunkRequest { key, from } => {
                 debug!(%peer, %key, %from, "chunk request received");
+                let resp = build_chunk_response(handler.as_ref(), *key).await;
+                write_frame(&mut writer, &resp).await?;
+                continue;
             }
 
             WireMessage::ChunkPushAck { key, error } => {
@@ -400,6 +415,13 @@ where
                 } else {
                     debug!(%peer, %key, "chunk push acknowledged");
                 }
+            }
+
+            // Yanıt mesajı; istemci tarafında okunur. Sunucu döngüsüne
+            // gelmesi protokol hatası anlamına gelir ama bağlantıyı
+            // düşürmeye değmez.
+            WireMessage::ChunkResponse { key, .. } => {
+                warn!(%peer, %key, "sunucu döngüsünde beklenmeyen chunk response");
             }
 
             WireMessage::RaftConsensus { .. } => {
@@ -679,6 +701,96 @@ where
         other => Err(ZenithError::Network(NetworkError::Protocol(format!(
             "expected chunk push ack, got {other:?}"
         )))),
+    }
+}
+
+/// Bir chunk'ı peer'dan ister ve yanıtı döndürür.
+///
+/// `push_chunk`'ın okuma yönündeki eşi. `Ok(None)` = peer'da parça yok
+/// (hata değil; shard'lar tanım gereği düğümlere dağılmış durumda, bir
+/// peer'da bulunmaması normal).
+pub async fn fetch_chunk(
+    peer: SocketAddr,
+    key: zenith_core::ChunkKey,
+    node_info: NodeInfo,
+    transport: &WireTransport,
+) -> Result<Option<Vec<u8>>> {
+    let stream = open_client_stream(peer, transport).await?;
+    match stream {
+        ClientStream::Plain(s) => fetch_chunk_on_stream(s, key, node_info).await,
+        ClientStream::Tls(s) => fetch_chunk_on_stream(*s, key, node_info).await,
+        ClientStream::Quic(s) => fetch_chunk_on_stream(*s, key, node_info).await,
+    }
+}
+
+async fn fetch_chunk_on_stream<S>(
+    stream: S,
+    key: zenith_core::ChunkKey,
+    node_info: NodeInfo,
+) -> Result<Option<Vec<u8>>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    // Handshake.
+    write_frame(&mut writer, &WireMessage::handshake(node_info.clone())).await?;
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { .. } => {}
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake response, got {other:?}"
+            ))))
+        }
+    }
+
+    // İsteği gönder.
+    write_frame(
+        &mut writer,
+        &WireMessage::ChunkRequest {
+            key,
+            from: node_info.id,
+        },
+    )
+    .await?;
+
+    // Yanıtı bekle.
+    match read_frame(&mut reader).await? {
+        WireMessage::ChunkResponse {
+            error: None, data, ..
+        } => Ok(Some(data)),
+        // Peer'da parça yok — bu beklenen bir durum, hata değil.
+        WireMessage::ChunkResponse { error: Some(_), .. } => Ok(None),
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected chunk response, got {other:?}"
+        )))),
+    }
+}
+
+/// `ChunkRequest`'e verilecek yanıtı üretir.
+///
+/// TCP ve QUIC döngüleri bunu paylaşır; iki yolun davranışı zamanla
+/// ayrışmasın diye tek yerde duruyor.
+pub(crate) async fn build_chunk_response(
+    handler: &dyn MessageHandler,
+    key: ChunkKey,
+) -> WireMessage {
+    match handler.fetch_chunk(key).await {
+        Ok(Some(data)) => WireMessage::ChunkResponse {
+            key,
+            data,
+            error: None,
+        },
+        Ok(None) => WireMessage::ChunkResponse {
+            key,
+            data: Vec::new(),
+            error: Some("chunk bu node'da yok".into()),
+        },
+        Err(e) => WireMessage::ChunkResponse {
+            key,
+            data: Vec::new(),
+            error: Some(e.to_string()),
+        },
     }
 }
 
