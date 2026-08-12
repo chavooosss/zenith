@@ -258,6 +258,66 @@ mod tests {
         }
     }
 
+    /// Parça okuma yolu QUIC + mTLS üzerinden çalışmalı.
+    ///
+    /// Asıl mesele bu: parça getirme eskiden düz HTTP'ydi ve hiçbir
+    /// yapılandırmayla şifrelenemiyordu. Plain taşımayla yapılan testler
+    /// bunun şifreli kanalda da çalıştığını göstermez — bu test onu gösterir.
+    #[tokio::test]
+    async fn fetch_chunk_over_quic_mtls() {
+        use crate::transport::{fetch_chunk, MessageHandler, WireTransport};
+        use zenith_core::ChunkKey;
+
+        #[derive(Debug)]
+        struct Holder {
+            key: ChunkKey,
+            data: Vec<u8>,
+        }
+
+        #[async_trait::async_trait]
+        impl MessageHandler for Holder {
+            async fn handle(
+                &self,
+                _peer: SocketAddr,
+                _message: WireMessage,
+            ) -> zenith_core::Result<()> {
+                Ok(())
+            }
+
+            async fn fetch_chunk(&self, key: ChunkKey) -> zenith_core::Result<Option<Vec<u8>>> {
+                Ok((key == self.key).then(|| self.data.clone()))
+            }
+        }
+
+        let tls = dev_tls();
+        let secret = "parca-okuma-grid-secret-32-karakterden-uzun";
+        let key = ChunkKey::new();
+        let data = b"sifreli kanaldan gelen parca".to_vec();
+
+        let endpoint =
+            make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls, Some(secret)).unwrap();
+        let server_addr = endpoint.local_addr().unwrap();
+
+        let (_tx, rx) = watch::channel(false);
+        let handler: Arc<dyn MessageHandler> = Arc::new(Holder {
+            key,
+            data: data.clone(),
+        });
+        tokio::spawn(serve_quic(endpoint, test_info("chunk-srv"), handler, rx));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let transport = WireTransport::quic(&tls, Some(secret)).unwrap();
+        assert!(transport.is_encrypted(), "taşıma şifreli olmalı");
+
+        let got = fetch_chunk(server_addr, key, test_info("chunk-cli"), &transport).await;
+
+        assert_eq!(
+            got.unwrap(),
+            Some(data),
+            "parça QUIC/mTLS üzerinden birebir dönmeli"
+        );
+    }
+
     #[tokio::test]
     async fn quic_handshake_and_ping_pong() {
         let tls = dev_tls();

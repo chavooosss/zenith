@@ -702,7 +702,7 @@ impl NodeOrchestrator {
             Arc::clone(&storage),
             net_handle.service().peers(),
             self.ctx.events().clone(),
-            transport,
+            transport.clone(),
             self.ctx.node_info(),
         );
         tokio::spawn(replicator.run(repl_shutdown_rx));
@@ -723,6 +723,11 @@ impl NodeOrchestrator {
                 ctx_shutdown.request_shutdown(ShutdownReason::Requested);
             }),
         );
+
+        // Eksik shard'lar peer'lardan getirilirken replikasyonun kullandığı
+        // taşımanın aynısı kullanılsın: TLS/QUIC yapılandırıldıysa bu çağrılar
+        // da şifreli gider. Bağlanmazsa parça getirme tamamen devre dışı kalır.
+        let api_state = api_state.with_wire_transport(transport);
 
         // JWT secret: config'de varsa kullan, yoksa otomatik üret.
         let jwt_secret = if let Some(secret) = self.ctx.config().jwt_secret.clone() {
