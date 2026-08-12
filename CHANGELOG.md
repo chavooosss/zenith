@@ -100,7 +100,7 @@ Zenith Grid OS'un ilk sürüm etiketi. (Depo bu tarihte henüz halka açık değ
 - Dead node cleanup (2 dakika sonra stale entries silinir)
 
 #### Görev Yürütme (Task Execution)
-- 20+ built-in function (ping, echo, sha256, upcase, calc, sysinfo, vb.)
+- 18 built-in function (ping, echo, sha256, upcase, calc, sysinfo, vb.) + exec (varsayılan kapalı)
 - Custom function registration at runtime
 - Pipeline execution (chained, max 10 steps)
 - WASM sandbox via wasmtime (cranelift JIT, epoch interruption, 64MB memory cap)

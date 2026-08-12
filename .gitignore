@@ -48,6 +48,7 @@ zenith_token
 # (data_dir varsayılanı çalışma dizinine göredir).
 crates/*/data/
 enterprise/*/data/
+config/data/
 
 # Personal notes (not for repo)
 discovery-kit.md
