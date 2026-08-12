@@ -58,9 +58,9 @@ Sistem 13 modülden oluşur. Katmanlar:
    │ zenith-core │ zenith-security │ zenith-storage │
    │  tip/olay   │  anahtar/mTLS   │  parça, RS     │
    ├─────────────┴─────────────────┴────────────────┤
-   │                 zenith-infra                    │
-   │              yapılandırma, günlük               │
-   └─────────────────────────────────────────────────┘
+   │                 zenith-infra                   │
+   │              yapılandırma, günlük              │
+   └────────────────────────────────────────────────┘
 ```
 
 ### 3.1 Consensus (zenith-consensus)
