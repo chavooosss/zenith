@@ -129,8 +129,10 @@ jobs:
     name: Killer Demo (E2E)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # E2E ağır — sadece main'e push'ta koş, her PR'da değil.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Projenin ana iddiası ("cihaz ölse bile dosya geri gelir") burada
+    # doğrulanıyor. Sadece main'e push'ta koşarsa, bozuk bir PR ancak
+    # merge edildikten SONRA yakalanır. Bu yüzden PR'larda da koşuyor.
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     steps:
       - uses: actions/checkout@v4
 
@@ -151,8 +153,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [test, clippy]
-    # E2E cluster testi ağır — sadece main'e push'ta koş.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Gerçek 3 düğümlü cluster testi; killer-demo ile aynı gerekçeyle
+    # PR'larda da koşuyor (develop push'larında değil — orada gereksiz).
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     steps:
       - uses: actions/checkout@v4
 
