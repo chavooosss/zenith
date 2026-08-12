@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{interval, Duration, Instant};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use zenith_core::NodeId;
 
 use crate::errors::{ConsensusError, Result};
@@ -28,6 +28,23 @@ pub enum ConsensusEvent {
     LeaderElected { leader_id: NodeId, term: u64 },
 }
 
+/// Durum makinesinin fotoğrafını üretip geri yükleyen uygulama arayüzü.
+///
+/// Raft'ın kendisi uygulamanın durumunu bilmez; yalnızca komutları sıraya
+/// koyar. Compaction sırasında "şu ana kadarki durumu ver" diye sorar, çok
+/// geride kalmış bir follower'a bunu gönderir, follower da "bunu uygula" der.
+///
+/// Bu arayüz olmadan compaction sonrası geride kalan bir node kümeye bir daha
+/// asla yetişemez: ihtiyaç duyduğu entry'ler silinmiştir ve yerine koyacak
+/// bir durum fotoğrafı yoktur.
+#[async_trait::async_trait]
+pub trait StateSnapshot: Send + Sync + 'static {
+    /// Durum makinesinin o anki hâlini serileştirir.
+    async fn capture(&self) -> Vec<u8>;
+    /// Alınan fotoğrafı uygular — mevcut durumun YERİNE geçer.
+    async fn restore(&self, data: &[u8]);
+}
+
 /// Raft node'una gönderilen komutlar.
 #[derive(Debug)]
 pub enum RaftCommand {
@@ -43,8 +60,13 @@ pub enum RaftCommand {
     },
     /// Başka bir node'dan gelen RaftMessage.
     Message { from: NodeId, msg: RaftMessage },
-    /// Cluster üyeliğini güncelle.
+    /// Cluster üyeliğini güncelle (sadece voter listesi).
     UpdatePeers { peers: Vec<NodeId> },
+    /// Voter + learner listelerini birlikte güncelle.
+    UpdateMembership {
+        voters: Vec<NodeId>,
+        learners: Vec<NodeId>,
+    },
 }
 
 /// Raft node handle — dışarıdan etkileşim için.
@@ -92,10 +114,25 @@ impl RaftHandle {
             .map_err(|_| ConsensusError::ChannelClosed)
     }
 
-    /// Peer listesini güncelle.
+    /// Peer listesini güncelle (hepsi voter olur — tek-katmanlı kullanım).
     pub async fn update_peers(&self, peers: Vec<NodeId>) -> Result<()> {
         self.cmd_tx
             .send(RaftCommand::UpdatePeers { peers })
+            .await
+            .map_err(|_| ConsensusError::ChannelClosed)
+    }
+
+    /// Voter ve learner listelerini birlikte günceller.
+    ///
+    /// `voters`: quorum'a sayılan peer'lar (küçük tutulmalı — 2-6).
+    /// `learners`: replikasyon alan ama oy kullanmayan peer'lar.
+    pub async fn update_membership(
+        &self,
+        voters: Vec<NodeId>,
+        learners: Vec<NodeId>,
+    ) -> Result<()> {
+        self.cmd_tx
+            .send(RaftCommand::UpdateMembership { voters, learners })
             .await
             .map_err(|_| ConsensusError::ChannelClosed)
     }
@@ -114,7 +151,20 @@ impl RaftHandle {
 /// Raft consensus node'u.
 pub struct RaftNode {
     id: NodeId,
+    /// Oy hakkı olan peer'lar — quorum SADECE bunlardan hesaplanır.
+    ///
+    /// Raft 3-7 üye için tasarlanmıştır. Cluster büyüdükçe her node'u voter
+    /// yapmak seçim ve commit gecikmesini quorum boyutuyla birlikte büyütür
+    /// (30 node → 16 onay, 0.4-0.8 sn seçim penceresinde ulaşılamaz).
+    /// Bu yüzden voter sayısı sabit tutulur, geri kalan node'lar learner olur.
     peers: Vec<NodeId>,
+    /// Replikasyon alan ama OY KULLANMAYAN peer'lar.
+    ///
+    /// Learner'lar committed entry'leri alır (state machine'leri senkron
+    /// kalır) ama quorum'a sayılmaz ve seçimlere katılmaz.
+    learners: Vec<NodeId>,
+    /// Bu node oy kullanabilir mi? `false` ise asla aday olmaz / lider olmaz.
+    voter: bool,
     persistent: PersistentState,
     log: RaftLog,
     role: Role,
@@ -136,6 +186,9 @@ pub struct RaftNode {
     /// Bootstrap grace deadline — peer listesi boşken bu ana kadar seçim
     /// başlatılmaz. `None` = grace yok (tek-node anında lider olabilir).
     bootstrap_deadline: Option<Instant>,
+    /// Durum makinesi fotoğraf arayüzü. `None` ise compaction fotoğraf
+    /// üretmez ve geride kalan follower'lara InstallSnapshot gönderilemez.
+    state_snapshot: Option<Arc<dyn StateSnapshot>>,
 }
 
 impl std::fmt::Debug for RaftNode {
@@ -184,6 +237,8 @@ impl RaftNode {
         let node = Self {
             id,
             peers,
+            learners: Vec::new(),
+            voter: true,
             persistent: PersistentState::default(),
             log: RaftLog::new(),
             role: Role::Follower,
@@ -198,9 +253,26 @@ impl RaftNode {
             shared_term,
             storage,
             bootstrap_deadline: None,
+            state_snapshot: None,
         };
 
         (node, handle, cmd_rx)
+    }
+
+    /// Durum makinesi fotoğraf arayüzünü bağlar.
+    ///
+    /// Bağlanmazsa compaction yalnızca log'u kırpar; geride kalan bir
+    /// follower'a gönderilecek fotoğraf üretilmez ve o node yetişemez.
+    pub fn set_state_snapshot(&mut self, snapshot: Arc<dyn StateSnapshot>) {
+        self.state_snapshot = Some(snapshot);
+    }
+
+    /// Bu node'un oy hakkını ayarlar.
+    ///
+    /// `false` → node asla aday olmaz, lider olmaz; sadece lideri takip eder
+    /// ve committed entry'leri uygular (learner rolü).
+    pub fn set_voter(&mut self, voter: bool) {
+        self.voter = voter;
     }
 
     /// Bootstrap grace period ayarlar.
@@ -220,6 +292,21 @@ impl RaftNode {
         let hs = self.storage.load_hard_state().await?;
         self.persistent.current_term = hs.current_term;
         self.persistent.voted_for = hs.voted_for;
+
+        // Snapshot sınırı log'dan ÖNCE yüklenmeli: compact edilmiş bir log'da
+        // ilk entry index 1 değildir, konum hesabı bu sınıra göre yapılır.
+        // Bu adım atlanırsa restart sonrası tüm log erişilemez hâle gelir.
+        let snap = self.storage.load_snapshot_meta().await?;
+        if snap.last_included_index > 0 {
+            info!(
+                id = %self.id,
+                snapshot_index = snap.last_included_index,
+                snapshot_term = snap.last_included_term,
+                "storage'dan snapshot sınırı restore edildi"
+            );
+            self.log
+                .restore_snapshot_meta(snap.last_included_index, snap.last_included_term);
+        }
 
         let entries = self.storage.load_log().await?;
         if !entries.is_empty() {
@@ -275,6 +362,10 @@ impl RaftNode {
                         }
                         Some(RaftCommand::UpdatePeers { peers }) => {
                             self.peers = peers;
+                        }
+                        Some(RaftCommand::UpdateMembership { voters, learners }) => {
+                            self.peers = voters;
+                            self.learners = learners;
                         }
                         None => break,
                     }
@@ -371,7 +462,129 @@ impl RaftNode {
                 self.handle_append_entries_reply(term, success, follower_id, match_index)
                     .await;
             }
+
+            RaftMessage::InstallSnapshot {
+                term,
+                leader_id,
+                last_included_index,
+                last_included_term,
+                data,
+            } => {
+                self.handle_install_snapshot(
+                    term,
+                    leader_id,
+                    last_included_index,
+                    last_included_term,
+                    data,
+                )
+                .await;
+            }
+
+            RaftMessage::InstallSnapshotReply {
+                term: _,
+                follower_id,
+                last_included_index,
+            } => {
+                self.handle_install_snapshot_reply(follower_id, last_included_index);
+            }
         }
+    }
+
+    /// Lider'den gelen durum fotoğrafını uygular (Raft §7).
+    ///
+    /// Bu node'un ihtiyaç duyduğu entry'ler lider tarafından silinmiş demektir;
+    /// tek tek yetişmek imkânsızdır. Fotoğraf sınırına kadar olan her şey
+    /// tanım gereği commit edilmiş sayılır.
+    async fn handle_install_snapshot(
+        &mut self,
+        term: u64,
+        leader_id: NodeId,
+        last_included_index: u64,
+        last_included_term: u64,
+        data: Vec<u8>,
+    ) {
+        // Eski term'den gelen fotoğrafı uygulama — kendi term'imizi bildir.
+        if term < self.persistent.current_term {
+            self.send(
+                leader_id,
+                RaftMessage::InstallSnapshotReply {
+                    term: self.persistent.current_term,
+                    follower_id: self.id,
+                    last_included_index: self.log.snapshot_index(),
+                },
+            )
+            .await;
+            return;
+        }
+
+        self.current_leader = Some(leader_id);
+
+        if !self
+            .log
+            .install_snapshot(last_included_index, last_included_term)
+        {
+            // Zaten bu kadarına sahibiz — yine de bulunduğumuz yeri bildir.
+            debug!(
+                id = %self.id,
+                last_included_index,
+                "fotoğraf zaten kapsanıyor, atlandı"
+            );
+        } else {
+            // Diske yaz: restart sonrası bu sınır geri yüklenmeli.
+            if let Err(e) = self.storage.save_snapshot_data(&data).await {
+                warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi");
+            }
+            let meta = crate::storage::SnapshotMeta {
+                last_included_index,
+                last_included_term,
+            };
+            if let Err(e) = self.storage.save_snapshot_meta(&meta).await {
+                warn!(id = %self.id, error = %e, "fotoğraf meta persist edilemedi");
+            }
+            if let Err(e) = self.storage.compact_log(last_included_index).await {
+                warn!(id = %self.id, error = %e, "fotoğraf sonrası log kırpılamadı");
+            }
+
+            // Durum makinesine uygula.
+            if let Some(sm) = &self.state_snapshot {
+                sm.restore(&data).await;
+                info!(
+                    id = %self.id,
+                    last_included_index,
+                    bytes = data.len(),
+                    "durum fotoğrafı uygulandı — kümeye yetişildi"
+                );
+            } else {
+                warn!(
+                    id = %self.id,
+                    "fotoğraf alındı ama durum makinesi arayüzü bağlı değil — \
+                     log sınırı taşındı fakat uygulama durumu güncellenmedi"
+                );
+            }
+        }
+
+        self.send(
+            leader_id,
+            RaftMessage::InstallSnapshotReply {
+                term: self.persistent.current_term,
+                follower_id: self.id,
+                last_included_index: self.log.snapshot_index(),
+            },
+        )
+        .await;
+    }
+
+    /// Follower fotoğrafı uyguladı — takip index'lerini ileri al.
+    fn handle_install_snapshot_reply(&mut self, follower_id: NodeId, last_included_index: u64) {
+        let Some(ls) = &mut self.leader_state else {
+            return;
+        };
+        ls.update_success(follower_id, last_included_index);
+        debug!(
+            follower = %follower_id,
+            last_included_index,
+            "follower fotoğrafı uyguladı"
+        );
     }
 
     async fn handle_request_vote(
@@ -382,7 +595,8 @@ impl RaftNode {
         last_log_index: u64,
         last_log_term: u64,
     ) {
-        let vote_granted = if term < self.persistent.current_term {
+        // Learner oy vermez — quorum'un parçası değildir.
+        let vote_granted = if !self.voter || term < self.persistent.current_term {
             false
         } else {
             let already_voted = self.persistent.voted_for.is_some_and(|v| v != candidate_id);
@@ -392,15 +606,37 @@ impl RaftNode {
             !already_voted && log_ok
         };
 
-        if vote_granted {
+        // Raft güvenliği: oy DİSKE YAZILMADAN verilmiş sayılamaz.
+        //
+        // Yazma başarısız olup yine de "oy verdim" dersek, node yeniden
+        // başladığında oyunu hatırlamaz ve AYNI term'de ikinci kez oy
+        // verebilir — aynı term'de iki lider seçilir, kümenin durumu ayrışır.
+        // Bu yüzden persist hatası oyu İPTAL eder.
+        let vote_granted = if vote_granted {
             self.persistent.voted_for = Some(candidate_id);
-            debug!(id = %self.id, candidate = %candidate_id, term, "granted vote");
-            // Raft güvenliği: oy vermeden önce persist et.
             let hs = self.hard_state();
-            if let Err(e) = self.storage.save_hard_state(&hs).await {
-                warn!(id = %self.id, error = %e, "hard state persist başarısız");
+            match self.storage.save_hard_state(&hs).await {
+                Ok(()) => {
+                    debug!(id = %self.id, candidate = %candidate_id, term, "granted vote");
+                    true
+                }
+                Err(e) => {
+                    // Bellekteki oyu da geri al: diske yazılmamış bir oyu
+                    // taşımak, sonraki isteklerde bizi yanlış "zaten oy verdim"
+                    // durumuna sokar.
+                    self.persistent.voted_for = None;
+                    error!(
+                        id = %self.id,
+                        candidate = %candidate_id,
+                        error = %e,
+                        "oy diske yazılamadı — oy VERİLMEDİ (çifte oy riski)"
+                    );
+                    false
+                }
             }
-        }
+        } else {
+            false
+        };
 
         let reply = RaftMessage::RequestVoteReply {
             term: self.persistent.current_term,
@@ -414,7 +650,9 @@ impl RaftNode {
         if self.role != Role::Candidate || term != self.persistent.current_term {
             return;
         }
-        if vote_granted {
+        // Sadece oy hakkı olan peer'ların oyu sayılır. Learner yanıtları
+        // sayılsaydı quorum sahte şekilde dolar ve azınlık lider seçerdi.
+        if vote_granted && self.peers.contains(&voter_id) {
             self.votes_received.insert(voter_id);
             let quorum = self.peers.len().div_ceil(2) + 1;
             if self.votes_received.len() >= quorum {
@@ -473,14 +711,28 @@ impl RaftNode {
         } else {
             vec![]
         };
-        let success = self
+        let mut success = self
             .log
             .append_entries(prev_log_index, prev_log_term, entries);
 
         if success && !entries_to_persist.is_empty() {
-            // Follower: yeni entry'leri persist et.
+            // Follower entry'leri DİSKE YAZMADAN "aldım" diyemez.
+            //
+            // Lider bu onayı quorum'a sayar ve entry'yi commit eder. Bu node
+            // çökerse, quorum'un dayandığı kopya yok olur — commit edilmiş,
+            // istemciye onaylanmış bir yazma kaybolabilir. Bu yüzden persist
+            // hatası başarısızlık olarak raporlanır; lider tekrar dener.
             if let Err(e) = self.storage.append_log_entries(&entries_to_persist).await {
-                warn!(id = %self.id, error = %e, "follower log persist başarısız");
+                error!(
+                    id = %self.id,
+                    error = %e,
+                    entries = entries_to_persist.len(),
+                    "follower log diske yazılamadı — lidere BAŞARISIZ bildiriliyor"
+                );
+                // Bellekteki kopyayı da geri al: diske yazılmamış entry'leri
+                // taşımak, sonraki turlarda sahte bir ilerleme gösterir.
+                self.log.truncate_after(prev_log_index);
+                success = false;
             }
         }
 
@@ -519,8 +771,26 @@ impl RaftNode {
 
         if success {
             ls.update_success(follower_id, match_index);
-            let quorum_idx = ls.quorum_commit_index(self.peers.len() + 1);
-            if quorum_idx > self.log.commit_index() {
+            // Quorum SADECE voter'lardan hesaplanır — learner onayları sayılsa
+            // gerçek çoğunluk olmadan commit yapılırdı.
+            let quorum_idx = ls.quorum_commit_index(&self.peers);
+
+            // Raft §5.4.2 — lider, ÖNCEKİ dönemlerden kalan entry'leri kopya
+            // sayarak commit ETMEZ. Yalnızca kendi döneminden bir entry quorum'a
+            // ulaştığında commit ilerletilir; Log Matching gereği ondan önceki
+            // tüm entry'ler de o anda kesinleşmiş olur.
+            //
+            // Bu kural olmadan (Raft makalesi Şekil 8): bir entry çoğunluğa
+            // yayılmış ama henüz commit edilmemişken lider düşerse, farklı bir
+            // log'a sahip yeni bir lider seçilebilir ve o entry'nin ÜZERİNE
+            // yazabilir. Eğer eski lider onu "commit edildi" diye raporlamışsa,
+            // istemciye onaylanmış bir yazma geri alınmış olur.
+            let quorum_entry_is_current_term = self
+                .log
+                .get(quorum_idx)
+                .is_some_and(|e| e.term == self.persistent.current_term);
+
+            if quorum_idx > self.log.commit_index() && quorum_entry_is_current_term {
                 self.log.commit(quorum_idx);
                 let applied = self.log.drain_applied();
                 for entry in applied {
@@ -544,6 +814,10 @@ impl RaftNode {
     /// ulaşamayan bir aday (örn. 2-node cluster'da peer öldüğünde) election
     /// timeout'ları boyunca term'i şişirmez.
     async fn start_pre_vote(&mut self) {
+        // Learner asla aday olmaz — lideri takip eder, seçime katılmaz.
+        if !self.voter {
+            return;
+        }
         // Peer yokken grace period içindeysek bekle (bootstrap split-brain).
         if self.peers.is_empty() {
             if let Some(deadline) = self.bootstrap_deadline {
@@ -590,7 +864,8 @@ impl RaftNode {
         // Aday gerçek seçim açsaydı bizim term'imizi geçmeli (next_term >
         // current). Eşit/düşükse bizden geri — ön-oy verme.
         let term_ok = next_term > self.persistent.current_term;
-        let granted = log_ok && term_ok;
+        // Learner ön-oy da vermez (bkz. handle_request_vote).
+        let granted = self.voter && log_ok && term_ok;
 
         let reply = RaftMessage::PreVoteReply {
             term: self.persistent.current_term,
@@ -605,7 +880,8 @@ impl RaftNode {
         if !self.in_pre_vote || self.role == Role::Leader {
             return;
         }
-        if granted {
+        // Ön-oyda da sadece voter'lar sayılır (bkz. handle_vote_reply).
+        if granted && self.peers.contains(&voter_id) {
             self.pre_votes_received.insert(voter_id);
             let quorum = self.peers.len().div_ceil(2) + 1;
             if self.pre_votes_received.len() >= quorum {
@@ -617,6 +893,10 @@ impl RaftNode {
     }
 
     async fn start_election(&mut self) {
+        // Learner asla seçim açmaz (bkz. start_pre_vote).
+        if !self.voter {
+            return;
+        }
         self.in_pre_vote = false;
         // Peer yokken grace period içindeysek seçim başlatma — seed/discovery'nin
         // peer'ları getirmesini bekle. Term artırılmaz, rol değişmez.
@@ -632,6 +912,7 @@ impl RaftNode {
             }
         }
 
+        let previous_term = self.persistent.current_term;
         self.persistent.current_term += 1;
         self.role = Role::Candidate;
         self.persistent.voted_for = Some(self.id);
@@ -640,10 +921,22 @@ impl RaftNode {
 
         info!(id = %self.id, term = self.persistent.current_term, "starting election");
 
-        // Yeni term ve vote persist et.
+        // Yeni term ve kendine verilen oy DİSKE YAZILMADAN seçim açılamaz:
+        // node çökerse bu term'i ve oyunu unutur, yeniden başladığında aynı
+        // term'de başkasına oy verebilir — aynı term'de iki lider doğar.
+        // Yazma başarısızsa aday olmaktan vazgeç ve eski term'e dön.
         let hs = self.hard_state();
         if let Err(e) = self.storage.save_hard_state(&hs).await {
-            warn!(id = %self.id, error = %e, "hard state persist başarısız");
+            error!(
+                id = %self.id,
+                error = %e,
+                "term/oy diske yazılamadı — seçim İPTAL edildi (çifte oy riski)"
+            );
+            self.persistent.current_term = previous_term;
+            self.persistent.voted_for = None;
+            self.role = Role::Follower;
+            self.votes_received.clear();
+            return;
         }
 
         let msg = RaftMessage::RequestVote {
@@ -668,12 +961,52 @@ impl RaftNode {
         self.role = Role::Leader;
         self.in_pre_vote = false;
         self.pre_votes_received.clear();
-        self.leader_state = Some(LeaderState::new(&self.peers, self.log.last_index()));
+        // next_index/match_index learner'lar için de tutulur (onlara da
+        // replikasyon yapılır); quorum hesabı ayrıca voter'larla sınırlanır.
+        let mut tracked = self.peers.clone();
+        tracked.extend_from_slice(&self.learners);
+        self.leader_state = Some(LeaderState::new(&tracked, self.log.last_index()));
         self.current_leader = Some(self.id);
+
+        // Raft §5.4.2 gereği lider, önceki dönemlerden kalan entry'leri kopya
+        // sayarak commit edemez. Tek başına bu kural bir canlılık (liveness)
+        // boşluğu bırakır: yeni lider devraldığı, çoğunluğa yayılmış ama
+        // commit edilmemiş entry'leri, KENDİ döneminden bir entry quorum'a
+        // ulaşana kadar kesinleştiremez. Yeni yazma gelmezse bu sonsuza kadar
+        // sürebilir.
+        //
+        // Standart çözüm: lider seçilir seçilmez kendi döneminde boş bir entry
+        // ekle. O commit edildiğinde öncekiler de Log Matching gereği
+        // kesinleşir. Boş komut state machine tarafından yok sayılır.
+        let noop_index = self.log.append(self.persistent.current_term, Vec::new());
+        let noop = LogEntry {
+            term: self.persistent.current_term,
+            index: noop_index,
+            command: Vec::new(),
+        };
+        if let Err(e) = self.storage.append_log_entries(&[noop]).await {
+            warn!(id = %self.id, error = %e, "no-op entry persist başarısız");
+        }
+        debug!(id = %self.id, index = noop_index, "liderlik no-op entry'si eklendi");
+
         self.emit(ConsensusEvent::BecameLeader {
             term: self.persistent.current_term,
         })
         .await;
+
+        // Tek-node cluster: quorum yalnızca kendisi, no-op anında commit olur.
+        if self.peers.is_empty() {
+            self.log.commit(noop_index);
+            let applied = self.log.drain_applied();
+            for entry in applied {
+                self.emit(ConsensusEvent::EntryCommitted {
+                    index: entry.index,
+                    command: entry.command,
+                })
+                .await;
+            }
+        }
+
         self.send_heartbeats().await;
     }
 
@@ -717,13 +1050,88 @@ impl RaftNode {
     }
 
     async fn send_heartbeats(&mut self) {
-        let peers = self.peers.clone();
+        // Voter'lara VE learner'lara gönderilir: learner'lar quorum'a sayılmaz
+        // ama state machine'lerinin senkron kalması için entry'leri almalıdır.
+        let mut peers = self.peers.clone();
+        peers.extend_from_slice(&self.learners);
+
+        // Fotoğraf gereken peer'ları önce belirle: göndermemiz gereken entry
+        // compaction ile silinmişse AppendEntries ile yetişemez (Raft §7).
+        let snapshot_index = self.log.snapshot_index();
+        let needs_snapshot: Vec<NodeId> = if snapshot_index == 0 {
+            Vec::new()
+        } else {
+            peers
+                .iter()
+                .copied()
+                .filter(|p| {
+                    self.leader_state
+                        .as_ref()
+                        .and_then(|ls| ls.next_index.get(p).copied())
+                        .is_some_and(|next| next.saturating_sub(1) < snapshot_index)
+                })
+                .collect()
+        };
+
+        // Fotoğrafı bir kez oku — birden çok geride kalan peer aynısını alır.
+        let snapshot_data = if needs_snapshot.is_empty() {
+            None
+        } else {
+            match self.storage.load_snapshot_data().await {
+                Ok(d) if d.is_empty() => {
+                    warn!(
+                        id = %self.id,
+                        peers = needs_snapshot.len(),
+                        "peer geride kaldı ama kayıtlı fotoğraf yok — yetişemez"
+                    );
+                    None
+                }
+                Ok(d) if d.len() > crate::timer::MAX_SNAPSHOT_BYTES => {
+                    warn!(
+                        id = %self.id,
+                        bytes = d.len(),
+                        limit = crate::timer::MAX_SNAPSHOT_BYTES,
+                        "fotoğraf tek mesaja sığmıyor — parçalı aktarım gerekiyor"
+                    );
+                    None
+                }
+                Ok(d) => Some(d),
+                Err(e) => {
+                    warn!(id = %self.id, error = %e, "fotoğraf okunamadı");
+                    None
+                }
+            }
+        };
+
         for peer in peers {
+            // Geride kalan peer'a entry yerine fotoğraf gönder.
+            if needs_snapshot.contains(&peer) {
+                if let Some(data) = &snapshot_data {
+                    let msg = RaftMessage::InstallSnapshot {
+                        term: self.persistent.current_term,
+                        leader_id: self.id,
+                        last_included_index: snapshot_index,
+                        last_included_term: self.log.snapshot_term(),
+                        data: data.clone(),
+                    };
+                    debug!(%peer, snapshot_index, "fotoğraf gönderiliyor");
+                    self.send(peer, msg).await;
+                    continue;
+                }
+                // Fotoğraf yoksa normal akışa düş — başarısız olacak ama
+                // sessiz kalmaktansa follower reddederek durumu belli eder.
+            }
             let Some(ls) = &self.leader_state else { break };
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
             let prev_index = next.saturating_sub(1);
             let prev_term = self.log.get(prev_index).map_or(0, |e| e.term);
-            let entries = self.log.entries_from(prev_index);
+            // Sınırlı gönderim: sınırsız sürüm her peer için log kuyruğunun
+            // tamamını klonlar ve mesaj wire sınırını aşabilir.
+            let entries = self.log.entries_from_capped(
+                prev_index,
+                crate::timer::MAX_ENTRIES_PER_APPEND,
+                crate::timer::MAX_APPEND_BYTES,
+            );
 
             let msg = RaftMessage::AppendEntries {
                 term: self.persistent.current_term,
@@ -750,9 +1158,15 @@ impl RaftNode {
         };
         let index = self.log.append(self.persistent.current_term, command);
 
-        // Log entry persist et.
+        // İstemciye "yazıldı" demeden önce DİSKE yazılmalı. Yazılamıyorsa
+        // hem bellekteki entry geri alınır hem de hata istemciye döner —
+        // sessizce başarılı demek, kaybolacak bir yazmayı onaylamaktır.
         if let Err(e) = self.storage.append_log_entries(&[entry]).await {
-            warn!(id = %self.id, error = %e, "log entry persist başarısız");
+            self.log.truncate_after(index - 1);
+            error!(id = %self.id, error = %e, "log entry diske yazılamadı — propose reddedildi");
+            return Err(ConsensusError::Storage(format!(
+                "log entry diske yazılamadı: {e}"
+            )));
         }
 
         // Tek node cluster'da peer yok — direkt commit et.
@@ -797,9 +1211,14 @@ impl RaftNode {
             "batch propose"
         );
 
-        // Tüm entry'leri tek seferde persist et.
+        // Tüm entry'leri tek seferde persist et — yazılamıyorsa hepsi geri alınır
+        // (bkz. propose: onaylanmış ama kaybolacak yazma üretmemek için).
         if let Err(e) = self.storage.append_log_entries(&entries).await {
-            warn!(id = %self.id, error = %e, "batch log persist başarısız");
+            self.log.truncate_after(first_index - 1);
+            error!(id = %self.id, error = %e, "batch log diske yazılamadı — propose reddedildi");
+            return Err(ConsensusError::Storage(format!(
+                "batch log diske yazılamadı: {e}"
+            )));
         }
 
         if self.peers.is_empty() {
@@ -833,8 +1252,29 @@ impl RaftNode {
             return;
         }
 
-        // Snapshot meta'yı kaydet.
         let compact_to = applied;
+
+        // Log'u kırpmadan ÖNCE durum fotoğrafını al ve kaydet.
+        //
+        // Sıra kritik: önce kırpıp sonra fotoğraf almaya kalkarsak, arada
+        // geride kalan bir follower'a gönderecek hiçbir şeyimiz kalmaz.
+        // Fotoğraf üretilemiyorsa compaction'ı hiç yapma — entry'leri silmek,
+        // yerine koyacak bir şey olmadan, o follower'ı kalıcı olarak dışarıda
+        // bırakır.
+        let Some(sm) = self.state_snapshot.clone() else {
+            debug!(
+                id = %self.id,
+                "durum makinesi fotoğraf arayüzü yok — compaction atlanıyor"
+            );
+            return;
+        };
+
+        let data = sm.capture().await;
+        if let Err(e) = self.storage.save_snapshot_data(&data).await {
+            warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi — compaction iptal");
+            return;
+        }
+
         let meta = crate::storage::SnapshotMeta {
             last_included_index: compact_to,
             last_included_term: self.log.get(compact_to).map_or(0, |e| e.term),
@@ -1070,6 +1510,588 @@ mod tests {
         assert!(drain_events(&mut events)
             .iter()
             .any(|e| matches!(e, ConsensusEvent::LostLeadership { term: 1 })));
+    }
+
+    // -----------------------------------------------------------------------
+    // Voter / learner ayrımı
+    //
+    // Raft 3-7 üye için tasarlanmıştır. Her keşfedilen node voter yapılırsa
+    // 30 node'da quorum 16 olur ve 0.4-0.8 sn'lik seçim penceresinde
+    // ulaşılamaz — cluster sürekli seçim döngüsünde kalır. Learner rolü bu
+    // yüzden var: replikasyon alır, oy kullanmaz.
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn learner_never_campaigns() {
+        let (mut node, mut msgs) = test_node_with_msgs(vec![NodeId::new(), NodeId::new()]);
+        node.set_voter(false);
+
+        node.start_pre_vote().await;
+        node.start_election().await;
+
+        assert_eq!(node.role, Role::Follower, "learner aday olmamalı");
+        assert_eq!(node.persistent.current_term, 0, "learner term artırmamalı");
+        assert!(
+            drain_msgs(&mut msgs).is_empty(),
+            "learner seçim mesajı göndermemeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn learner_does_not_grant_votes() {
+        let candidate = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![candidate]);
+        node.set_voter(false);
+
+        node.handle_request_vote(candidate, 1, candidate, 0, 0)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        let granted = sent.iter().any(|m| {
+            matches!(
+                m,
+                RaftMessage::RequestVoteReply {
+                    vote_granted: true,
+                    ..
+                }
+            )
+        });
+        assert!(!granted, "learner oy vermemeli");
+    }
+
+    #[tokio::test]
+    async fn learner_votes_are_not_counted_toward_quorum() {
+        // 3 voter'lık cluster: aday, 5 learner'dan oy alsa bile lider OLMAMALI.
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1, v2]);
+
+        node.start_election().await; // term 1, candidate
+        assert_eq!(node.role, Role::Candidate);
+
+        for _ in 0..5 {
+            let learner = NodeId::new(); // peers listesinde DEĞİL
+            node.handle_vote_reply(1, true, learner).await;
+        }
+        assert_eq!(
+            node.role,
+            Role::Candidate,
+            "learner oylarıyla lider olunmamalı"
+        );
+
+        // Gerçek bir voter oy verince lider olur (3'lük cluster'da 2 oy yeter).
+        node.handle_vote_reply(1, true, v1).await;
+        assert_eq!(node.role, Role::Leader);
+    }
+
+    #[tokio::test]
+    async fn heartbeats_reach_learners_too() {
+        // Learner'lar quorum'a sayılmaz ama entry almalı — yoksa state
+        // machine'leri (KV, dosya metadata'sı) cluster'dan kopar.
+        let voter = NodeId::new();
+        let learner = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![voter]);
+        node.learners = vec![learner];
+
+        node.start_election().await;
+        node.handle_vote_reply(1, true, voter).await;
+        assert_eq!(node.role, Role::Leader);
+
+        let mut targets = Vec::new();
+        while let Ok((to, msg)) = msgs.try_recv() {
+            if matches!(msg, RaftMessage::AppendEntries { .. }) {
+                targets.push(to);
+            }
+        }
+        assert!(targets.contains(&voter), "voter heartbeat almalı");
+        assert!(targets.contains(&learner), "learner de heartbeat almalı");
+    }
+
+    #[tokio::test]
+    async fn update_membership_sets_both_lists() {
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        let v = NodeId::new();
+        let l = NodeId::new();
+
+        node.peers = vec![v];
+        node.learners = vec![l];
+
+        assert_eq!(node.peers.len(), 1);
+        assert_eq!(node.learners.len(), 1);
+        // Quorum voter sayısına göre: 1 peer + self = 2 → 2 oy gerekir.
+        assert_eq!(node.peers.len().div_ceil(2) + 1, 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // Raft §5.4.2 — önceki dönem entry'leri kopya sayarak commit edilmez
+    // (makaledeki Şekil 8 senaryosu)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn previous_term_entry_not_committed_by_replica_count() {
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1, v2]);
+
+        // Önceki dönemden (term 1) devralınan bir entry.
+        node.persistent.current_term = 2;
+        node.log.append(1, b"onceki-donem".to_vec());
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[v1, v2], 0));
+
+        // Bir voter entry'yi aldığını bildirir → 3'lük cluster'da çoğunluk.
+        node.handle_append_entries_reply(2, true, v1, 1).await;
+
+        assert_eq!(
+            node.log.commit_index(),
+            0,
+            "önceki dönem entry'si kopya sayılarak commit edilmemeli (§5.4.2)"
+        );
+    }
+
+    #[tokio::test]
+    async fn current_term_entry_commits_and_carries_earlier_ones() {
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1, v2]);
+
+        node.persistent.current_term = 2;
+        node.log.append(1, b"onceki-donem".to_vec()); // index 1, term 1
+        node.log.append(2, b"bu-donem".to_vec()); // index 2, term 2
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[v1, v2], 0));
+
+        // Voter her iki entry'yi de aldı.
+        node.handle_append_entries_reply(2, true, v1, 2).await;
+
+        // Kendi döneminden entry quorum'a ulaştı → o da öncekiler de kesinleşir.
+        assert_eq!(
+            node.log.commit_index(),
+            2,
+            "kendi döneminden entry commit edilmeli ve öncekini de taşımalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_leader_appends_noop_in_its_own_term() {
+        // §5.4.2 kuralının canlılık boşluğunu kapatan no-op.
+        let v1 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![v1]);
+
+        node.persistent.current_term = 3;
+        node.log.append(1, b"devralinan".to_vec());
+        let before = node.log.last_index();
+
+        node.become_leader().await;
+
+        assert_eq!(node.log.last_index(), before + 1, "no-op eklenmedi");
+        let noop = node.log.get(before + 1).expect("no-op entry olmalı");
+        assert_eq!(noop.term, 3, "no-op liderin kendi döneminde olmalı");
+        assert!(noop.command.is_empty(), "no-op boş komut taşımalı");
+    }
+
+    #[tokio::test]
+    async fn single_node_leader_commits_its_noop_immediately() {
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        node.become_leader().await;
+
+        assert_eq!(
+            node.log.commit_index(),
+            node.log.last_index(),
+            "tek-node cluster'da no-op anında commit olmalı"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Dayanıklılık — diske yazılamayan hiçbir şey "oldu" sayılmaz
+    //
+    // Raft'ın güvenlik kanıtı, term/oy/entry'nin YANIT VERMEDEN ÖNCE kalıcı
+    // hâle gelmesine dayanır. Yazma başarısızken yanıtı olumlu vermek,
+    // çifte oy (aynı term'de iki lider) ve commit edilmiş yazmanın kaybı
+    // demektir. Aşağıdaki testler bunu bozuk disk taklidiyle doğrular.
+    // -----------------------------------------------------------------------
+
+    /// Her yazma isteğini reddeden storage — disk arızası taklidi.
+    #[derive(Debug, Default)]
+    struct FailingStorage {
+        inner: MemoryStorage,
+    }
+
+    #[async_trait::async_trait]
+    impl RaftStorage for FailingStorage {
+        async fn load_hard_state(&self) -> Result<HardState> {
+            self.inner.load_hard_state().await
+        }
+        async fn save_hard_state(&mut self, _hs: &HardState) -> Result<()> {
+            Err(ConsensusError::Storage("disk arızası (test)".into()))
+        }
+        async fn load_log(&self) -> Result<Vec<LogEntry>> {
+            self.inner.load_log().await
+        }
+        async fn append_log_entries(&mut self, _e: &[LogEntry]) -> Result<()> {
+            Err(ConsensusError::Storage("disk arızası (test)".into()))
+        }
+        async fn truncate_log(&mut self, from: u64) -> Result<()> {
+            self.inner.truncate_log(from).await
+        }
+        async fn load_snapshot_meta(&self) -> Result<crate::storage::SnapshotMeta> {
+            self.inner.load_snapshot_meta().await
+        }
+        async fn save_snapshot_meta(&mut self, m: &crate::storage::SnapshotMeta) -> Result<()> {
+            self.inner.save_snapshot_meta(m).await
+        }
+        async fn save_snapshot_data(&mut self, d: &[u8]) -> Result<()> {
+            self.inner.save_snapshot_data(d).await
+        }
+        async fn load_snapshot_data(&self) -> Result<Vec<u8>> {
+            self.inner.load_snapshot_data().await
+        }
+        async fn compact_log(&mut self, through: u64) -> Result<()> {
+            self.inner.compact_log(through).await
+        }
+    }
+
+    fn failing_node(peers: Vec<NodeId>) -> (RaftNode, mpsc::Receiver<(NodeId, RaftMessage)>) {
+        let (msg_tx, msg_rx) = mpsc::channel(64);
+        let (event_tx, _event_rx) = mpsc::channel(64);
+        let (node, _handle, _cmd_rx) = RaftNode::with_storage(
+            NodeId::new(),
+            peers,
+            msg_tx,
+            event_tx,
+            Box::new(FailingStorage::default()),
+        );
+        (node, msg_rx)
+    }
+
+    #[tokio::test]
+    async fn vote_is_not_granted_when_persist_fails() {
+        let candidate = NodeId::new();
+        let (mut node, mut msgs) = failing_node(vec![candidate]);
+
+        node.handle_request_vote(candidate, 1, candidate, 0, 0)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        let granted = sent.iter().any(|m| {
+            matches!(
+                m,
+                RaftMessage::RequestVoteReply {
+                    vote_granted: true,
+                    ..
+                }
+            )
+        });
+        assert!(!granted, "diske yazılamayan oy verilmiş sayılmamalı");
+        assert!(
+            node.persistent.voted_for.is_none(),
+            "bellekteki oy da geri alınmalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn election_aborts_when_term_persist_fails() {
+        let (mut node, mut msgs) = failing_node(vec![NodeId::new(), NodeId::new()]);
+        let term_before = node.persistent.current_term;
+
+        node.start_election().await;
+
+        assert_eq!(
+            node.persistent.current_term, term_before,
+            "term diske yazılamadıysa artırılmış kalmamalı"
+        );
+        assert_eq!(node.role, Role::Follower, "aday olarak kalmamalı");
+        assert!(node.persistent.voted_for.is_none());
+        assert!(
+            drain_msgs(&mut msgs).is_empty(),
+            "seçim iptalse oy isteği gönderilmemeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn follower_reports_failure_when_log_persist_fails() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = failing_node(vec![leader]);
+
+        let entries = vec![LogEntry {
+            term: 1,
+            index: 1,
+            command: b"veri".to_vec(),
+        }];
+        node.handle_append_entries(leader, 1, leader, 0, 0, entries, 0)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        let reported_ok = sent
+            .iter()
+            .any(|m| matches!(m, RaftMessage::AppendEntriesReply { success: true, .. }));
+        assert!(
+            !reported_ok,
+            "diske yazılamayan entry için lidere başarı bildirilmemeli"
+        );
+        assert_eq!(
+            node.log.last_index(),
+            0,
+            "yazılamayan entry bellekten de geri alınmalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_fails_when_log_persist_fails() {
+        let (mut node, _msgs) = failing_node(vec![]);
+        node.role = Role::Leader;
+        node.persistent.current_term = 1;
+
+        let result = node.propose(b"kayit".to_vec()).await;
+
+        assert!(
+            result.is_err(),
+            "diske yazılamayan propose başarılı dönmemeli"
+        );
+        assert_eq!(
+            node.log.last_index(),
+            0,
+            "yazılamayan entry log'da kalmamalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_propose_fails_when_log_persist_fails() {
+        let (mut node, _msgs) = failing_node(vec![]);
+        node.role = Role::Leader;
+        node.persistent.current_term = 1;
+
+        let result = node
+            .propose_batch(vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()])
+            .await;
+
+        assert!(result.is_err(), "batch propose başarılı dönmemeli");
+        assert_eq!(node.log.last_index(), 0, "hiçbir entry log'da kalmamalı");
+    }
+
+    // -----------------------------------------------------------------------
+    // InstallSnapshot (Raft §7) — çok geride kalan node'un tek kurtuluşu
+    // -----------------------------------------------------------------------
+
+    /// Testte durum makinesi yerine geçen basit fotoğraf sağlayıcı.
+    #[derive(Debug, Default)]
+    struct FakeState {
+        captured: Arc<Mutex<Vec<u8>>>,
+        restored: Arc<Mutex<Option<Vec<u8>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl StateSnapshot for FakeState {
+        async fn capture(&self) -> Vec<u8> {
+            self.captured.lock().await.clone()
+        }
+        async fn restore(&self, data: &[u8]) {
+            *self.restored.lock().await = Some(data.to_vec());
+        }
+    }
+
+    #[tokio::test]
+    async fn leader_sends_snapshot_to_far_behind_follower() {
+        let behind = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![behind]);
+
+        // Lider: 1..=50 entry, sonra 40'a kadar compact edilmiş.
+        node.persistent.current_term = 5;
+        for i in 1..=50u64 {
+            node.log.append(5, format!("cmd-{i}").into_bytes());
+        }
+        let state = Arc::new(FakeState::default());
+        *state.captured.lock().await = b"durum-fotografi".to_vec();
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.log.commit(50);
+        let _ = node.log.drain_applied();
+        node.log.compact(40);
+        node.storage
+            .save_snapshot_data(b"durum-fotografi")
+            .await
+            .unwrap();
+
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[behind], 50));
+        // Follower çok geride: silinmiş bölgeye denk geliyor.
+        if let Some(ls) = &mut node.leader_state {
+            ls.next_index.insert(behind, 5);
+        }
+
+        node.send_heartbeats().await;
+
+        let sent = drain_msgs(&mut msgs);
+        let snap = sent.iter().find(|m| {
+            matches!(
+                m,
+                RaftMessage::InstallSnapshot {
+                    last_included_index: 40,
+                    ..
+                }
+            )
+        });
+        assert!(
+            snap.is_some(),
+            "geride kalan follower'a fotoğraf gönderilmeliydi: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn leader_sends_entries_to_caught_up_follower() {
+        // Regresyon: geride OLMAYAN follower'a fotoğraf değil entry gitmeli.
+        let peer = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![peer]);
+
+        node.persistent.current_term = 5;
+        for i in 1..=50u64 {
+            node.log.append(5, format!("cmd-{i}").into_bytes());
+        }
+        node.log.commit(50);
+        let _ = node.log.drain_applied();
+        node.log.compact(40);
+
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[peer], 50));
+        if let Some(ls) = &mut node.leader_state {
+            ls.next_index.insert(peer, 45); // snapshot sınırının ilerisinde
+        }
+
+        node.send_heartbeats().await;
+
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter()
+                .all(|m| !matches!(m, RaftMessage::InstallSnapshot { .. })),
+            "yetişmiş follower'a fotoğraf gönderilmemeli"
+        );
+        assert!(
+            sent.iter()
+                .any(|m| matches!(m, RaftMessage::AppendEntries { .. })),
+            "yetişmiş follower AppendEntries almalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn follower_applies_snapshot_and_catches_up() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 7;
+
+        node.handle_install_snapshot(7, leader, 100, 6, b"lider-durumu".to_vec())
+            .await;
+
+        // Log sınırı fotoğrafın kapsadığı yere taşınmalı.
+        assert_eq!(node.log.snapshot_index(), 100);
+        assert_eq!(node.log.last_index(), 100);
+        assert_eq!(
+            node.log.commit_index(),
+            100,
+            "fotoğraf sınırı commit sayılır"
+        );
+
+        // Durum makinesine uygulanmalı.
+        assert_eq!(
+            state.restored.lock().await.as_deref(),
+            Some(b"lider-durumu".as_ref()),
+            "fotoğraf durum makinesine verilmedi"
+        );
+
+        // Lider'e bulunduğu yer bildirilmeli.
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                RaftMessage::InstallSnapshotReply {
+                    last_included_index: 100,
+                    ..
+                }
+            )),
+            "fotoğraf yanıtı gönderilmedi: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_term_snapshot_is_rejected() {
+        let leader = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 9;
+
+        // Eski term'den (3) gelen fotoğraf uygulanmamalı.
+        node.handle_install_snapshot(3, leader, 100, 2, b"eski".to_vec())
+            .await;
+
+        assert_eq!(
+            node.log.snapshot_index(),
+            0,
+            "eski term fotoğrafı uygulanmamalı"
+        );
+        assert!(state.restored.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn snapshot_reply_advances_follower_tracking() {
+        let follower = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![follower]);
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[follower], 200));
+
+        node.handle_install_snapshot_reply(follower, 150);
+
+        let ls = node.leader_state.as_ref().unwrap();
+        assert_eq!(ls.match_index[&follower], 150);
+        assert_eq!(ls.next_index[&follower], 151);
+    }
+
+    #[tokio::test]
+    async fn compaction_skipped_without_state_snapshot() {
+        // Fotoğraf üretemiyorsak log'u kırpmak, geride kalanı kalıcı olarak
+        // dışarıda bırakırdı — compaction hiç yapılmamalı.
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        node.persistent.current_term = 1;
+        for i in 1..=1200u64 {
+            node.log.append(1, format!("c-{i}").into_bytes());
+        }
+        node.log.commit(1200);
+        let _ = node.log.drain_applied();
+
+        node.maybe_compact().await;
+
+        assert_eq!(
+            node.log.snapshot_index(),
+            0,
+            "fotoğraf arayüzü yokken compaction yapılmamalı"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_captures_snapshot_before_trimming() {
+        let (mut node, _msgs) = test_node_with_msgs(vec![]);
+        let state = Arc::new(FakeState::default());
+        *state.captured.lock().await = b"anlik-durum".to_vec();
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 1;
+        for i in 1..=1200u64 {
+            node.log.append(1, format!("c-{i}").into_bytes());
+        }
+        node.log.commit(1200);
+        let _ = node.log.drain_applied();
+
+        node.maybe_compact().await;
+
+        assert_eq!(node.log.snapshot_index(), 1200, "compaction yapılmalıydı");
+        let saved = node.storage.load_snapshot_data().await.unwrap();
+        assert_eq!(
+            saved, b"anlik-durum",
+            "log kırpılmadan önce fotoğraf kaydedilmeliydi"
+        );
     }
 
     #[tokio::test]

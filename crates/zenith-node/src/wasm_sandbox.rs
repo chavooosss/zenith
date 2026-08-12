@@ -6,6 +6,8 @@
 //! - WASI subset (stdin/stdout I/O, dosya sistemi yok)
 //! - Izole execution (ağ erişimi yok)
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use wasmtime::*;
@@ -13,9 +15,50 @@ use wasmtime_wasi::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::preview1::{self, WasiP1Ctx};
 use wasmtime_wasi::WasiCtxBuilder;
 
+/// Epoch sayacının artırılma sıklığı.
+///
+/// Timeout bu birim cinsinden ifade edilir: 10 ms'lik tick ile 5 sn'lik bir
+/// timeout 500 tick eder. Daha küçük tick = daha hassas kesinti, daha çok
+/// uyanma; 10 ms ikisi arasında makul bir denge.
+const EPOCH_TICK: Duration = Duration::from_millis(10);
+
+/// Arka plan tick thread'ini sandbox ile birlikte sonlandıran nöbetçi.
+///
+/// Sandbox düştüğünde bayrak kalkar ve thread bir sonraki tick'te çıkar;
+/// aksi hâlde süreç boyunca yaşayan bir thread kalırdı.
+#[derive(Debug)]
+struct TickerGuard {
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for TickerGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// WASM execution sandbox.
+///
+/// Tek bir motor ve ona bağlı TEK bir tick thread'i tutar; birden çok
+/// `execute` çağrısı için güvenle yeniden kullanılabilir.
+///
+/// # Neden çalıştırma başına thread değil?
+///
+/// Önceden her `execute` çağrısı, timeout süresi kadar uyuyup epoch'u artıran
+/// bir thread açıyordu. `drop(JoinHandle)` thread'i durdurmaz — yalnızca
+/// bırakır. Modül 1 ms'de bitse bile thread tam timeout boyunca yaşıyordu:
+/// her çalıştırma bir thread sızıntısı demekti.
+///
+/// Daha sinsi olan: epoch sayacı MOTOR genelindedir. Aynı sandbox iki modülü
+/// arka arkaya çalıştırırsa, biten ilkinin geciken thread'i epoch'u artırıp
+/// ikinciyi vaktinden önce öldürebilirdi. Şu anki çağıranlar her görev için
+/// yeni sandbox kurduğundan bu tetiklenmiyordu, ama API bunu davet ediyordu.
+///
+/// Tek ticker + tick cinsinden deadline her ikisini de çözer.
 pub struct WasmSandbox {
     engine: Engine,
+    /// Düşünce tick thread'ini durdurur.
+    _ticker: TickerGuard,
 }
 
 impl std::fmt::Debug for WasmSandbox {
@@ -32,6 +75,9 @@ struct SandboxState {
 
 impl WasmSandbox {
     /// Yeni sandbox oluştur — epoch interruption aktif.
+    ///
+    /// Motor kurulumu (JIT hazırlığı) pahalıdır; mümkünse tek bir sandbox
+    /// oluşturup tekrar tekrar kullanın.
     pub fn new() -> Result<Self> {
         let mut config = Config::new();
         config.epoch_interruption(true);
@@ -39,7 +85,27 @@ impl WasmSandbox {
         config.strategy(Strategy::Cranelift);
 
         let engine = Engine::new(&config)?;
-        Ok(Self { engine })
+
+        // Tek arka plan ticker: epoch'u sabit aralıkla artırır. Çalıştırma
+        // başına thread açmak yerine bu thread paylaşılır ve sandbox ile
+        // birlikte sonlanır.
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticker_engine = engine.clone();
+        let ticker_stop = Arc::clone(&stop);
+        std::thread::Builder::new()
+            .name("wasm-epoch-ticker".into())
+            .spawn(move || {
+                while !ticker_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(EPOCH_TICK);
+                    ticker_engine.increment_epoch();
+                }
+            })
+            .map_err(|e| anyhow::anyhow!("epoch ticker thread başlatılamadı: {e}"))?;
+
+        Ok(Self {
+            engine,
+            _ticker: TickerGuard { stop },
+        })
     }
 
     /// WASM modülünü sandbox içinde çalıştır.
@@ -100,14 +166,11 @@ impl WasmSandbox {
         let mut store = Store::new(engine, state);
         store.limiter(|s| &mut s.limits);
         store.epoch_deadline_trap();
-        store.set_epoch_deadline(1);
 
-        // 6. Epoch timer — timeout sonrası epoch artır ve execution durdur.
-        let engine_clone = engine.clone();
-        let timer = std::thread::spawn(move || {
-            std::thread::sleep(timeout);
-            engine_clone.increment_epoch();
-        });
+        // 6. Timeout'u tick cinsinden ifade et. Ticker sabit aralıkla epoch'u
+        // artırdığından, deadline = timeout / tick. En az 1 tick.
+        let ticks = (timeout.as_millis() / EPOCH_TICK.as_millis()).max(1) as u64;
+        store.set_epoch_deadline(ticks);
 
         // 7. WASI + modül bağla.
         let mut linker = Linker::new(engine);
@@ -124,9 +187,6 @@ impl WasmSandbox {
             .map_err(|e| format!("wasm entry point '_start' not found: {e}"))?;
 
         let exec_result = start.call(&mut store, ());
-
-        // Timer'ı temizle (execution bittiğinde).
-        drop(timer);
 
         match exec_result {
             Ok(()) => {}
@@ -214,6 +274,54 @@ mod tests {
             .execute(&wasm, &[], Duration::from_secs(2), 64)
             .await;
         assert!(res.is_err(), "bellek sınırını aşan modül reddedilmeli");
+    }
+
+    #[tokio::test]
+    async fn sandbox_is_reusable_without_interference() {
+        // Regresyon: eskiden her çalıştırma, timeout kadar uyuyup epoch'u
+        // artıran bir thread bırakıyordu. Aynı sandbox tekrar kullanıldığında
+        // önceki çalıştırmanın geciken thread'i sonrakini vaktinden önce
+        // öldürebiliyordu.
+        let sandbox = WasmSandbox::new().unwrap();
+        let quick = compile_wat(r#"(module (func (export "_start")))"#);
+
+        // İlk çalıştırma UZUN timeout ile — eski tasarımda bu, 5 sn sonra
+        // epoch'u artıracak bir thread bırakırdı.
+        sandbox
+            .execute(&quick, &[], Duration::from_secs(5), 64)
+            .await
+            .expect("ilk çalıştırma başarılı olmalı");
+
+        // Hemen ardından birkaç çalıştırma daha: hiçbiri "timeout" almamalı.
+        for i in 0..5 {
+            sandbox
+                .execute(&quick, &[], Duration::from_secs(5), 64)
+                .await
+                .unwrap_or_else(|e| panic!("{i}. tekrar başarısız: {e}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn reused_sandbox_still_enforces_timeout() {
+        // Yeniden kullanım, sonsuz döngü korumasını zayıflatmamalı.
+        let sandbox = WasmSandbox::new().unwrap();
+        let quick = compile_wat(r#"(module (func (export "_start")))"#);
+        sandbox
+            .execute(&quick, &[], Duration::from_secs(5), 64)
+            .await
+            .unwrap();
+
+        let spin = compile_wat(r#"(module (func (export "_start") (loop (br 0))))"#);
+        let started = std::time::Instant::now();
+        let msg = sandbox
+            .execute(&spin, &[], Duration::from_millis(500), 64)
+            .await
+            .expect_err("sonsuz döngü kesilmeli");
+        assert!(msg.contains("timeout"), "timeout beklenirdi: {msg}");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "kesinti makul sürede gelmeli"
+        );
     }
 
     #[tokio::test]

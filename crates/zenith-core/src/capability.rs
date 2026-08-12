@@ -195,6 +195,13 @@ impl CapabilityFlags {
     pub const GPU: Self = Self(1 << 2);
     /// TLS destekli.
     pub const TLS: Self = Self(1 << 3);
+    /// Raft consensus'ta OY KULLANABİLİR.
+    ///
+    /// Raft 3-7 üye için tasarlanmıştır: quorum, üye sayısıyla birlikte
+    /// büyür ve seçim/commit gecikmesi artar. Büyük cluster'larda yalnızca
+    /// birkaç node bu bayrağı taşımalı; bayrağı olmayanlar learner olur —
+    /// replikasyon alır, oy kullanmaz. Bayrak discovery anonsuyla yayılır.
+    pub const CONSENSUS_VOTER: Self = Self(1 << 4);
 
     /// Tüm temel özellikler.
     pub const ALL_BASIC: Self = Self(Self::STORAGE.0 | Self::COMPUTE.0 | Self::TLS.0);

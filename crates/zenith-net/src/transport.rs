@@ -320,8 +320,10 @@ where
     let (mut reader, mut writer) = split(stream);
 
     // Handshake exactly once.
-    let peer_info: NodeInfo = match read_frame(&mut reader).await? {
-        WireMessage::Handshake { info } => info,
+    // Yetenek bilgisi de el sıkışmada gelir ve handler'a AYNEN aktarılır:
+    // düşerse peer registry'de capability boş kalır ve node learner sayılır.
+    let (peer_info, peer_capability) = match read_frame(&mut reader).await? {
+        WireMessage::Handshake { info, capability } => (info, capability),
 
         other => {
             return Err(ZenithError::Network(NetworkError::Protocol(format!(
@@ -330,13 +332,7 @@ where
         }
     };
 
-    write_frame(
-        &mut writer,
-        &WireMessage::Handshake {
-            info: local_info.clone(),
-        },
-    )
-    .await?;
+    write_frame(&mut writer, &WireMessage::handshake(local_info.clone())).await?;
 
     info!(
         %peer,
@@ -353,6 +349,7 @@ where
             peer,
             WireMessage::Handshake {
                 info: peer_info.clone(),
+                capability: peer_capability.clone(),
             },
         )
         .await
@@ -377,7 +374,7 @@ where
 
             WireMessage::Pong { .. } => {}
 
-            WireMessage::ChunkPush { key, data: _, .. } => {
+            WireMessage::ChunkPush { key, .. } => {
                 // Handler chunk'ı işler; sonucu ack olarak gönder.
                 let ack = match handler.handle(peer, message.clone()).await {
                     Ok(()) => WireMessage::ChunkPushAck {
@@ -496,7 +493,7 @@ where
     let (mut reader, mut writer) = split(stream);
 
     // Client writes first.
-    write_frame(&mut writer, &WireMessage::Handshake { info }).await?;
+    write_frame(&mut writer, &WireMessage::handshake(info)).await?;
 
     match read_frame(&mut reader).await? {
         WireMessage::Handshake { .. } => Ok(()),
@@ -554,7 +551,7 @@ where
     let (mut reader, mut writer) = split(stream);
 
     // Handshake first.
-    write_frame(&mut writer, &WireMessage::Handshake { info: local_info }).await?;
+    write_frame(&mut writer, &WireMessage::handshake(local_info)).await?;
 
     let response: WireMessage = read_frame(&mut reader).await?;
 
@@ -618,7 +615,7 @@ where
     let (mut reader, mut writer) = split(stream);
 
     // Handshake.
-    write_frame(&mut writer, &WireMessage::Handshake { info: node_info }).await?;
+    write_frame(&mut writer, &WireMessage::handshake(node_info)).await?;
     match read_frame(&mut reader).await? {
         WireMessage::Handshake { .. } => {}
         other => {
@@ -660,7 +657,7 @@ where
     let (mut reader, mut writer) = split(stream);
 
     // Handshake.
-    write_frame(&mut writer, &WireMessage::Handshake { info: node_info }).await?;
+    write_frame(&mut writer, &WireMessage::handshake(node_info)).await?;
     match read_frame(&mut reader).await? {
         WireMessage::Handshake { .. } => {}
         other => {
@@ -705,10 +702,10 @@ where
 {
     let (mut reader, mut writer) = split(stream);
 
-    write_frame(&mut writer, &WireMessage::Handshake { info: local_info }).await?;
+    write_frame(&mut writer, &WireMessage::handshake(local_info)).await?;
 
     match read_frame(&mut reader).await? {
-        WireMessage::Handshake { info } => Ok(info),
+        WireMessage::Handshake { info, .. } => Ok(info),
         other => Err(ZenithError::Network(NetworkError::Protocol(format!(
             "expected handshake response, got {other:?}"
         )))),

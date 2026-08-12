@@ -23,6 +23,9 @@ fn test_config(drain_timeout_ms: u64) -> NodeConfig {
         seed_peers: vec![],
         transport: zenith_infra::TransportKind::Tcp,
         nat_traversal: false,
+        raft_voter: true,
+        allow_insecure: false,
+        simulated_latency_ms: 0,
         data_dir: std::path::PathBuf::from("data"),
     }
 }

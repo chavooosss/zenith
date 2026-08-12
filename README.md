@@ -3,13 +3,13 @@
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-349%20passing-brightgreen.svg)]()
-[![Lines](https://img.shields.io/badge/lines-~33K%20Rust-informational.svg)]()
-[🇹🇷 Türkçe README](README.tr.md)
+[![Tests](https://img.shields.io/badge/tests-405%20passing-brightgreen.svg)]()
+[![Lines](https://img.shields.io/badge/lines-~30K%20Rust-informational.svg)]()
+[🇹🇷 Türkçe README](README.tr.md) · [🚀 Başlangıç Kılavuzu](QUICKSTART.md)
 
 **Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
 
-**349 tests · 11 crates · ~33,000 lines of Rust · clippy clean**
+**405 tests · 13 crates · ~30,060 lines of Rust · clippy clean**
 
 ```bash
 # The 60-second proof — no Docker needed:
@@ -33,7 +33,7 @@ Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the mac
 - **Reed-Solomon Erasure Coding** — Every uploaded file is split into 9 shards (6 data + 3 parity), spread across nodes. Any 6 shards recover the file: lose a node, delete shards, the data survives — with SHA-256 integrity verification on every download.
 - **QUIC or TCP Transport** — Node-to-node traffic runs over QUIC (UDP, always encrypted) or TCP, selectable per node. QUIC is the NAT-traversal-friendly path.
 - **Real mTLS Grid Membership** — On QUIC, both ends present certificates issued by a CA deterministically derived from the shared grid secret (HKDF → Ed25519). A node without the secret cannot join — verified on real hardware. Discovery announcements are HMAC-authenticated with the same secret, so an outsider can't even pollute the roster.
-- **AI-Driven Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead; with enough samples the scheduler places tasks by *predicted* load instead of the current snapshot.
+- **Predictive Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead; with enough samples the scheduler places tasks by *predicted* load instead of the current snapshot.
 - **Phi Accrual Failure Detection** — Adaptive failure detector (Hayashibara et al.): a dead node is detected in seconds instead of a fixed 120s timeout, with a hard timeout as fallback.
 - **WASM Sandboxing** — Untrusted workloads run in wasmtime with CPU epoch limits (10s) and memory caps (64MB). No filesystem or network access.
 - **Cryptographic Fencing** — HKDF-derived fence tokens prevent stale executors from overwriting results after leader failover.
@@ -52,7 +52,7 @@ Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the mac
 │  REST    │  mTLS    │  Raft    │ Scheduler · KV      │
 │  JWT     │  MsgPack │  Leader  │ HashRing · Phi      │
 │  Rate    │  NAT     │  Log     │ Reputation          │
-│  Limit   │  Pool    │  Snap    │ Predictive AI       │
+│  Limit   │  Pool    │  Snap    │ Predictive load     │
 ├──────────┴──────────┴──────────┴─────────────────────┤
 │  zenith-core     │  zenith-security  │ zenith-storage │
 │  Task · Events   │  GridKey · mTLS   │ Chunks · EC    │
@@ -72,7 +72,7 @@ Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the mac
 | `zenith-net` | TCP + QUIC transport, MessagePack framing, HMAC-authenticated UDP discovery, connection pool, RFC 5389 STUN |
 | `zenith-security` | Grid key derivation (HKDF), mTLS certificates, cryptographic fencing |
 | `zenith-storage` | Chunk store, Reed-Solomon erasure coding, replication |
-| `zenith-system` | Cluster registry, scheduler, KV store, hash ring, phi detector, predictive AI |
+| `zenith-system` | Cluster registry, scheduler, KV store, hash ring, phi detector, load prediction |
 | `zenith-api` | Axum REST API, JWT auth, rate limiting |
 | `zenith-node` | Orchestrator, WASM sandbox, task executor, REPL |
 | `zenith-infra` | TOML config, logging setup |
@@ -138,17 +138,17 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - RBAC: Admin / Operator / Viewer roles
 - Audit logging (all endpoints, persistent, REST API)
 
-### AI & Prediction
+### Load Prediction
 - Metrics ring buffer (360 samples — 1 hour @ 10s intervals, fed from live cluster load reports)
 - Holt's double exponential smoothing (α=0.3, β=0.1)
 - 5-minute load forecasting per node
 - Task placement by predicted load once forecast confidence ≥ 0.3 (~90s of data); falls back to current load below that
 
-### Enterprise Edition
+### Operations
 - Web monitoring dashboard (dark/light mode, TR/EN)
 - Real-time cluster visualization with CPU/RAM metrics
 - Audit logging (14 event types, REST API)
-- RBAC endpoint-level access control
+- RBAC endpoint-level access control (Admin / Operator / Viewer)
 
 ### Deployment
 - Docker Compose: 3-node cluster with health checks and volume persistence
@@ -314,7 +314,9 @@ mode = "dev"
 
 ### gRPC Gateway
 
-`zenith-gateway` exposes the cluster over gRPC (status, KV, files, chunks) with round-robin load balancing across nodes. Give it the cluster's JWT secret and it mints its own admin token:
+`zenith-gateway` exposes the cluster over gRPC (status, KV, files, chunks) with round-robin load balancing across nodes.
+
+**Callers must authenticate.** The gateway validates the caller's JWT against the cluster secret and enforces roles (viewer = read-only; operator/admin = read+write) before forwarding. Without `--jwt-secret` or `ZENITH_TOKEN` the gateway **refuses to start** — it connects to backends with admin rights, so serving unauthenticated would hand full cluster access to anyone who can reach the port.
 
 ```bash
 ./target/release/zenith-gateway \
@@ -322,17 +324,20 @@ mode = "dev"
   --grpc-port 9090 \
   --jwt-secret "your-shared-secret-min-32-chars"   # or env ZENITH_JWT_SECRET
 
-# Alternatively, supply a ready token via env ZENITH_TOKEN instead of the secret.
-grpcurl -plaintext -proto proto/zenith.proto -d '{}' \
+# Callers pass their own token; the gateway checks it, then talks to backends.
+grpcurl -plaintext -proto proto/zenith.proto \
+  -H "authorization: Bearer $TOKEN" -d '{}' \
   localhost:9090 zenith.ZenithGateway/ClusterStatus
 ```
+
+> With `ZENITH_TOKEN` (instead of `--jwt-secret`) the gateway can only compare the caller's token against that fixed value — role checks are unavailable in that mode.
 
 ---
 
 ## Testing
 
 ```bash
-# Run all 349 tests
+# Run all 405 tests
 cargo test --workspace
 
 # Clippy (zero warnings)
@@ -352,7 +357,14 @@ curl -sf http://localhost:9083/health
 
 ## Benchmarks
 
-Run with `cargo run --release -p zenith-bench`:
+Run with `cargo run --release -p zenith-bench`.
+
+> **What these measure — and what they don't.** These are **single-process,
+> in-memory microbenchmarks of isolated components**. They do not involve disk,
+> network, or consensus. A "KV put" here is a hash-map insert, *not* a
+> Raft-replicated write; a "Raft log append" is a `Vec` push, *not* a committed
+> consensus entry. End-to-end distributed numbers are measured separately —
+> see [Scale testing](#scale-testing).
 
 ### Intel i7-13620H · 16GB RAM · Zorin OS 18.1
 
@@ -360,9 +372,7 @@ Run with `cargo run --release -p zenith-bench`:
 |---|---|---|---|
 | Hash Ring | lookup (10 nodes) | 13.65M ops/sec | 73ns |
 | Hash Ring | lookup_n(3) replicas | 7.16M ops/sec | 140ns |
-| KV Store | get (1000 keys) | 13.64M ops/sec | 73ns |
-| KV Store | put | 7.19M ops/sec | 139ns |
-| Raft Log | append | 27.14M ops/sec | p99=74ns |
+| KV Store | get, in-memory | 13.64M ops/sec | 73ns |
 | Predictive Scheduler | forecast (10 nodes) | 86K ops/sec | 11.7µs |
 | Predictive Scheduler | record metrics | 37.51M ops/sec | 27ns |
 | Task Queue | push | 1.58M ops/sec | 632ns |
@@ -376,15 +386,63 @@ Run with `cargo run --release -p zenith-bench`:
 |---|---|---|---|
 | Hash Ring | lookup (10 nodes) | 10.10M ops/sec | 99ns |
 | Hash Ring | lookup_n(3) replicas | 4.44M ops/sec | 225ns |
-| KV Store | get (1000 keys) | 7.58M ops/sec | 132ns |
-| KV Store | put | 4.31M ops/sec | 232ns |
-| Raft Log | append | 17.65M ops/sec | p99=559ns |
+| KV Store | get, in-memory | 7.58M ops/sec | 132ns |
 | Predictive Scheduler | forecast (10 nodes) | 45K ops/sec | 22.1µs |
 | Predictive Scheduler | record metrics | 21.31M ops/sec | 47ns |
 | Task Queue | push | 890K ops/sec | 1.1µs |
 | Task Queue | pop | 3.50M ops/sec | 286ns |
 | Erasure Coding | encode 64KB | 8K ops/sec | 119.3µs |
 | Erasure Coding | decode 64KB (2 missing) | 18K ops/sec | 54.3µs |
+
+> Two rows were removed from earlier versions of this table. **"KV Store put"**
+> was measured by writing the *same key* 50,000 times, which benchmarks
+> overwriting one hash-map slot rather than insert throughput; corrected, it is
+> roughly 4× slower. **"Raft Log append"** measured an in-memory `Vec` push with
+> no persistence, network, or quorum, so publishing it as a consensus figure was
+> misleading. Both are still measured by `zenith-bench`, now under labels that
+> say what they actually are.
+
+---
+
+## Scale testing
+
+Component microbenchmarks say nothing about how the cluster behaves as it
+grows. `scripts/scale-test.ps1` runs N nodes, then reports leader-election
+time, election stability, cluster convergence, KV write latency (p50/p95),
+wire messages per second, and per-node memory.
+
+Because all nodes run on one machine, there is no network delay between them —
+and the failure mode worth studying depends on exactly that. So nodes can add a
+fixed artificial delay to every received frame (`simulated_latency_ms`).
+
+```bash
+# 10 and 20 nodes, 300ms injected one-way delay, everyone votes
+./scripts/scale-test.ps1 -Nodes 10,20 -AllVoters -LatencyMs 300
+
+# same, but only 5 nodes vote (the rest are learners)
+./scripts/scale-test.ps1 -Nodes 10,20 -Voters 5 -LatencyMs 300
+```
+
+Measured on one machine, 8-second observation window, counting leader-election
+rounds (1 = stable):
+
+| Injected delay | Nodes | All voting | Only 5 voting |
+|---|---|---|---|
+| 0ms | 10 | 1 | — |
+| 200ms | 10 | 3 | — |
+| 200ms | 20 | 6–7 | — |
+| 300ms | 10 | 6 | 3 |
+| 300ms | 20 | 12–14 | 4 |
+
+With every node voting, instability grows with cluster size: quorum grows too,
+and gathering that many votes inside the fixed 400–800ms election window stops
+being reliable. Capping the voter set decouples stability from cluster size —
+10 and 20 nodes behave the same.
+
+> **This is latency injection, not network simulation.** There is no packet
+> loss, jitter, bandwidth limit, or reordering. It isolates one variable
+> (propagation delay) and nothing else. Numbers are one machine, few repeats —
+> indicative, not conclusive.
 
 ---
 
@@ -414,7 +472,7 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 - [x] mTLS mutual authentication
 - [x] JWT auth + RBAC + audit logging
 - [x] WASM plugin sandbox (CPU + memory + filesystem isolation)
-- [x] AI predictive scheduler (Holt's smoothing — drives task placement)
+- [x] Predictive scheduler (Holt's smoothing — drives task placement)
 - [x] Phi accrual failure detection (dead node detected in seconds)
 - [x] Gossip v2 anti-entropy
 - [x] Docker + Kubernetes Helm chart
@@ -461,11 +519,18 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 
 ## License
 
-**Community Edition**: Apache 2.0 — free for any use, including commercial.
+Apache 2.0 — one license, the whole repository. See [LICENSE](LICENSE).
 
-**Enterprise Edition**: Commercial license — advanced features for production at scale.
+Earlier revisions split the tree into a free "Community Edition" and a
+proprietary "Enterprise Edition" under `enterprise/`. That split did not hold
+up: the Apache-licensed crates had a hard, non-optional dependency on the
+proprietary crate, so the Community Edition could not actually be built or
+redistributed on its own — and the `enterprise/` directory only ever contained
+RBAC and audit logging, not the feature list it advertised. The split has been
+removed and those modules now live in `crates/zenith-enterprise` under the same
+Apache 2.0 license as everything else.
 
-See [LICENSING.md](LICENSING.md) for details.
+Licensing questions: veliercann10@gmail.com
 
 ---
 

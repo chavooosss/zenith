@@ -40,5 +40,19 @@ data/storage/
 data/raft-state/
 __pycache__/
 
+# Başlangıç admin token'ı — node açılışta veri dizinine yazar.
+# 24 saat geçerli ve tam yetkili; asla commit edilmemeli.
+zenith_token
+
+# Node bir crate dizininden çalıştırıldığında orada veri dizini oluşturur
+# (data_dir varsayılanı çalışma dizinine göredir).
+crates/*/data/
+enterprise/*/data/
+config/data/
+
 # Personal notes (not for repo)
 discovery-kit.md
+
+# Olcum ciktilari (calisma artigi)
+measurements/
+scale-results-*.csv

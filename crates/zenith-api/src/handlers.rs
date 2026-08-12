@@ -114,6 +114,27 @@ pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
         uptime,
     );
 
+    // Wire trafiği — node-to-node mesaj sayaçları.
+    // Ölçek testinde "cihaz sayısı arttıkça trafik nasıl büyüyor" sorusunun
+    // ölçülebilir karşılığı. TCP ve QUIC aynı framing katmanını kullandığı
+    // için sayaçlar taşımadan bağımsızdır.
+    let wire = zenith_net::wire_counters();
+    body.push_str(&format!(
+        "# HELP zenith_wire_frames_sent Total frames sent to peers\n\
+         # TYPE zenith_wire_frames_sent counter\n\
+         zenith_wire_frames_sent{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_wire_frames_received Total frames received from peers\n\
+         # TYPE zenith_wire_frames_received counter\n\
+         zenith_wire_frames_received{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_wire_bytes_sent Total bytes sent to peers\n\
+         # TYPE zenith_wire_bytes_sent counter\n\
+         zenith_wire_bytes_sent{{node_id=\"{node_id}\"}} {}\n\
+         # HELP zenith_wire_bytes_received Total bytes received from peers\n\
+         # TYPE zenith_wire_bytes_received counter\n\
+         zenith_wire_bytes_received{{node_id=\"{node_id}\"}} {}\n",
+        wire.frames_sent, wire.frames_received, wire.bytes_sent, wire.bytes_received,
+    ));
+
     // Cluster metrics.
     if let Some(reg) = state.cluster_registry() {
         let (alive, total) = reg.node_counts().await;
@@ -692,14 +713,7 @@ pub async fn kv_put(
                     return resp;
                 }
             }
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "not the leader — retry against the cluster leader",
-                    "hint": "use GET /v1/cluster to find the current leader"
-                })),
-            )
-                .into_response()
+            not_leader_response(&state).await
         }
         Err(KvProposeError::Timeout) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -763,13 +777,7 @@ pub async fn kv_delete(
                     return resp;
                 }
             }
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "not the leader — retry against the cluster leader"
-                })),
-            )
-                .into_response()
+            not_leader_response(&state).await
         }
         Err(KvProposeError::Timeout) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -798,6 +806,46 @@ enum KvProposeError {
 /// Forward döngüsü koruması: bu header'ı taşıyan istek tekrar forward edilmez.
 const KV_FORWARD_GUARD: &str = "x-zenith-kv-forwarded";
 
+/// Yazma isteği lidere ulaşmadığında doğru yönlendirmeyi veren yanıt.
+///
+/// İki farklı durum aynı hatayla karışıyordu:
+///
+///   1. Küme henüz açılıyor, HİÇ lider seçilmemiş. Bu durumda "lideri bul"
+///      demek kullanıcıyı olmayan bir şeyin peşine düşürür. Node'lar açılışta
+///      peer beklemek için ~10 sn bekler (bootstrap grace); tek node'lu bir
+///      kurulumda ilk yazma bu yüzden ~12 sn boyunca reddedilir. İlk kez
+///      deneyen biri tam burada "bozuk" deyip bırakıyordu.
+///   2. Lider var ama biz değiliz — burada gerçekten lidere yönlendirmek doğru.
+///
+/// Term 0 birinci durumun işaretidir: hiç seçim yapılmamış.
+async fn not_leader_response(state: &ApiState) -> Response {
+    let term = match state.raft_handle() {
+        Some(h) => h.term().await,
+        None => 0,
+    };
+
+    if term == 0 {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "cluster is still starting up — no leader has been elected yet",
+                "hint": "nodes wait ~10s at startup before electing (bootstrap grace); \
+                         retry in a few seconds"
+            })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "not the leader — retry against the cluster leader",
+                "hint": "use GET /v1/cluster to find the current leader"
+            })),
+        )
+            .into_response()
+    }
+}
+
 /// NotLeader durumunda KV komutunu peer'lara forward et — biri liderdir.
 /// Follower peer'lar 503 döner ve (guard header sayesinde) kendileri forward
 /// etmez; lider kabul eder. Başarılı olan ilk peer'ın cevabı aynen döndürülür.
@@ -809,7 +857,11 @@ async fn forward_kv_to_peers(
 ) -> Option<axum::response::Response> {
     let peers = state.peer_registry()?;
     let secret = state.jwt_secret()?;
-    let tok = crate::auth::generate_token("internal", vec!["admin".into()], 300, &secret).ok()?;
+    // EN AZ YETKİ: KV yazma/silme için `operator` yeterli. `admin` göndermek,
+    // yolda ele geçirilen ya da hatalı bir peer'a ulaşan token'a shutdown ve
+    // audit erişimi de verirdi. Bu çağrılar düz HTTP üzerinden ve registry'deki
+    // TÜM peer'lara gidiyor; yetkiyi dar tutmak tek gerçek koruma.
+    let tok = crate::auth::generate_token("internal", vec!["operator".into()], 60, &secret).ok()?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -1008,10 +1060,11 @@ pub async fn upload_file(
                                     peer_ip, peer.info.api_port, meta_key
                                 );
                                 use crate::auth::generate_token;
+                                // EN AZ YETKİ: metadata yazmak için operator yeter.
                                 let tok = match generate_token(
                                     "internal",
-                                    vec!["admin".into()],
-                                    300,
+                                    vec!["operator".into()],
+                                    60,
                                     &secret,
                                 ) {
                                     Ok(t) => t,
@@ -1117,7 +1170,8 @@ async fn fetch_chunk_from_peers(state: &ApiState, key: &str) -> Option<Vec<u8>> 
             peer.info.api_port,
             key
         );
-        let Ok(tok) = crate::auth::generate_token("internal", vec!["admin".into()], 300, &secret)
+        // EN AZ YETKİ: chunk indirmek salt okuma işlemidir; `viewer` yeterli.
+        let Ok(tok) = crate::auth::generate_token("internal", vec!["viewer".into()], 60, &secret)
         else {
             continue;
         };

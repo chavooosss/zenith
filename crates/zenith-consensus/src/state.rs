@@ -71,21 +71,25 @@ impl LeaderState {
     }
 
     /// Quorum'un onayladığı en yüksek index'i hesaplar.
-    /// Leader'ın kendi log index'i `leader_index` olarak verilir.
+    ///
+    /// `voters`: SADECE oy hakkı olan follower'lar. Learner'lar (replikasyon
+    /// alan ama oy kullanmayan node'lar) buraya dahil EDİLMEMELİDİR — aksi
+    /// hâlde quorum learner onaylarıyla şişer ve gerçek çoğunluk olmadan
+    /// commit yapılır (Raft güvenlik ihlali).
     #[must_use]
-    pub fn quorum_commit_index(&self, cluster_size: usize) -> u64 {
-        // match_index sadece follower'ları içerir.
-        // Quorum için gerekli onay sayısı: çoğunluk (leader dahil).
+    pub fn quorum_commit_index(&self, voters: &[NodeId]) -> u64 {
+        // Leader kendisi zaten onaylamış sayılır → follower quorum = cluster/2.
+        let cluster_size = voters.len() + 1;
         let quorum_needed = cluster_size / 2;
 
-        // Her olası index değeri için kaç node onayladı?
-        // Follower'ların match_index'leri + leader'ın (her zaman en yüksek) sayılır.
-        let mut counts: Vec<u64> = self.match_index.values().copied().collect();
+        let mut counts: Vec<u64> = voters
+            .iter()
+            .map(|v| self.match_index.get(v).copied().unwrap_or(0))
+            .collect();
         counts.sort_unstable();
         counts.reverse();
 
-        // En az `quorum_needed` follower'ın onayladığı en yüksek index.
-        // (Leader zaten onaylamış sayılır, bu yüzden follower quorum = cluster/2)
+        // En az `quorum_needed` voter'ın onayladığı en yüksek index.
         counts
             .get(quorum_needed.saturating_sub(1))
             .copied()
@@ -140,26 +144,57 @@ mod tests {
     fn quorum_commit_index_requires_majority() {
         let p1 = NodeId::new();
         let p2 = NodeId::new();
-        let mut ls = LeaderState::new(&[p1, p2], 0);
+        let voters = [p1, p2];
+        let mut ls = LeaderState::new(&voters, 0);
 
-        // Cluster = 3 (leader + 2 peer).
+        // Cluster = 3 (leader + 2 voter).
         // quorum_needed = 3/2 = 1 follower yeterli (leader dahil quorum = 2).
         ls.update_success(p1, 3);
         // 1 follower onayladı — quorum sağlandı.
-        assert_eq!(ls.quorum_commit_index(3), 3);
+        assert_eq!(ls.quorum_commit_index(&voters), 3);
 
         ls.update_success(p2, 2);
         // İki follower onayladı — en az 1 tanesinin onayladığı = 3.
-        assert_eq!(ls.quorum_commit_index(3), 3);
+        assert_eq!(ls.quorum_commit_index(&voters), 3);
     }
 
     #[test]
     fn quorum_not_reached_with_no_followers() {
         let p1 = NodeId::new();
         let p2 = NodeId::new();
-        let ls = LeaderState::new(&[p1, p2], 5);
+        let voters = [p1, p2];
+        let ls = LeaderState::new(&voters, 5);
         // Hiçbir follower onaylamadı.
-        assert_eq!(ls.quorum_commit_index(3), 0);
+        assert_eq!(ls.quorum_commit_index(&voters), 0);
+    }
+
+    #[test]
+    fn learner_acks_do_not_count_toward_quorum() {
+        // Regresyon: learner'lar quorum'a sayılırsa, gerçek çoğunluk olmadan
+        // commit yapılır. 3 voter'lık cluster'da tek voter + 5 learner onayı
+        // commit ÜRETMEMELİ.
+        let v1 = NodeId::new();
+        let v2 = NodeId::new();
+        let voters = [v1, v2];
+        let learners: Vec<NodeId> = (0..5).map(|_| NodeId::new()).collect();
+
+        let mut all = voters.to_vec();
+        all.extend_from_slice(&learners);
+        let mut ls = LeaderState::new(&all, 0);
+
+        // Tüm learner'lar onayladı, hiçbir voter onaylamadı.
+        for l in &learners {
+            ls.update_success(*l, 9);
+        }
+        assert_eq!(
+            ls.quorum_commit_index(&voters),
+            0,
+            "learner onayları quorum sağlamamalı"
+        );
+
+        // Bir voter onaylayınca (3'lük cluster'da 1 follower yeter) commit olur.
+        ls.update_success(v1, 4);
+        assert_eq!(ls.quorum_commit_index(&voters), 4);
     }
 
     #[test]

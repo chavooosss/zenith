@@ -235,6 +235,73 @@ impl KvStore {
     }
 
     /// Toplam entry sayısı.
+    /// Tüm durumu serileştirir — Raft fotoğrafı (snapshot) için.
+    ///
+    /// Compaction sırasında log kırpılmadan önce alınır ve çok geride kalmış
+    /// node'lara gönderilir.
+    pub async fn snapshot(&self) -> Vec<u8> {
+        let data = self.data.read().await;
+        let entries: Vec<&KvEntry> = data.values().collect();
+        serde_json::to_vec(&entries).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "kv fotoğrafı serileştirilemedi");
+            Vec::new()
+        })
+    }
+
+    /// Fotoğrafı uygular — mevcut durumun TAMAMEN yerine geçer.
+    ///
+    /// Fotoğraf, gönderen liderin o andaki durumudur; bu node'da fazladan
+    /// kalmış anahtarlar da silinmelidir, aksi hâlde durum makineleri ayrışır.
+    pub async fn restore_snapshot(&self, bytes: &[u8]) -> Result<usize, String> {
+        let entries: Vec<KvEntry> =
+            serde_json::from_slice(bytes).map_err(|e| format!("kv fotoğrafı çözülemedi: {e}"))?;
+
+        let mut data = self.data.write().await;
+        data.clear();
+        for entry in &entries {
+            data.insert(entry.key.clone(), entry.clone());
+        }
+
+        // Kalıcı modda diski de fotoğrafla eşitle.
+        if self.db.is_some() {
+            self.persist_replace_all(&entries);
+        }
+
+        Ok(entries.len())
+    }
+
+    /// SQLite içeriğini fotoğrafla değiştirir (tek işlemde).
+    fn persist_replace_all(&self, entries: &[KvEntry]) {
+        let Some(db) = &self.db else { return };
+        let mut conn = match db.lock() {
+            Ok(c) => c,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let tx = match conn.transaction() {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!(error = %e, "kv fotoğraf işlemi başlatılamadı");
+                return;
+            }
+        };
+        if let Err(e) = tx.execute("DELETE FROM kv", []) {
+            tracing::error!(error = %e, "kv tablosu temizlenemedi");
+            return;
+        }
+        for entry in entries {
+            if let Err(e) = tx.execute(
+                "INSERT OR REPLACE INTO kv (key, value, revision, created_at) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![entry.key, entry.value, entry.revision, entry.created_at],
+            ) {
+                tracing::error!(error = %e, key = %entry.key, "kv fotoğraf satırı yazılamadı");
+                return;
+            }
+        }
+        if let Err(e) = tx.commit() {
+            tracing::error!(error = %e, "kv fotoğrafı commit edilemedi");
+        }
+    }
+
     pub async fn count(&self) -> usize {
         self.data.read().await.len()
     }

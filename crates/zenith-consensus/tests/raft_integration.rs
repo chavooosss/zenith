@@ -50,22 +50,29 @@ async fn single_node_can_propose() {
     .await
     .expect("lider olmalı");
 
+    // İlk kullanıcı komutu index 1 OLMAK ZORUNDA DEĞİL: lider seçilirken
+    // Raft §5.4.2'nin canlılık gereği olarak kendi döneminde bir no-op ekler.
     let index = handle.propose(b"set x=1".to_vec()).await.unwrap();
-    assert_eq!(index, 1);
+    assert!(index >= 1, "propose geçerli bir index döndürmeli");
 
+    // İlk commit edilen entry liderin no-op'udur; kendi komutumuzu bekle.
     let committed = timeout(Duration::from_secs(2), async {
         loop {
-            if let ConsensusEvent::EntryCommitted { index, command } =
-                event_rx.recv().await.unwrap()
+            if let ConsensusEvent::EntryCommitted {
+                index: committed_index,
+                command,
+            } = event_rx.recv().await.unwrap()
             {
-                break (index, command);
+                if committed_index == index {
+                    break (committed_index, command);
+                }
             }
         }
     })
     .await
     .expect("commit eventi gelmeli");
 
-    assert_eq!(committed.0, 1);
+    assert_eq!(committed.0, index);
     assert_eq!(committed.1, b"set x=1");
 
     shutdown_tx.send(true).unwrap();

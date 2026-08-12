@@ -9,6 +9,7 @@ pub mod consensus_transport;
 pub mod context;
 pub mod heartbeat_monitor;
 pub mod key_transport;
+pub mod kv_snapshot;
 pub mod load_agent;
 pub mod load_broadcaster;
 pub mod orchestrator;

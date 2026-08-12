@@ -62,6 +62,41 @@ pub struct NodeConfigFile {
     /// (LAN — dış STUN sorgusu gereksiz).
     #[serde(default)]
     pub nat_traversal: bool,
+    /// Bu node Raft'ta oy kullanabilir mi? Varsayılan `true`.
+    ///
+    /// Raft 3-7 üye için tasarlanmıştır — quorum üye sayısıyla büyür ve
+    /// seçim/commit gecikmesi artar. 7'den fazla makineli kurulumlarda
+    /// yalnızca 3 ya da 5 makinede `true` bırakın; geri kalanında `false`
+    /// yapın. `false` olan node'lar learner olur: veriyi ve görevleri alır,
+    /// replikasyonla senkron kalır, ama oy kullanmaz ve lider olmaz.
+    #[serde(default = "default_raft_voter")]
+    pub raft_voter: bool,
+    /// DENEY AYARI — alınan her mesaja eklenecek yapay gecikme (ms).
+    ///
+    /// Varsayılan 0 (kapalı). Ölçek testlerinde makineler tek bilgisayarda
+    /// çalıştığında aralarında hiç ağ gecikmesi olmaz; bu ayar "ayrı
+    /// makinelerdeymiş gibi" davranmalarını sağlar.
+    ///
+    /// Gerçek ağ simülasyonu DEĞİLDİR: paket kaybı, dalgalanma ve bant
+    /// genişliği sınırı modellenmez. Üretimde 0 bırakın.
+    #[serde(default)]
+    pub simulated_latency_ms: u64,
+    /// `jwt_secret` olmadan dış ağa açılmaya izin ver.
+    ///
+    /// `jwt_secret` yalnızca API kimlik doğrulaması değil, **grid üyeliğinin
+    /// tanımıdır**: keşif anonsları onunla HMAC'lenir ve QUIC mTLS sertifika
+    /// kökü ondan türetilir. Secret yoksa bu iki koruma da sessizce devre dışı
+    /// kalır — ağa erişen herkes kümeye katılabilir.
+    ///
+    /// Bu yüzden secret'sız kurulum yalnızca localhost'a bağlanırken serbest.
+    /// Dış arayüze (0.0.0.0 gibi) açılmak için ya `jwt_secret` verin ya da
+    /// riski bilerek `allow_insecure = true` deyin.
+    #[serde(default)]
+    pub allow_insecure: bool,
+}
+
+const fn default_raft_voter() -> bool {
+    true
 }
 
 /// Node-to-node taşıma protokolü seçimi.
@@ -113,6 +148,12 @@ pub struct NodeConfig {
     pub transport: TransportKind,
     /// NAT traversal (STUN public adres keşfi) açık mı.
     pub nat_traversal: bool,
+    /// Bu node Raft'ta oy kullanabilir mi (`false` = learner).
+    pub raft_voter: bool,
+    /// Deney ayarı: alınan mesajlara eklenecek yapay gecikme (ms). 0 = kapalı.
+    pub simulated_latency_ms: u64,
+    /// `jwt_secret` olmadan dış ağa açılmaya izin ver (bkz. dosya biçimi).
+    pub allow_insecure: bool,
 }
 
 impl NodeConfig {
@@ -227,6 +268,9 @@ impl TryFrom<NodeConfigFile> for NodeConfig {
             data_dir: file.data_dir,
             transport: file.transport,
             nat_traversal: file.nat_traversal,
+            raft_voter: file.raft_voter,
+            simulated_latency_ms: file.simulated_latency_ms,
+            allow_insecure: file.allow_insecure,
         })
     }
 }

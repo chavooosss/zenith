@@ -60,6 +60,37 @@ pub enum RaftMessage {
         vote_granted: bool,
         voter_id: NodeId,
     },
+
+    /// Leader → çok geride kalmış Follower: durum fotoğrafı gönder.
+    ///
+    /// Follower'ın ihtiyaç duyduğu entry'ler compaction ile silindiğinde
+    /// AppendEntries ile yetişmesi imkânsızdır — lider artık o entry'lere
+    /// sahip değildir. Bu durumda tek tek entry yerine durumun tamamı
+    /// gönderilir (Raft §7).
+    ///
+    /// Not: fotoğraf TEK mesajda taşınır — parçalı aktarım (offset/done)
+    /// henüz yok. Ayrıca Raft mesajları JSON ile kodlanıp `RaftConsensus`
+    /// içine sarıldığından her bayt ortalama ~4 karaktere şişer. Bu iki
+    /// nedenle fotoğraf boyutu `MAX_SNAPSHOT_BYTES` ile sınırlıdır; daha
+    /// büyük durumlar için parçalı aktarım gerekir.
+    InstallSnapshot {
+        term: u64,
+        leader_id: NodeId,
+        /// Fotoğrafın kapsadığı son log index'i.
+        last_included_index: u64,
+        /// O index'teki entry'nin term'i.
+        last_included_term: u64,
+        /// Durum makinesinin serileştirilmiş hâli.
+        data: Vec<u8>,
+    },
+
+    /// Follower → Leader: fotoğraf uygulandı.
+    InstallSnapshotReply {
+        term: u64,
+        follower_id: NodeId,
+        /// Follower'ın artık sahip olduğu son index (fotoğraf sınırı).
+        last_included_index: u64,
+    },
 }
 
 impl RaftMessage {
@@ -71,7 +102,9 @@ impl RaftMessage {
             | Self::RequestVoteReply { term, .. }
             | Self::AppendEntries { term, .. }
             | Self::AppendEntriesReply { term, .. }
-            | Self::PreVoteReply { term, .. } => *term,
+            | Self::PreVoteReply { term, .. }
+            | Self::InstallSnapshot { term, .. }
+            | Self::InstallSnapshotReply { term, .. } => *term,
             Self::PreVote { next_term, .. } => *next_term,
         }
     }

@@ -177,10 +177,14 @@ async fn three_node_cluster_replicates_entry() {
         .propose(command.clone())
         .await
         .expect("propose başarısız olmamalı");
-    assert_eq!(index, 1);
+
+    // İlk kullanıcı komutu index 1 OLMAK ZORUNDA DEĞİL: lider seçilirken
+    // Raft §5.4.2'nin canlılık gereği olarak kendi döneminde bir no-op ekler.
+    // Test sabit indekse değil, propose'un döndürdüğü indekse bakar.
+    assert!(index >= 1, "propose geçerli bir index döndürmeli");
 
     // Lider'da commit'i bekle.
-    let committed = cluster.wait_for_commit(leader_id, 1, 5).await;
+    let committed = cluster.wait_for_commit(leader_id, index, 5).await;
     assert_eq!(committed, command, "commit edilen komut eşleşmeli");
 
     cluster.shutdown();
@@ -209,18 +213,22 @@ async fn three_node_cluster_handles_multiple_proposals() {
 
     let (leader_id, _) = cluster.wait_for_leader(5).await;
 
-    // 3 komut sırayla öner.
+    // 3 komut sırayla öner. Mutlak indeks yerine ARDIŞIKLIK doğrulanır —
+    // lider seçilirken eklenen no-op başlangıcı kaydırır (Raft §5.4.2).
+    let mut indices = Vec::new();
     for i in 1u64..=3 {
         let cmd = format!("cmd-{i}").into_bytes();
         let index = cluster.handles[&leader_id]
             .propose(cmd.clone())
             .await
             .expect("propose başarısız olmamalı");
-        assert_eq!(index, i);
+        indices.push(index);
     }
+    assert_eq!(indices[1], indices[0] + 1, "index'ler ardışık olmalı");
+    assert_eq!(indices[2], indices[1] + 1, "index'ler ardışık olmalı");
 
     // 3. commit'i bekle (sıralı olduğu garanti).
-    let committed = cluster.wait_for_commit(leader_id, 3, 5).await;
+    let committed = cluster.wait_for_commit(leader_id, indices[2], 5).await;
     assert_eq!(committed, b"cmd-3");
 
     cluster.shutdown();

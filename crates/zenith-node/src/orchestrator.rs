@@ -106,6 +106,37 @@ impl NodeOrchestrator {
         let nat_traversal = is_quic && self.ctx.config().nat_traversal;
         let grid_secret = self.ctx.config().jwt_secret.clone();
 
+        // GÜVENLİ VARSAYILAN KONTROLÜ.
+        //
+        // `jwt_secret` yalnızca API şifresi değil, grid üyeliğinin tanımıdır:
+        // keşif anonsları onunla HMAC'lenir ve QUIC mTLS'in sertifika kökü
+        // ondan türetilir. Secret yoksa bu iki koruma da SESSİZCE devre dışı
+        // kalıyordu — ağa erişen herkes kümeye katılabilir, sahte anons
+        // yollayabilir. Kullanıcıya hiçbir uyarı gitmiyordu.
+        //
+        // Localhost'ta bu kabul edilebilir (tek makine, dış erişim yok).
+        // Dış arayüze açılırken değil.
+        match check_security_posture(
+            grid_secret.is_some(),
+            self.ctx.config().bind_addr,
+            self.ctx.config().allow_insecure,
+        )? {
+            SecurityPosture::Secured => {}
+            SecurityPosture::LocalOnlyUnsecured => {
+                warn!(
+                    "jwt_secret ayarlanmamış — grid üyeliği doğrulaması ve mTLS devre dışı. \
+                     Yalnızca localhost'a bağlanıldığı için başlatmaya izin verildi."
+                );
+            }
+            SecurityPosture::ExposedUnsecured => {
+                warn!(
+                    bind = %self.ctx.config().bind_addr,
+                    "GÜVENSİZ: jwt_secret yok ve node dış arayüze açık — grid üyeliği \
+                     doğrulanmıyor (allow_insecure ile açıkça izin verildi)"
+                );
+            }
+        }
+
         let mut prebuilt_quic_server = None;
         let mut discovered_public = None;
 
@@ -187,6 +218,23 @@ impl NodeOrchestrator {
             zenith_consensus::BOOTSTRAP_GRACE_MS,
         ));
 
+        // KV store — Raft'ın durum makinesi. Raft döngüsü başlamadan ÖNCE
+        // kurulmalı: compaction sırasında fotoğrafı bu üretir ve çok geride
+        // kalmış node'lara gönderilecek olan odur. Bağlanmazsa compaction hiç
+        // çalışmaz (fotoğrafsız log kırpmak, geride kalanı kalıcı olarak
+        // dışarıda bırakırdı).
+        let kv_path = self.ctx.config().kv_db_path();
+        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
+            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
+                warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
+                zenith_system::KvStore::new()
+            })
+        } else {
+            zenith_system::KvStore::new()
+        };
+        raft_node.set_state_snapshot(crate::kv_snapshot::KvSnapshot::new(Arc::clone(&kv_store)));
+        info!(%node_id, "kv durum makinesi raft fotoğraf arayüzüne bağlandı");
+
         // Gelen TCP mesajlarını Raft + Key + Task + Load handler'larına yönlendir.
         let shared_peers = Arc::new(zenith_net::PeerRegistry::new());
 
@@ -239,7 +287,36 @@ impl NodeOrchestrator {
         );
 
         // Node capability'sini tespit et — discovery announce'a eklenecek.
-        let capability = detect_capability();
+        let mut capability = detect_capability();
+        // Raft oy hakkı capability bayrağıyla duyurulur: peer'lar bu bayrağa
+        // bakarak kimin voter kimin learner olduğunu ayırt eder.
+        let is_voter = self.ctx.config().raft_voter;
+        if is_voter {
+            capability.features = capability
+                .features
+                .with(zenith_core::CapabilityFlags::CONSENSUS_VOTER);
+        }
+        raft_node.set_voter(is_voter);
+        // Yeteneği el sıkışma katmanına duyur: peer'lar bu node'u seed/NAT
+        // üzerinden tanıdığında da voter/learner ayrımını yapabilsin.
+        zenith_net::set_local_capability(capability.clone());
+
+        // Deney kipi: yapay ağ gecikmesi. Üretimde 0 (etkisiz).
+        let sim_latency = self.ctx.config().simulated_latency_ms;
+        if sim_latency > 0 {
+            zenith_net::set_simulated_latency_ms(sim_latency);
+            warn!(
+                %node_id,
+                latency_ms = sim_latency,
+                "DENEY KİPİ: alınan her mesaja yapay gecikme ekleniyor — üretim kurulumu değildir"
+            );
+        }
+        info!(
+            %node_id,
+            raft_voter = is_voter,
+            "consensus rolü: {}",
+            if is_voter { "voter (oy kullanır)" } else { "learner (replikasyon alır, oy kullanmaz)" }
+        );
         info!(
             cpu_cores = capability.cpu_cores,
             ram_mb = capability.ram_mb,
@@ -393,13 +470,23 @@ impl NodeOrchestrator {
             });
         }
 
-        // Discovery olaylarını dinle → Raft peer listesini dinamik güncelle.
+        // Discovery olaylarını dinle → Raft üyeliğini dinamik güncelle.
+        //
+        // Peer'lar voter ve learner olarak ayrılır: `CONSENSUS_VOTER` bayrağını
+        // duyuran node'lar quorum'a girer, geri kalanlar learner olur
+        // (replikasyon alır, oy kullanmaz). Bayrağı henüz bilinmeyen peer
+        // temkinli biçimde learner sayılır — capability geldiğinde periyodik
+        // yeniden sınıflandırma onu voter'a taşır.
         {
             let raft_handle_peers = raft_handle.clone();
+            let watcher_peers = Arc::clone(&shared_peers);
             let mut event_rx = self.ctx.events().subscribe();
             let mut peer_shutdown = raft_shutdown_rx.clone();
             tokio::spawn(async move {
                 let mut known_peers: Vec<NodeId> = vec![];
+                let mut last_sent: Option<(Vec<NodeId>, Vec<NodeId>)> = None;
+                let mut reclassify = tokio::time::interval(std::time::Duration::from_secs(5));
+
                 loop {
                     tokio::select! {
                         biased;
@@ -411,30 +498,40 @@ impl NodeOrchestrator {
                             }
                         }
 
+                        _ = reclassify.tick() => {
+                            push_membership(
+                                &raft_handle_peers,
+                                &watcher_peers,
+                                &known_peers,
+                                &mut last_sent,
+                            )
+                            .await;
+                        }
+
                         result = event_rx.recv() => {
                             match result {
                                 Ok(ZenithEvent::Node(NodeEvent::PeerDiscovered { peer, .. })) => {
                                     let pid = peer.node_id;
                                     if !known_peers.contains(&pid) {
                                         known_peers.push(pid);
-                                        if let Err(e) =
-                                            raft_handle_peers.update_peers(known_peers.clone()).await
-                                        {
-                                            warn!(%pid, error = %e, "raft update_peers başarısız");
-                                        } else {
-                                            debug!(%pid, peers = known_peers.len(), "raft peer eklendi");
-                                        }
+                                        push_membership(
+                                            &raft_handle_peers,
+                                            &watcher_peers,
+                                            &known_peers,
+                                            &mut last_sent,
+                                        )
+                                        .await;
                                     }
                                 }
                                 Ok(ZenithEvent::Node(NodeEvent::PeerLost { node_id: pid, .. })) => {
                                     known_peers.retain(|id| *id != pid);
-                                    if let Err(e) =
-                                        raft_handle_peers.update_peers(known_peers.clone()).await
-                                    {
-                                        warn!(%pid, error = %e, "raft update_peers başarısız");
-                                    } else {
-                                        debug!(%pid, peers = known_peers.len(), "raft peer çıkarıldı");
-                                    }
+                                    push_membership(
+                                        &raft_handle_peers,
+                                        &watcher_peers,
+                                        &known_peers,
+                                        &mut last_sent,
+                                    )
+                                    .await;
                                 }
                                 // Diğer event tipleri — ilgilenmiyoruz.
                                 Ok(_) => {}
@@ -647,12 +744,21 @@ impl NodeOrchestrator {
         match zenith_api::generate_token("admin", vec!["admin".into()], 86400, &jwt_secret) {
             Ok(token) => {
                 info!(token = %token, "başlangıç JWT token (24h geçerli)");
-                // Token'ı dosyaya yaz — curl testleri için kolaylık.
-                let token_path = std::path::Path::new("/tmp/zenith_token");
-                if let Err(e) = std::fs::write(token_path, &token) {
-                    warn!(error = %e, "token dosyaya yazılamadı");
-                } else {
-                    info!("token /tmp/zenith_token dosyasına yazıldı");
+                // Token dosyası veri dizinine yazılır. Eskiden "/tmp/zenith_token"
+                // sabit yazılıydı: Windows'ta böyle bir dizin yok, dolayısıyla
+                // yazma sessizce başarısız oluyordu. Veri dizini her platformda
+                // mevcut ve konumu config'ten biliniyor — çok makineli
+                // kurulumlarda token'ı her node'da aynı göreli yoldan okumak
+                // için de gerekli.
+                let token_path = self.ctx.config().data_dir.join("zenith_token");
+                match std::fs::write(&token_path, &token) {
+                    Ok(()) => {
+                        restrict_token_file(&token_path);
+                        info!(path = %token_path.display(), "token dosyaya yazıldı");
+                    }
+                    Err(e) => {
+                        warn!(path = %token_path.display(), error = %e, "token dosyaya yazılamadı");
+                    }
                 }
             }
             Err(e) => {
@@ -676,16 +782,6 @@ impl NodeOrchestrator {
         let api_state = api_state.with_peers(Arc::clone(&peers));
         let api_state = api_state.with_state_view(Arc::clone(&task_state_view));
 
-        // KV store — distributed key-value, SQLite ile kalıcı depolama.
-        let kv_path = self.ctx.config().kv_db_path();
-        let kv_store = if kv_path.parent().is_some_and(|p| p.exists()) {
-            zenith_system::KvStore::open(&kv_path).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "kv sqlite açılamadı, in-memory kullanılıyor");
-                zenith_system::KvStore::new()
-            })
-        } else {
-            zenith_system::KvStore::new()
-        };
         let api_state = api_state.with_kv_store(Arc::clone(&kv_store));
         let api_state = api_state.with_raft_handle(raft_handle.clone());
         info!(%node_id, "kv store + raft handle hazır");
@@ -900,6 +996,140 @@ impl NodeOrchestrator {
     }
 }
 
+/// Açılıştaki güvenlik duruşu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityPosture {
+    /// Grid secret var — keşif HMAC'li, mTLS kökü türetilebilir.
+    Secured,
+    /// Secret yok ama yalnızca localhost dinleniyor — dış erişim yok.
+    LocalOnlyUnsecured,
+    /// Secret yok, dışa açık; kullanıcı riski açıkça kabul etmiş.
+    ExposedUnsecured,
+}
+
+/// Güvenli varsayılan denetimi.
+///
+/// `jwt_secret` yalnızca API şifresi değil, **grid üyeliğinin tanımıdır**:
+/// keşif anonsları onunla HMAC'lenir ve QUIC mTLS'in sertifika kökü ondan
+/// türetilir. Secret yoksa bu iki koruma da sessizce devre dışı kalır — ağa
+/// erişen herkes kümeye katılabilir, sahte anons yollayabilir. Eskiden bu
+/// durumda hiçbir uyarı verilmiyordu.
+///
+/// Localhost'ta secret'sız çalışmak kabul edilebilir (dış erişim yok).
+/// Dış arayüze açılırken değil: bu durumda ya secret verilmeli ya da risk
+/// `allow_insecure` ile açıkça kabul edilmeli.
+fn check_security_posture(
+    has_secret: bool,
+    bind: std::net::IpAddr,
+    allow_insecure: bool,
+) -> Result<SecurityPosture> {
+    if has_secret {
+        return Ok(SecurityPosture::Secured);
+    }
+    if bind.is_loopback() {
+        return Ok(SecurityPosture::LocalOnlyUnsecured);
+    }
+    if allow_insecure {
+        return Ok(SecurityPosture::ExposedUnsecured);
+    }
+    Err(ZenithError::Internal(format!(
+        "güvensiz kurulum reddedildi: jwt_secret ayarlanmamış ve node dış arayüze \
+         bağlanıyor ({bind}).\n\
+         jwt_secret grid üyeliğini tanımlar — o olmadan keşif anonsları doğrulanmaz \
+         ve QUIC mTLS devre dışı kalır; ağa erişen herkes kümeye katılabilir.\n\
+         Çözüm: config'e jwt_secret ekleyin (en az 32 karakter).\n\
+         Riski bilerek kabul ediyorsanız: allow_insecure = true"
+    )))
+}
+
+/// Token dosyasını yalnızca sahibinin okuyabileceği hâle getirir.
+///
+/// Dosya 24 saat geçerli bir admin token'ı içerir; ortak kullanılan
+/// makinelerde diğer kullanıcıların okuyabilmesi cluster'ın tamamına erişim
+/// demektir. Windows'ta dosya veri dizininin ACL'lerini devralır.
+fn restrict_token_file(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            warn!(error = %e, "token dosyası izinleri kısıtlanamadı");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Bilinen peer'ları voter/learner olarak ayırır ve değişiklik varsa Raft'a bildirir.
+///
+/// Voter = discovery anonsunda `CONSENSUS_VOTER` bayrağını taşıyan peer.
+/// Capability'si henüz bilinmeyen peer temkinli biçimde **learner** sayılır:
+/// quorum'u bilinmeyen bir node ile şişirmek, onu birkaç saniye geç eklemekten
+/// çok daha risklidir. Periyodik yeniden sınıflandırma capability geldiğinde
+/// node'u voter'a taşır.
+async fn push_membership(
+    raft: &zenith_consensus::RaftHandle,
+    peers: &Arc<zenith_net::PeerRegistry>,
+    known: &[NodeId],
+    last_sent: &mut Option<(Vec<NodeId>, Vec<NodeId>)>,
+) {
+    let entries = peers.list().await;
+
+    let mut voters = Vec::new();
+    let mut learners = Vec::new();
+    for &id in known {
+        let is_voter = entries
+            .iter()
+            .find(|e| e.info.id == id)
+            .and_then(|e| e.capability.as_ref())
+            .is_some_and(|c| {
+                c.features
+                    .contains(zenith_core::CapabilityFlags::CONSENSUS_VOTER)
+            });
+        if is_voter {
+            voters.push(id);
+        } else {
+            learners.push(id);
+        }
+    }
+
+    // Deterministik sıra — gereksiz güncelleme göndermemek için.
+    voters.sort_unstable_by_key(|id| *id.as_uuid());
+    learners.sort_unstable_by_key(|id| *id.as_uuid());
+
+    if last_sent.as_ref() == Some(&(voters.clone(), learners.clone())) {
+        return;
+    }
+
+    // Raft 3-7 üye için tasarlanmıştır; fazlası quorum'u ve dolayısıyla
+    // seçim/commit gecikmesini büyütür. Operatörü erkenden uyar.
+    let voter_count = voters.len() + 1; // + kendisi
+    if voter_count > 7 {
+        warn!(
+            voters = voter_count,
+            "Raft voter sayısı 7'yi aştı — seçim ve commit gecikmesi belirgin şekilde artar. \
+             Fazladan makinelerde config'te `raft_voter = false` yapın (learner olurlar: \
+             veriyi ve görevleri almaya devam ederler, sadece oy kullanmazlar)."
+        );
+    }
+
+    match raft
+        .update_membership(voters.clone(), learners.clone())
+        .await
+    {
+        Ok(()) => {
+            info!(
+                voters = voter_count,
+                learners = learners.len(),
+                "raft üyeliği güncellendi"
+            );
+            *last_sent = Some((voters, learners));
+        }
+        Err(e) => warn!(error = %e, "raft update_membership başarısız"),
+    }
+}
+
 /// Raft tarafından commit edilmiş bir log entry'sini apply eder.
 ///
 /// Wire format: [tag][payload]
@@ -934,5 +1164,64 @@ async fn apply_committed_entry(
         other => {
             tracing::debug!(tag = other, index, "bilinmeyen komut tag — atlandı");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().expect("geçerli IP")
+    }
+
+    #[test]
+    fn secret_present_is_always_secured() {
+        for addr in ["127.0.0.1", "0.0.0.0", "192.168.1.10", "::1"] {
+            assert_eq!(
+                check_security_posture(true, ip(addr), false).unwrap(),
+                SecurityPosture::Secured,
+                "secret varken {addr} güvenli sayılmalı"
+            );
+        }
+    }
+
+    #[test]
+    fn no_secret_on_loopback_is_allowed() {
+        for addr in ["127.0.0.1", "::1"] {
+            assert_eq!(
+                check_security_posture(false, ip(addr), false).unwrap(),
+                SecurityPosture::LocalOnlyUnsecured,
+                "{addr} localhost — dış erişim yok, başlatmaya izin verilmeli"
+            );
+        }
+    }
+
+    #[test]
+    fn no_secret_exposed_is_refused() {
+        // Asıl koruma: secret'sız dış arayüze açılmak sessizce geçmemeli.
+        for addr in ["0.0.0.0", "192.168.1.10", "10.0.0.5"] {
+            let err = check_security_posture(false, ip(addr), false)
+                .expect_err("{addr} için başlatma reddedilmeliydi");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("jwt_secret"),
+                "hata mesajı çözümü söylemeli: {msg}"
+            );
+            assert!(
+                msg.contains("allow_insecure"),
+                "hata mesajı bilinçli geçiş yolunu söylemeli: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_secret_exposed_allowed_when_opted_in() {
+        assert_eq!(
+            check_security_posture(false, ip("0.0.0.0"), true).unwrap(),
+            SecurityPosture::ExposedUnsecured,
+            "risk açıkça kabul edildiyse başlatılmalı"
+        );
     }
 }

@@ -2,7 +2,9 @@
 
 **Zaten sahip olduğun cihazları tek bir dayanıklı kişisel bulut'a dönüştür.** Zenith, eski laptop ve masaüstü bilgisayarlarının CPU, RAM ve depolamasını tek bir grid'de birleştirir: dosyalar erasure coding ile cihazlara dağılır — bir makine ölse hiçbir şey kaybolmaz — ve ağır işler en boştaki node'da çalışır.
 
-**349 test · 11 crate · ~33.000 satır Rust · clippy temiz**
+**405 test · 13 crate · ~30.060 satır Rust · clippy temiz**
+
+👉 İlk kez mi kuruyorsunuz? [Başlangıç Kılavuzu](QUICKSTART.md)
 
 ```bash
 # 60 saniyelik kanıt — Docker gerekmez:
@@ -199,7 +201,7 @@ curl http://localhost:9082/v1/kv/merhaba -H "Authorization: Bearer $TOKEN"
 ## Test
 
 ```bash
-# Tüm 349 testi çalıştır
+# Tüm 405 testi çalıştır
 cargo test --workspace
 
 # Clippy (sıfır uyarı)
@@ -262,11 +264,17 @@ GitHub Actions ile `ubuntu-latest` üzerinde 7 iş (+ Windows):
 
 ## Lisans
 
-**Community Edition**: Apache 2.0 — ticari kullanım dahil ücretsiz.
+Apache 2.0 — tek lisans, deponun tamamı. Bkz. [LICENSE](LICENSE).
 
-**Enterprise Edition**: Ticari lisans — ölçekli üretim için gelişmiş özellikler.
+Daha önce depo, ücretsiz bir "Community Edition" ile `enterprise/` altındaki
+ticari bir "Enterprise Edition" olarak ikiye ayrılmıştı. Bu ayrım tutarsızdı:
+Apache lisanslı crate'ler ticari crate'e zorunlu bağımlıydı, yani "Community
+Edition" tek başına derlenip dağıtılamıyordu. Ayrıca `enterprise/` klasörü
+tanıtılan özellik listesini değil, yalnızca rol yönetimi ve kayıt tutma
+kodunu içeriyordu. Ayrım kaldırıldı; o modüller artık
+`crates/zenith-enterprise` altında, diğer her şeyle aynı Apache 2.0 lisansıyla.
 
-Detaylar için [LICENSING.md](LICENSING.md) dosyasına bakın.
+Lisans soruları: veliercann10@gmail.com
 
 ---
 

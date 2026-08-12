@@ -63,6 +63,12 @@ impl RaftLog {
         self.snapshot_index
     }
 
+    /// Snapshot sınırındaki entry'nin term'i.
+    #[must_use]
+    pub fn snapshot_term(&self) -> u64 {
+        self.snapshot_term
+    }
+
     /// Entry sayısını döner.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -81,10 +87,17 @@ impl RaftLog {
         if through_index <= self.snapshot_index {
             return 0;
         }
-        // through_index'teki entry'nin term'ini bul.
-        if let Some(entry) = self.get(through_index) {
-            self.snapshot_term = entry.term;
+        // Log'un ötesini compact etmek hayalet snapshot sınırı yaratır
+        // (last_index() var olmayan entry'leri işaret etmeye başlar).
+        if through_index > self.last_index() {
+            return 0;
         }
+        // Snapshot sınırının term'i, o index'teki entry'nin term'idir.
+        // Bulunamıyorsa log tutarsızdır — compaction'ı yapma.
+        let Some(term) = self.get(through_index).map(|e| e.term) else {
+            return 0;
+        };
+        self.snapshot_term = term;
         self.snapshot_index = through_index;
 
         // entries vec'ten snapshot_index ve altını sil.
@@ -123,30 +136,136 @@ impl RaftLog {
         (first_index, last_index, entries)
     }
 
+    /// Raft log index'ini `entries` vec'indeki konuma çevirir.
+    ///
+    /// Compaction sonrası `entries[0]` artık index 1 değildir — ilk kalan
+    /// entry `snapshot_index + 1`'dir. Konum hesabı yapan HER yol bu
+    /// dönüşümü kullanmak zorundadır; doğrudan `index - 1` kullanmak
+    /// compaction'dan sonra tüm log'u erişilemez hâle getirir.
+    ///
+    /// `None` = index snapshot'ın içinde kalıyor (artık log'da yok) ya da 0.
+    fn position(&self, index: u64) -> Option<usize> {
+        if index == 0 || index <= self.snapshot_index {
+            return None;
+        }
+        usize::try_from(index - self.snapshot_index - 1).ok()
+    }
+
     /// Verilen index'teki entry'yi döner.
     #[must_use]
     pub fn get(&self, index: u64) -> Option<&LogEntry> {
-        if index == 0 {
-            return None;
-        }
-        self.entries.get((index - 1) as usize)
+        self.entries.get(self.position(index)?)
     }
 
     /// Storage'dan yüklenen entry'leri geri yükler (node restart).
+    ///
+    /// Compact edilmiş bir log restore ediliyorsa `restore_snapshot_meta`
+    /// ÖNCE çağrılmalıdır — yoksa entry'lerin index tabanı yanlış hesaplanır.
     pub fn restore(&mut self, entries: Vec<LogEntry>) {
         self.entries = entries;
-        // commit_index ve last_applied sıfırdan başlar;
-        // Raft protokolü gereği bunlar snapshot meta'dan set edilir.
+        // commit_index ve last_applied snapshot sınırından başlar: snapshot'ın
+        // kapsadığı entry'ler tanım gereği zaten apply edilmiştir.
+        self.commit_index = self.commit_index.max(self.snapshot_index);
+        self.last_applied = self.last_applied.max(self.snapshot_index);
+    }
+
+    /// Alınan bir fotoğrafı uygular: log tamamen atılır ve sınır fotoğrafın
+    /// kapsadığı yere taşınır.
+    ///
+    /// Follower çok geride kaldığında (ihtiyaç duyduğu entry'ler lider
+    /// tarafından compact edilmiş) tek kurtuluş yolu budur. Fotoğraf sınırına
+    /// kadar olan her şey tanım gereği commit edilmiş ve uygulanmıştır.
+    ///
+    /// Fotoğrafın kapsadığı index mevcut son index'ten küçükse çağrı yok
+    /// sayılır — geriye gitmek log kaybına yol açardı.
+    pub fn install_snapshot(&mut self, last_included_index: u64, last_included_term: u64) -> bool {
+        if last_included_index <= self.snapshot_index {
+            return false;
+        }
+
+        // Fotoğraf sınırındaki entry elimizde ve term'i uyuşuyorsa, log'un
+        // gerisi tutarlıdır — sadece o noktaya kadarını kes, kalanı koru.
+        if let Some(entry) = self.get(last_included_index) {
+            if entry.term == last_included_term {
+                self.compact(last_included_index);
+                self.commit_index = self.commit_index.max(last_included_index);
+                self.last_applied = self.last_applied.max(last_included_index);
+                return true;
+            }
+        }
+
+        // Aksi hâlde log'umuz fotoğrafla çelişiyor: tamamen at.
+        self.entries.clear();
+        self.snapshot_index = last_included_index;
+        self.snapshot_term = last_included_term;
+        self.commit_index = last_included_index;
+        self.last_applied = last_included_index;
+        true
+    }
+
+    /// Restart sonrası snapshot sınırını geri yükler (storage'daki meta'dan).
+    ///
+    /// `restore`'dan önce çağrılmalıdır.
+    pub fn restore_snapshot_meta(&mut self, last_included_index: u64, last_included_term: u64) {
+        self.snapshot_index = last_included_index;
+        self.snapshot_term = last_included_term;
+        self.commit_index = self.commit_index.max(last_included_index);
+        self.last_applied = self.last_applied.max(last_included_index);
     }
 
     /// `prev_index`'ten sonraki entry'leri döner (AppendEntries için).
+    ///
+    /// `prev_index` snapshot'ın gerisindeyse boş döner — o follower'a normal
+    /// replikasyon yapılamaz, snapshot transferi gerekir.
+    ///
+    /// Sınırsızdır; ağ üzerinden gönderim için `entries_from_capped` kullanın.
     #[must_use]
     pub fn entries_from(&self, prev_index: u64) -> Vec<LogEntry> {
-        let start = prev_index as usize;
+        self.entries_from_capped(prev_index, usize::MAX, usize::MAX)
+    }
+
+    /// `entries_from`'un sayı ve bayt sınırlı hâli — ağa gönderim için.
+    ///
+    /// Sınırsız sürüm, geride kalmış her follower için log kuyruğunun
+    /// TAMAMINI klonlar. Lider bunu her heartbeat'te (100 ms) her peer için
+    /// yaptığından, 20 peer'lık bir cluster'da saniyede 200 tam klon anlamına
+    /// gelir; üstelik ortaya çıkan mesaj wire frame sınırını (16 MiB) aşabilir.
+    ///
+    /// Geride kalan follower birkaç turda yetişir — heartbeat 100 ms olduğu
+    /// için bu pratikte gecikme yaratmaz.
+    ///
+    /// Not: tek bir entry `max_bytes`'ı aşsa bile en az bir entry döndürülür;
+    /// aksi hâlde büyük bir entry replikasyonu kalıcı olarak kilitlerdi.
+    #[must_use]
+    pub fn entries_from_capped(
+        &self,
+        prev_index: u64,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> Vec<LogEntry> {
+        if prev_index < self.snapshot_index {
+            return vec![];
+        }
+        let Ok(start) = usize::try_from(prev_index - self.snapshot_index) else {
+            return vec![];
+        };
         if start >= self.entries.len() {
             return vec![];
         }
-        self.entries[start..].to_vec()
+
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        for entry in &self.entries[start..] {
+            if !out.is_empty()
+                && (out.len() >= max_entries
+                    || bytes.saturating_add(entry.command.len()) > max_bytes)
+            {
+                break;
+            }
+            bytes = bytes.saturating_add(entry.command.len());
+            out.push(entry.clone());
+        }
+        out
     }
 
     /// Follower'da tutarsız entry'leri sil, yenileri ekle.
@@ -156,22 +275,51 @@ impl RaftLog {
         prev_term: u64,
         entries: Vec<LogEntry>,
     ) -> bool {
+        // prev_index snapshot'ın gerisinde: bu follower çok geride kalmış,
+        // eksik entry'ler artık log'da yok. Snapshot transferi gerekir.
+        if prev_index < self.snapshot_index {
+            return false;
+        }
+
         // prev_index tutarlılık kontrolü.
-        if prev_index > 0 {
+        if prev_index == self.snapshot_index {
+            // Snapshot sınırındayız — term karşılaştırması snapshot_term'e karşı.
+            if prev_index > 0 && prev_term != self.snapshot_term {
+                return false;
+            }
+        } else {
             match self.get(prev_index) {
                 Some(e) if e.term == prev_term => {}
                 _ => return false,
             }
         }
 
-        // Çakışan entry'leri sil.
-        if prev_index < self.entries.len() as u64 {
-            self.entries.truncate(prev_index as usize);
+        // Çakışan entry'leri sil — log index'i vec konumuna çevirerek.
+        let keep = (prev_index - self.snapshot_index) as usize;
+        if keep < self.entries.len() {
+            self.entries.truncate(keep);
         }
 
         // Yeni entry'leri ekle.
         self.entries.extend(entries);
         true
+    }
+
+    /// `index`'ten SONRAKİ entry'leri siler (`index`'in kendisi kalır).
+    ///
+    /// Diske yazılamayan entry'leri bellekten geri almak için kullanılır:
+    /// yazılmamış bir entry'yi log'da tutmak, sonraki turlarda gerçekte var
+    /// olmayan bir ilerleme gösterir.
+    pub fn truncate_after(&mut self, index: u64) {
+        if index < self.snapshot_index {
+            return;
+        }
+        let Ok(keep) = usize::try_from(index - self.snapshot_index) else {
+            return;
+        };
+        if keep < self.entries.len() {
+            self.entries.truncate(keep);
+        }
     }
 
     /// Commit index'i günceller (sadece ileri gidebilir).
@@ -300,5 +448,219 @@ mod tests {
         let entries = log.entries_from(1);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].command, b"b");
+    }
+
+    // -----------------------------------------------------------------------
+    // Compaction regresyon testleri
+    //
+    // Hata: `get`/`entries_from`/`append_entries` konumsal indeksleme yapıyor
+    // ve `compact()`'in yarattığı kaymayı hesaba katmıyordu. Sonuç: log
+    // COMPACT_THRESHOLD'u (1000) aştığı anda replikasyon sessizce ölüyor ve
+    // commit edilmiş entry'ler hiç apply edilmeden kayboluyordu.
+    // -----------------------------------------------------------------------
+
+    /// Compact edilmiş log'u kurar: 1..=1200 entry, sonra compact(1000).
+    fn compacted_log() -> RaftLog {
+        let mut log = RaftLog::new();
+        for i in 1..=1200u64 {
+            log.append(1, format!("cmd-{i}").into_bytes());
+        }
+        assert_eq!(log.compact(1000), 1000, "1000 entry silinmeliydi");
+        log
+    }
+
+    #[test]
+    fn compaction_keeps_remaining_entries_reachable() {
+        let log = compacted_log();
+        assert_eq!(log.last_index(), 1200);
+        assert_eq!(log.len(), 200);
+
+        // Snapshot'tan SONRAKİ entry'ler hâlâ okunabilmeli.
+        for idx in [1001u64, 1100, 1200] {
+            let entry = log
+                .get(idx)
+                .unwrap_or_else(|| panic!("get({idx}) compaction sonrası None döndü"));
+            assert_eq!(entry.index, idx);
+            assert_eq!(entry.command, format!("cmd-{idx}").into_bytes());
+        }
+
+        // Snapshot'ın İÇİNDE kalanlar artık yok — None dönmeli.
+        assert!(log.get(1000).is_none());
+        assert!(log.get(1).is_none());
+    }
+
+    #[test]
+    fn entries_from_works_after_compaction() {
+        let log = compacted_log();
+
+        let slice = log.entries_from(1100);
+        assert_eq!(slice.len(), 100, "lider follower'a entry gönderemiyor");
+        assert_eq!(slice[0].index, 1101);
+        assert_eq!(slice[0].command, b"cmd-1101");
+
+        // Snapshot sınırından itibaren tüm kalan log.
+        assert_eq!(log.entries_from(1000).len(), 200);
+
+        // Snapshot'ın gerisi: normal replikasyon yapılamaz (snapshot gerekir).
+        assert!(log.entries_from(999).is_empty());
+    }
+
+    #[test]
+    fn append_entries_works_after_compaction() {
+        let mut log = compacted_log();
+
+        // Follower tutarlılık kontrolü compaction sonrası da geçmeli.
+        assert!(
+            log.append_entries(1200, 1, vec![]),
+            "follower tutarlılık kontrolü compaction sonrası başarısız"
+        );
+
+        // Yeni entry eklenebilmeli.
+        let new_entry = LogEntry {
+            term: 2,
+            index: 1201,
+            command: b"cmd-1201".to_vec(),
+        };
+        assert!(log.append_entries(1200, 1, vec![new_entry]));
+        assert_eq!(log.last_index(), 1201);
+        assert_eq!(log.get(1201).unwrap().command, b"cmd-1201");
+    }
+
+    #[test]
+    fn append_entries_at_snapshot_boundary() {
+        let mut log = compacted_log();
+        // prev_index tam snapshot sınırında — term snapshot_term ile eşleşmeli.
+        assert!(
+            log.append_entries(1000, 1, vec![]),
+            "snapshot sınırı kabul edilmeli"
+        );
+        // Yanlış term reddedilmeli.
+        assert!(!log.append_entries(1000, 99, vec![]));
+    }
+
+    #[test]
+    fn append_entries_rejects_index_behind_snapshot() {
+        let mut log = compacted_log();
+        // Bu follower çok geride — snapshot transferi gerekir, sessizce
+        // "başarılı" denmemeli.
+        assert!(!log.append_entries(500, 1, vec![]));
+    }
+
+    #[test]
+    fn compaction_does_not_silently_drop_committed_entries() {
+        // Asıl veri kaybı senaryosu: commit edilmiş ama henüz apply edilmemiş
+        // entry'ler compaction sonrası buharlaşıyordu.
+        let mut log = RaftLog::new();
+        for i in 1..=1200u64 {
+            log.append(1, format!("cmd-{i}").into_bytes());
+        }
+
+        log.commit(1100);
+        assert_eq!(log.drain_applied().len(), 1100);
+
+        log.compact(1000);
+
+        log.commit(1200);
+        let applied = log.drain_applied();
+        assert_eq!(applied.len(), 100, "commit edilmiş entry'ler kayboldu");
+        assert_eq!(applied[0].command, b"cmd-1101");
+        assert_eq!(applied[99].command, b"cmd-1200");
+    }
+
+    #[test]
+    fn compact_beyond_log_end_is_noop() {
+        let mut log = RaftLog::new();
+        log.append(1, b"a".to_vec());
+        log.append(1, b"b".to_vec());
+
+        // Log'un ötesini compact etmek hayalet sınır yaratmamalı.
+        assert_eq!(log.compact(50), 0);
+        assert_eq!(log.snapshot_index(), 0);
+        assert_eq!(log.last_index(), 2);
+        assert!(log.get(2).is_some());
+    }
+
+    // -----------------------------------------------------------------------
+    // Gönderim sınırları
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn capped_entries_respect_count_limit() {
+        let mut log = RaftLog::new();
+        for i in 1..=500u64 {
+            log.append(1, format!("cmd-{i}").into_bytes());
+        }
+
+        let batch = log.entries_from_capped(0, 64, usize::MAX);
+        assert_eq!(batch.len(), 64, "sayı sınırı uygulanmadı");
+        assert_eq!(batch[0].index, 1);
+        assert_eq!(batch[63].index, 64);
+
+        // Bir sonraki tur kaldığı yerden devam etmeli.
+        let next = log.entries_from_capped(64, 64, usize::MAX);
+        assert_eq!(next[0].index, 65);
+    }
+
+    #[test]
+    fn capped_entries_respect_byte_limit() {
+        let mut log = RaftLog::new();
+        for _ in 0..10 {
+            log.append(1, vec![0u8; 1000]);
+        }
+
+        // 2500 bayt sınırı → 1000 baytlık 2 entry sığar, 3.'sü aşar.
+        let batch = log.entries_from_capped(0, usize::MAX, 2500);
+        assert_eq!(batch.len(), 2, "bayt sınırı uygulanmadı");
+    }
+
+    #[test]
+    fn oversized_single_entry_still_sent() {
+        // Tek entry sınırı aşsa bile gönderilmeli — aksi hâlde replikasyon
+        // kalıcı olarak kilitlenirdi.
+        let mut log = RaftLog::new();
+        log.append(1, vec![0u8; 10_000]);
+        log.append(1, vec![0u8; 10]);
+
+        let batch = log.entries_from_capped(0, usize::MAX, 100);
+        assert_eq!(batch.len(), 1, "büyük entry atlanmamalı");
+        assert_eq!(batch[0].command.len(), 10_000);
+    }
+
+    #[test]
+    fn capped_entries_work_after_compaction() {
+        let log = compacted_log(); // 1..=1200, compact(1000)
+        let batch = log.entries_from_capped(1000, 64, usize::MAX);
+        assert_eq!(batch.len(), 64);
+        assert_eq!(batch[0].index, 1001, "snapshot sonrası ilk entry yanlış");
+    }
+
+    #[test]
+    fn uncapped_entries_from_is_unchanged() {
+        // entries_from artık capped sürüme delege ediyor — davranışı aynı kalmalı.
+        let mut log = RaftLog::new();
+        for i in 1..=200u64 {
+            log.append(1, format!("cmd-{i}").into_bytes());
+        }
+        assert_eq!(log.entries_from(0).len(), 200);
+        assert_eq!(log.entries_from(150).len(), 50);
+        assert!(log.entries_from(200).is_empty());
+    }
+
+    #[test]
+    fn restore_with_snapshot_meta_reconstructs_indexing() {
+        // Node restart: storage'da snapshot sınırı + kalan entry'ler var.
+        let source = compacted_log();
+        let surviving: Vec<LogEntry> = source.entries_from(1000);
+        assert_eq!(surviving.len(), 200);
+
+        let mut restored = RaftLog::new();
+        restored.restore_snapshot_meta(1000, 1);
+        restored.restore(surviving);
+
+        assert_eq!(restored.last_index(), 1200);
+        assert_eq!(restored.get(1200).unwrap().command, b"cmd-1200");
+        assert_eq!(restored.entries_from(1199).len(), 1);
+        // Snapshot'ın kapsadığı entry'ler zaten uygulanmış sayılır.
+        assert_eq!(restored.last_applied(), 1000);
     }
 }
