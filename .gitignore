@@ -56,3 +56,10 @@ discovery-kit.md
 # Olcum ciktilari (calisma artigi)
 measurements/
 scale-results-*.csv
+
+# Killer demo ve elle yapilan testlerin kok dizinde biraktigi dosyalar.
+# Uretilen veri; depoya girmemeli.
+/bigfile.bin
+/smallfile.bin
+/test.txt
+/indirilen_test.txt
