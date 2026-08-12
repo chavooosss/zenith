@@ -1,0 +1,149 @@
+name: Release
+
+# Sürüm etiketi atıldığında çalışır:
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# Amaç: birinin Zenith'i denemek için Rust kurup 10 dakika derlemek zorunda
+# kalmaması. Üç platform için hazır dosya üretilip Release'e yüklenir.
+on:
+  push:
+    tags: ["v*"]
+  # Etiket atmadan denemek için elle tetiklenebilir (Release oluşturmaz).
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            cross: false
+            ext: ""
+          - label: linux-aarch64
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            cross: true
+            ext: ""
+          - label: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            cross: false
+            ext: ".exe"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust deps
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # ARM64 çapraz derleme için linker gerekiyor (CI'daki cross-arm64
+      # job'ıyla aynı kurulum).
+      - name: Install cross linker
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          mkdir -p .cargo
+          cat >> .cargo/config.toml <<'EOF'
+          [target.aarch64-unknown-linux-gnu]
+          linker = "aarch64-linux-gnu-gcc"
+          EOF
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }} -p zenith-node -p zenith-cli
+
+      # Kullanıcının indirdiği arşivde binary'lerin yanında en azından
+      # başlangıç kılavuzu ve lisans bulunsun.
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="zenith-${{ matrix.label }}"
+          mkdir -p "$DIR"
+          cp "target/${{ matrix.target }}/release/zenith-node${{ matrix.ext }}" "$DIR/"
+          cp "target/${{ matrix.target }}/release/zenith${{ matrix.ext }}" "$DIR/"
+          cp QUICKSTART.md LICENSE "$DIR/"
+          cp config/node.toml "$DIR/node.toml.example"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            7z a "$DIR.zip" "$DIR"
+          else
+            tar czf "$DIR.tar.gz" "$DIR"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zenith-${{ matrix.label }}
+          path: |
+            zenith-${{ matrix.label }}.tar.gz
+            zenith-${{ matrix.label }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    # Yalnızca gerçek etiket push'unda Release oluştur; workflow_dispatch
+    # yalnızca derlemenin çalıştığını görmek için.
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ## Kurulum
+
+            Platformunuza uygun arşivi indirin, açın ve çalıştırın.
+            Rust kurmanıza gerek yok — tek dosyadır, harici bağımlılığı yoktur.
+
+            İlk kez mi kuruyorsunuz? Arşivin içindeki `QUICKSTART.md`.
+
+            ### Doğrulama
+
+            `SHA256SUMS.txt` ile indirdiğiniz dosyanın bütünlüğünü
+            doğrulayabilirsiniz:
+
+            ```bash
+            sha256sum -c SHA256SUMS.txt --ignore-missing
+            ```
+
+            ### Bilinen sınırlar
+
+            Bu yazılım üretimde çalışmadı. Test edilen en büyük kurulum tek
+            makinede 20 süreç ve gerçek ağda 2 makinedir. Ayrıntılar için
+            `QUICKSTART.md` içindeki "Bilinen sınırlar" bölümüne bakın.
