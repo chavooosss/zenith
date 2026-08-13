@@ -279,10 +279,15 @@ Dürüst olmak gerekirse, bilmeniz gerekenler:
 
 - **Üretimde çalışmadı.** Test edilen en büyük kurulum: tek makinede 20 süreç
   ve gerçek ağda 2 makine.
-- **Node'lar arası API çağrıları şifresiz HTTP.** Node-to-node veri trafiği
-  şifreli (QUIC/TLS), ama bazı iç HTTP çağrıları değil.
-- **Durum fotoğrafı 2 MB ile sınırlı.** Bundan büyük durumlar için parçalı
-  aktarım henüz yok.
+- **İstemci ile node arasındaki API şifresiz.** Node'lar arası trafiğin
+  tamamı wire protokolünden gider ve TLS/QUIC yapılandırıldığında şifrelenir;
+  ancak CLI, ağ geçidi ve `curl` gibi istemcilerin konuştuğu HTTP API'sinde
+  TLS yok.
+- **Şifreleme yapılandırmaya bağlı.** `tls.mode = "disabled"` ile node'lar
+  arası taşıma da düz metin. Gösteri betikleri bu modda çalışır.
+- **Durum fotoğrafı bellekte biriktirilir.** Aktarım 1 MiB'lık parçalar
+  hâlinde yapılıyor, ama alıcı node parçaları belleğe topluyor; diske
+  akıtmalı aktarım yok.
 - **Konteyner çalıştıramaz.** İş yükleri WASM modülü veya yerleşik
   fonksiyonlar olmalı.
 - **Jepsen benzeri bir tutarlılık testinden geçmedi.**

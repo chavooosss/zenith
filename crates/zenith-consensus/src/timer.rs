@@ -19,13 +19,21 @@ pub const HEARTBEAT_INTERVAL_MS: u64 = 100;
 /// Geride kalan follower birkaç turda yetişir (heartbeat 100 ms).
 pub const MAX_ENTRIES_PER_APPEND: usize = 64;
 
-/// `InstallSnapshot` ile taşınabilecek azami fotoğraf boyutu (2 MiB).
+/// Tek bir `InstallSnapshot` mesajında taşınan azami veri (1 MiB).
 ///
-/// Fotoğraf tek mesajda gider ve Raft mesajları JSON'a kodlanıp MessagePack
-/// çerçeveye sarılır; her bayt ~4 karaktere şiştiğinden 2 MiB'lık durum wire
-/// üzerinde ~8 MiB yer kaplar ve 16 MiB'lık çerçeve sınırının altında kalır.
-/// Bundan büyük durumlar parçalı aktarım gerektirir (henüz yok).
-pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+/// Raft mesajları JSON'a kodlanıp MessagePack çerçeveye sarılır; JSON'da
+/// bayt dizisi sayı listesine dönüştüğü için her bayt ~4 karaktere şişer.
+/// 1 MiB'lık parça wire üzerinde ~4 MiB yer kaplar ve 16 MiB'lık çerçeve
+/// sınırının altında rahat kalır.
+pub const SNAPSHOT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Bir durum fotoğrafının toplam azami boyutu (256 MiB).
+///
+/// Fotoğraf artık parça parça aktarılıyor, dolayısıyla bu sınır çerçeve
+/// boyutuyla ilgili değil: alıcı taraf parçaları bellekte biriktirdiği için
+/// gerekli. Sınır olmasa bozuk ya da kötü niyetli bir lider follower'a
+/// sınırsız bellek ayırtabilirdi.
+pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
 /// Tek bir AppendEntries mesajındaki azami toplam komut baytı (4 MiB).
 ///

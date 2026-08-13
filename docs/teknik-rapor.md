@@ -294,7 +294,9 @@ olduğunu bilmek kadar önemlidir.
 - **Şifreleme yapılandırmaya bağlıdır.** `tls.mode = "disabled"` ile
   düğümler arası taşıma da düz metindir. Gösteri betikleri bu modda çalışır;
   şifreli yol ayrı testlerle (QUIC + mTLS) doğrulanmaktadır.
-- **Durum fotoğrafı 2 MB ile sınırlıdır.** Parçalı aktarım henüz yoktur.
+- **Durum fotoğrafı bellekte biriktirilir.** Aktarım 1 MiB'lık parçalar
+  hâlinde yapılır (üst sınır 256 MiB), ancak alıcı düğüm parçaları belleğe
+  toplar; diske akıtmalı (streaming) aktarım yoktur.
 - **KV okumaları anlık tutarlı değildir.** Yazmalar consensus'tan geçer,
   okumalar yerel kopyadan yanıtlanır.
 - **Jepsen benzeri bir tutarlılık testinden geçmemiştir.** Doğruluk iddiaları
@@ -320,8 +322,8 @@ büyütülebilmesini sağlar.
 
 Öncelikli gelecek çalışmalar:
 
-1. Düğümler arası tüm API trafiğinin TLS'e taşınması
-2. Durum fotoğrafının parçalı aktarımı (2 MB sınırının kaldırılması)
+1. İstemci-düğüm HTTP API'sinin TLS'e taşınması
+2. Durum fotoğrafının diske akıtmalı aktarımı (bellekte biriktirmeden)
 3. Gerçek ağda çok makineli ölçüm (paket kaybı ve dalgalanma dâhil)
 4. Bağımsız güvenlik denetimi
 5. Jepsen benzeri tutarlılık testi

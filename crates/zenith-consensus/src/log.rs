@@ -157,6 +157,28 @@ impl RaftLog {
         self.entries.get(self.position(index)?)
     }
 
+    /// Verilen index'teki term — fotoğraf sınırı DAHİL.
+    ///
+    /// `get()` fotoğrafın kapsadığı index'ler için `None` döner; o index'in
+    /// term'i artık `snapshot_term`'dedir. AppendEntries'in `prev_log_term`
+    /// alanını hesaplayan yol bunu kullanmak zorundadır.
+    ///
+    /// `get(prev).map_or(0, ..)` kullanmak, lider tam kendi fotoğraf
+    /// sınırından gönderim yaptığında term'i 0 yapıyordu. Follower gerçek
+    /// term'i beklediği için AppendEntries'i reddediyor, lider next_index'i
+    /// geri alıp yeniden fotoğraf gönderiyor ve düğüm hiç yetişemiyordu:
+    /// fotoğraf gider, uygulanır, ardından aynı fotoğraf tekrar gönderilir.
+    ///
+    /// `None` = index ne log'da ne de fotoğraf sınırında.
+    #[must_use]
+    pub fn term_at(&self, index: u64) -> Option<u64> {
+        if index == self.snapshot_index {
+            // index 0 ve snapshot yoksa term de 0'dır — geçerli başlangıç.
+            return Some(self.snapshot_term);
+        }
+        self.get(index).map(|e| e.term)
+    }
+
     /// Storage'dan yüklenen entry'leri geri yükler (node restart).
     ///
     /// Compact edilmiş bir log restore ediliyorsa `restore_snapshot_meta`
@@ -274,35 +296,77 @@ impl RaftLog {
         prev_index: u64,
         prev_term: u64,
         entries: Vec<LogEntry>,
-    ) -> bool {
+    ) -> Option<usize> {
         // prev_index snapshot'ın gerisinde: bu follower çok geride kalmış,
         // eksik entry'ler artık log'da yok. Snapshot transferi gerekir.
         if prev_index < self.snapshot_index {
-            return false;
+            return None;
         }
 
         // prev_index tutarlılık kontrolü.
         if prev_index == self.snapshot_index {
             // Snapshot sınırındayız — term karşılaştırması snapshot_term'e karşı.
             if prev_index > 0 && prev_term != self.snapshot_term {
-                return false;
+                return None;
             }
         } else {
             match self.get(prev_index) {
                 Some(e) if e.term == prev_term => {}
-                _ => return false,
+                _ => return None,
             }
         }
 
-        // Çakışan entry'leri sil — log index'i vec konumuna çevirerek.
-        let keep = (prev_index - self.snapshot_index) as usize;
-        if keep < self.entries.len() {
-            self.entries.truncate(keep);
+        // Raft §5.3: ÇAKIŞMA, aynı index'te FARKLI term demektir. Var olan ve
+        // birebir eşleşen entry'lere DOKUNULMAZ.
+        //
+        // Eskiden burada prev_index sonrası koşulsuz kesiliyor ve gelen
+        // entry'lerin tamamı yeniden ekleniyordu. Lider aynı entry'leri
+        // yeniden gönderdiğinde (Raft'ta normal) bu iki soruna yol açıyordu:
+        //
+        //   1. Performans: node her AppendEntries'te tüm entry'leri "yeni"
+        //      sayıp diske yazdırıyordu; append-only dosya çakışan index
+        //      görünce TÜM log dosyasını yeniden yazıyordu. Ölçüldü:
+        //      replikasyon saniyede ~640 yerine ~19 entry'de kalıyordu.
+        //      Commit ilerleyemediği için log sıkıştırması hiç tetiklenmiyor,
+        //      dolayısıyla geride kalan node'a gönderilecek fotoğraf hiç
+        //      üretilmiyordu.
+        //
+        //   2. Doğruluk: gecikmiş ya da kısa bir AppendEntries geldiğinde,
+        //      follower'ın zaten sahip olduğu SONRAKİ entry'ler siliniyordu.
+        //      Follower bunları daha önce onaylamışsa, lider o onaya dayanarak
+        //      commit etmiş olabilir — onaylanmış bir yazmanın kopyası yok
+        //      edilmiş olur.
+        let mut new_from = entries.len();
+        for (i, incoming) in entries.iter().enumerate() {
+            let log_index = prev_index + 1 + i as u64;
+            // Konum hesabı `position()` üzerinden yapılır — compaction sonrası
+            // entries[0] artık index 1 değildir.
+            let Some(pos) = self.position(log_index) else {
+                new_from = i;
+                break;
+            };
+
+            match self.entries.get(pos) {
+                // Aynı index, aynı term — zaten var, dokunma.
+                Some(existing) if existing.term == incoming.term => {}
+                // Aynı index, FARKLI term — gerçek çakışma: buradan itibaren sil.
+                Some(_) => {
+                    self.entries.truncate(pos);
+                    new_from = i;
+                    break;
+                }
+                // Log burada bitiyor — buradan itibaren hepsi yeni.
+                None => {
+                    new_from = i;
+                    break;
+                }
+            }
         }
 
-        // Yeni entry'leri ekle.
-        self.entries.extend(entries);
-        true
+        if new_from < entries.len() {
+            self.entries.extend(entries.into_iter().skip(new_from));
+        }
+        Some(new_from)
     }
 
     /// `index`'ten SONRAKİ entry'leri siler (`index`'in kendisi kalır).
@@ -422,7 +486,7 @@ mod tests {
             },
         ];
         let ok = log.append_entries(1, 1, new_entries);
-        assert!(ok);
+        assert!(ok.is_some());
         assert_eq!(log.last_index(), 3);
         assert_eq!(log.get(2).unwrap().command, b"X");
         assert_eq!(log.get(3).unwrap().command, b"Y");
@@ -435,7 +499,7 @@ mod tests {
 
         // prev_term yanlış.
         let ok = log.append_entries(1, 99, vec![]);
-        assert!(!ok, "yanlış prev_term reddedilmeli");
+        assert!(ok.is_none(), "yanlış prev_term reddedilmeli");
     }
 
     #[test]
@@ -511,7 +575,7 @@ mod tests {
 
         // Follower tutarlılık kontrolü compaction sonrası da geçmeli.
         assert!(
-            log.append_entries(1200, 1, vec![]),
+            log.append_entries(1200, 1, vec![]).is_some(),
             "follower tutarlılık kontrolü compaction sonrası başarısız"
         );
 
@@ -521,9 +585,46 @@ mod tests {
             index: 1201,
             command: b"cmd-1201".to_vec(),
         };
-        assert!(log.append_entries(1200, 1, vec![new_entry]));
+        assert!(log.append_entries(1200, 1, vec![new_entry]).is_some());
         assert_eq!(log.last_index(), 1201);
         assert_eq!(log.get(1201).unwrap().command, b"cmd-1201");
+    }
+
+    /// Fotoğraf sınırındaki term `get()` ile alınamaz — `term_at()` almalı.
+    ///
+    /// Lider tam kendi fotoğraf sınırından AppendEntries gönderdiğinde
+    /// prev_log_term 0 çıkıyordu; follower gerçek term'i beklediği için
+    /// reddediyor, lider next_index'i geri alıp yeniden fotoğraf gönderiyordu.
+    /// Sonuç: fotoğrafı alan düğüm hiç yetişemiyor, aynı fotoğraf sonsuza
+    /// kadar yeniden aktarılıyordu.
+    #[test]
+    fn term_at_covers_snapshot_boundary() {
+        let log = compacted_log(); // 1..=1200, compact(1000)
+
+        assert_eq!(
+            log.get(1000).map(|e| e.term),
+            None,
+            "get() fotoğrafın kapsadığı index'te None döner"
+        );
+        assert_eq!(
+            log.term_at(1000),
+            Some(1),
+            "term_at fotoğraf sınırında gerçek term'i vermeli"
+        );
+
+        // Sınırın ötesi normal yoldan gelmeli.
+        assert_eq!(log.term_at(1001), Some(1));
+        // Fotoğrafın İÇİ (sınır değil) hâlâ bilinmiyor.
+        assert_eq!(log.term_at(999), None);
+    }
+
+    /// Snapshot'sız log'da sınır index 0'dır ve term 0 geçerlidir.
+    #[test]
+    fn term_at_zero_on_fresh_log() {
+        let mut log = RaftLog::new();
+        assert_eq!(log.term_at(0), Some(0), "boş log'da prev_index=0 geçerli");
+        log.append(3, b"a".to_vec());
+        assert_eq!(log.term_at(1), Some(3));
     }
 
     #[test]
@@ -531,11 +632,143 @@ mod tests {
         let mut log = compacted_log();
         // prev_index tam snapshot sınırında — term snapshot_term ile eşleşmeli.
         assert!(
-            log.append_entries(1000, 1, vec![]),
+            log.append_entries(1000, 1, vec![]).is_some(),
             "snapshot sınırı kabul edilmeli"
         );
         // Yanlış term reddedilmeli.
-        assert!(!log.append_entries(1000, 99, vec![]));
+        assert!(log.append_entries(1000, 99, vec![]).is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Raft §5.3 regresyon testleri
+    //
+    // Hata: append_entries, prev_index sonrasını KOŞULSUZ kesip gelen
+    // entry'lerin tamamını yeniden ekliyordu. Lider aynı entry'leri yeniden
+    // gönderdiğinde (Raft'ta olağan) iki sonuç doğuyordu: her seferinde tüm
+    // log dosyası diske yeniden yazılıyor (replikasyon ~19 entry/sn'ye
+    // düşüyor, commit ilerlemiyor, sıkıştırma hiç tetiklenmiyor) ve
+    // follower'ın zaten onayladığı sonraki entry'ler siliniyordu.
+    // -----------------------------------------------------------------------
+
+    /// Aynı entry'ler yeniden gelirse hiçbir şey "yeni" sayılmamalı.
+    #[test]
+    fn repeated_entries_are_not_reappended() {
+        let mut log = RaftLog::new();
+        log.append(1, b"a".to_vec());
+        log.append(1, b"b".to_vec());
+        log.append(1, b"c".to_vec());
+
+        // Lider 2 ve 3'ü yeniden gönderiyor (retransmit).
+        let repeat = vec![
+            LogEntry {
+                term: 1,
+                index: 2,
+                command: b"b".to_vec(),
+            },
+            LogEntry {
+                term: 1,
+                index: 3,
+                command: b"c".to_vec(),
+            },
+        ];
+
+        let new_from = log.append_entries(1, 1, repeat).expect("kabul edilmeliydi");
+
+        assert_eq!(
+            new_from, 2,
+            "iki entry de zaten vardı, hiçbiri yeni sayılmamalıydı"
+        );
+        assert_eq!(log.last_index(), 3, "log büyümemeliydi");
+    }
+
+    /// Gecikmiş/kısa bir AppendEntries, follower'ın SONRAKİ entry'lerini
+    /// silmemeli — onaylanmış bir kopyayı yok etmek olurdu.
+    #[test]
+    fn stale_append_does_not_delete_later_entries() {
+        let mut log = RaftLog::new();
+        for i in 1..=5u64 {
+            log.append(1, format!("e{i}").into_bytes());
+        }
+
+        // Gecikmiş mesaj: sadece 2 ve 3'ü taşıyor, 4-5'ten haberi yok.
+        let stale = vec![
+            LogEntry {
+                term: 1,
+                index: 2,
+                command: b"e2".to_vec(),
+            },
+            LogEntry {
+                term: 1,
+                index: 3,
+                command: b"e3".to_vec(),
+            },
+        ];
+
+        log.append_entries(1, 1, stale).expect("kabul edilmeliydi");
+
+        assert_eq!(
+            log.last_index(),
+            5,
+            "gecikmiş mesaj sonraki entry'leri silmemeliydi"
+        );
+        assert_eq!(log.get(5).unwrap().command, b"e5");
+    }
+
+    /// Gerçek çakışma (aynı index, farklı term) hâlâ kesmeli.
+    #[test]
+    fn real_conflict_still_truncates() {
+        let mut log = RaftLog::new();
+        log.append(1, b"a".to_vec());
+        log.append(1, b"eski-b".to_vec());
+        log.append(1, b"eski-c".to_vec());
+
+        // Yeni lider term 2 ile index 2'yi farklı içerikle gönderiyor.
+        let conflicting = vec![LogEntry {
+            term: 2,
+            index: 2,
+            command: b"yeni-b".to_vec(),
+        }];
+
+        let new_from = log
+            .append_entries(1, 1, conflicting)
+            .expect("kabul edilmeliydi");
+
+        assert_eq!(new_from, 0, "çakışan entry yeni sayılmalı");
+        assert_eq!(log.last_index(), 2, "çakışma sonrası kuyruk silinmeliydi");
+        assert_eq!(log.get(2).unwrap().command, b"yeni-b");
+        assert_eq!(log.get(2).unwrap().term, 2);
+    }
+
+    /// Kısmi örtüşme: ilk entry'ler zaten var, sonrakiler yeni.
+    #[test]
+    fn partial_overlap_appends_only_new_tail() {
+        let mut log = RaftLog::new();
+        log.append(1, b"a".to_vec());
+        log.append(1, b"b".to_vec());
+
+        let mixed = vec![
+            LogEntry {
+                term: 1,
+                index: 2,
+                command: b"b".to_vec(),
+            }, // var
+            LogEntry {
+                term: 1,
+                index: 3,
+                command: b"c".to_vec(),
+            }, // yeni
+            LogEntry {
+                term: 1,
+                index: 4,
+                command: b"d".to_vec(),
+            }, // yeni
+        ];
+
+        let new_from = log.append_entries(1, 1, mixed).expect("kabul edilmeliydi");
+
+        assert_eq!(new_from, 1, "sadece 2. indeksten itibarası yeni");
+        assert_eq!(log.last_index(), 4);
+        assert_eq!(log.get(4).unwrap().command, b"d");
     }
 
     #[test]
@@ -543,7 +776,7 @@ mod tests {
         let mut log = compacted_log();
         // Bu follower çok geride — snapshot transferi gerekir, sessizce
         // "başarılı" denmemeli.
-        assert!(!log.append_entries(500, 1, vec![]));
+        assert!(log.append_entries(500, 1, vec![]).is_none());
     }
 
     #[test]

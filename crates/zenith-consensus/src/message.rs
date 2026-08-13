@@ -68,11 +68,10 @@ pub enum RaftMessage {
     /// sahip değildir. Bu durumda tek tek entry yerine durumun tamamı
     /// gönderilir (Raft §7).
     ///
-    /// Not: fotoğraf TEK mesajda taşınır — parçalı aktarım (offset/done)
-    /// henüz yok. Ayrıca Raft mesajları JSON ile kodlanıp `RaftConsensus`
-    /// içine sarıldığından her bayt ortalama ~4 karaktere şişer. Bu iki
-    /// nedenle fotoğraf boyutu `MAX_SNAPSHOT_BYTES` ile sınırlıdır; daha
-    /// büyük durumlar için parçalı aktarım gerekir.
+    /// Fotoğraf `SNAPSHOT_CHUNK_BYTES`lık parçalar hâlinde aktarılır
+    /// (Raft §7). Follower parçaları `offset` sırasına göre biriktirir ve
+    /// yalnızca `done` geldiğinde uygular; yarım kalan bir aktarım durumu
+    /// bozmaz.
     InstallSnapshot {
         term: u64,
         leader_id: NodeId,
@@ -80,16 +79,23 @@ pub enum RaftMessage {
         last_included_index: u64,
         /// O index'teki entry'nin term'i.
         last_included_term: u64,
-        /// Durum makinesinin serileştirilmiş hâli.
+        /// Bu parçanın fotoğraf içindeki başlangıç konumu.
+        offset: u64,
+        /// Durum makinesinin serileştirilmiş hâlinin bu parçası.
         data: Vec<u8>,
+        /// Son parça mı? true ise follower biriktirdiğini uygular.
+        done: bool,
     },
 
-    /// Follower → Leader: fotoğraf uygulandı.
+    /// Follower → Leader: parça alındı (ve son parçaysa uygulandı).
     InstallSnapshotReply {
         term: u64,
         follower_id: NodeId,
         /// Follower'ın artık sahip olduğu son index (fotoğraf sınırı).
         last_included_index: u64,
+        /// Follower'ın bu fotoğraftan şu ana kadar biriktirdiği bayt sayısı.
+        /// Lider bir sonraki parçayı buradan gönderir.
+        bytes_received: u64,
     },
 }
 

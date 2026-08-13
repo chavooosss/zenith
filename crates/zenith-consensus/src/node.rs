@@ -1,6 +1,6 @@
 //! Raft node — ana consensus döngüsü.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch, Mutex};
@@ -189,7 +189,42 @@ pub struct RaftNode {
     /// Durum makinesi fotoğraf arayüzü. `None` ise compaction fotoğraf
     /// üretmez ve geride kalan follower'lara InstallSnapshot gönderilemez.
     state_snapshot: Option<Arc<dyn StateSnapshot>>,
+    /// Follower: yarım kalmış fotoğraf aktarımı. Parçalar burada birikir,
+    /// yalnızca son parça geldiğinde uygulanır.
+    pending_snapshot: Option<PendingSnapshot>,
+    /// Lider: her follower'a gönderilecek bir sonraki fotoğraf parçasının
+    /// konumu. Fotoğraf değişirse (yeni index) baştan başlanır.
+    snapshot_progress: HashMap<NodeId, SnapshotProgress>,
 }
+
+/// Follower tarafında biriken fotoğraf parçaları.
+#[derive(Debug)]
+struct PendingSnapshot {
+    last_included_index: u64,
+    last_included_term: u64,
+    buf: Vec<u8>,
+}
+
+/// Lider tarafında bir follower'a yapılan fotoğraf aktarımının durumu.
+#[derive(Debug, Clone, Copy)]
+struct SnapshotProgress {
+    /// Hangi fotoğrafı gönderiyoruz — bu değişirse aktarım baştan başlar.
+    snapshot_index: u64,
+    /// Follower'ın onayladığı bayt sayısı; sıradaki parça buradan gider.
+    acked_bytes: u64,
+    /// Gönderilen son parçanın bitiş konumu.
+    ///
+    /// Aynı anda YALNIZCA TEK parça yolda olmalı. Lider her heartbeat'te
+    /// (100 ms) ve her propose'da gönderim yaptığı için, onay beklemeden
+    /// tekrar göndermek yolda onlarca kopya oluşturuyordu; gecikmiş bir onay
+    /// lideri geri alıyor, aktarım ileri-geri salınıp hiç bitmiyordu.
+    sent_upto: u64,
+    /// Kaç turdur onay bekliyoruz — parça kaybolursa yeniden denemek için.
+    waiting_ticks: u32,
+}
+
+/// Onay beklemeden yeniden gönderime geçilecek tur sayısı (~1 sn).
+const SNAPSHOT_RETRY_TICKS: u32 = 10;
 
 impl std::fmt::Debug for RaftNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -254,6 +289,8 @@ impl RaftNode {
             storage,
             bootstrap_deadline: None,
             state_snapshot: None,
+            pending_snapshot: None,
+            snapshot_progress: HashMap::new(),
         };
 
         (node, handle, cmd_rx)
@@ -468,14 +505,18 @@ impl RaftNode {
                 leader_id,
                 last_included_index,
                 last_included_term,
+                offset,
                 data,
+                done,
             } => {
                 self.handle_install_snapshot(
                     term,
                     leader_id,
                     last_included_index,
                     last_included_term,
+                    offset,
                     data,
+                    done,
                 )
                 .await;
             }
@@ -484,8 +525,13 @@ impl RaftNode {
                 term: _,
                 follower_id,
                 last_included_index,
+                bytes_received,
             } => {
-                self.handle_install_snapshot_reply(follower_id, last_included_index);
+                self.handle_install_snapshot_reply(
+                    follower_id,
+                    last_included_index,
+                    bytes_received,
+                );
             }
         }
     }
@@ -495,29 +541,108 @@ impl RaftNode {
     /// Bu node'un ihtiyaç duyduğu entry'ler lider tarafından silinmiş demektir;
     /// tek tek yetişmek imkânsızdır. Fotoğraf sınırına kadar olan her şey
     /// tanım gereği commit edilmiş sayılır.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_install_snapshot(
         &mut self,
         term: u64,
         leader_id: NodeId,
         last_included_index: u64,
         last_included_term: u64,
-        data: Vec<u8>,
+        offset: u64,
+        chunk: Vec<u8>,
+        done: bool,
     ) {
         // Eski term'den gelen fotoğrafı uygulama — kendi term'imizi bildir.
         if term < self.persistent.current_term {
-            self.send(
-                leader_id,
-                RaftMessage::InstallSnapshotReply {
-                    term: self.persistent.current_term,
-                    follower_id: self.id,
-                    last_included_index: self.log.snapshot_index(),
-                },
-            )
-            .await;
+            self.reply_install_snapshot(leader_id, 0).await;
             return;
         }
 
         self.current_leader = Some(leader_id);
+
+        // --- Parçayı tampona ekle ---
+        //
+        // YİNELENMİŞ PARÇA İLERLEMEYİ BOZMAMALI. Lider aynı parçayı her
+        // heartbeat'te (100 ms) yeniden gönderir; onay ulaşana kadar yolda
+        // birden çok kopyası olur. "offset == 0 ise tamponu sıfırla" demek,
+        // gecikmiş bir ilk parçanın biriken tamponu silmesi demekti —
+        // aktarım ikinci parçada sonsuza kadar takılıyordu.
+        let starting_new = match &self.pending_snapshot {
+            None => true,
+            Some(p) => p.last_included_index != last_included_index,
+        };
+
+        if starting_new {
+            if offset != 0 {
+                // Elimizde başlangıç yokken ortadan parça geldi.
+                debug!(id = %self.id, offset, "fotoğraf ortadan başlayamaz, baştan isteniyor");
+                self.pending_snapshot = None;
+                self.reply_install_snapshot(leader_id, 0).await;
+                return;
+            }
+            self.pending_snapshot = Some(PendingSnapshot {
+                last_included_index,
+                last_included_term,
+                buf: Vec::with_capacity(chunk.len()),
+            });
+        }
+
+        let Some(pending) = self.pending_snapshot.as_mut() else {
+            return;
+        };
+        let have = pending.buf.len() as u64;
+
+        // Geride kalmış (yinelenmiş) parça — tampona DOKUNMA, sadece gerçekte
+        // nerede olduğumuzu bildir ki lider oradan devam etsin.
+        if offset < have {
+            self.reply_install_snapshot(leader_id, have).await;
+            return;
+        }
+
+        // İleri atlama — arada delik kalır, veri sessizce bozulurdu.
+        if offset > have {
+            debug!(
+                id = %self.id,
+                beklenen = have,
+                gelen = offset,
+                "fotoğraf parçası ileri atlıyor"
+            );
+            self.reply_install_snapshot(leader_id, have).await;
+            return;
+        }
+
+        if pending.buf.len() + chunk.len() > crate::timer::MAX_SNAPSHOT_BYTES {
+            warn!(
+                id = %self.id,
+                limit = crate::timer::MAX_SNAPSHOT_BYTES,
+                "fotoğraf üst sınırı aşıldı — aktarım iptal"
+            );
+            self.pending_snapshot = None;
+            self.reply_install_snapshot(leader_id, 0).await;
+            return;
+        }
+
+        pending.buf.extend_from_slice(&chunk);
+        let received = pending.buf.len() as u64;
+
+        // Son parça değilse sadece nerede olduğumuzu bildir.
+        if !done {
+            debug!(id = %self.id, received, "fotoğraf parçası alındı");
+            self.reply_install_snapshot(leader_id, received).await;
+            return;
+        }
+
+        // --- Son parça: fotoğrafı uygula ---
+        //
+        // Sınırlar aktarımın BAŞINDA kaydedilenlerden alınır (son parçada
+        // gelenlerden değil): index'i her parçada doğruluyoruz ama term'i
+        // doğrulamıyoruz, dolayısıyla tek güvenilir kaynak baştaki değerdir.
+        let Some(pending) = self.pending_snapshot.take() else {
+            return;
+        };
+        let data = pending.buf;
+        let last_included_index = pending.last_included_index;
+        let last_included_term = pending.last_included_term;
 
         if !self
             .log
@@ -563,19 +688,46 @@ impl RaftNode {
             }
         }
 
+        // Aktarım bitti — bir sonraki fotoğraf için tampon temiz.
+        let received = data.len() as u64;
+        self.reply_install_snapshot(leader_id, received).await;
+    }
+
+    /// Lidere fotoğraf aktarımının neresinde olduğumuzu bildirir.
+    async fn reply_install_snapshot(&mut self, leader_id: NodeId, bytes_received: u64) {
         self.send(
             leader_id,
             RaftMessage::InstallSnapshotReply {
                 term: self.persistent.current_term,
                 follower_id: self.id,
                 last_included_index: self.log.snapshot_index(),
+                bytes_received,
             },
         )
         .await;
     }
 
-    /// Follower fotoğrafı uyguladı — takip index'lerini ileri al.
-    fn handle_install_snapshot_reply(&mut self, follower_id: NodeId, last_included_index: u64) {
+    /// Follower parça aldığını bildirdi — sıradaki parçayı işaretle.
+    ///
+    /// Aktarım bittiğinde `last_included_index` fotoğraf sınırına atlar ve
+    /// takip index'leri ileri alınır.
+    fn handle_install_snapshot_reply(
+        &mut self,
+        follower_id: NodeId,
+        last_included_index: u64,
+        bytes_received: u64,
+    ) {
+        // Bir sonraki parça buradan gidecek.
+        if let Some(progress) = self.snapshot_progress.get_mut(&follower_id) {
+            progress.acked_bytes = bytes_received;
+            progress.waiting_ticks = 0;
+            // Follower beklediğimizden geride çıktıysa (tamponunu kaybetmiş
+            // ya da yeniden başlamış), gönderimi onun bildirdiği yere çek.
+            if progress.sent_upto > bytes_received {
+                progress.sent_upto = bytes_received;
+            }
+        }
+
         let Some(ls) = &mut self.leader_state else {
             return;
         };
@@ -583,7 +735,8 @@ impl RaftNode {
         debug!(
             follower = %follower_id,
             last_included_index,
-            "follower fotoğrafı uyguladı"
+            bytes_received,
+            "follower fotoğraf parçasını aldı"
         );
     }
 
@@ -711,9 +864,19 @@ impl RaftNode {
         } else {
             vec![]
         };
-        let mut success = self
+        // `new_from` = gelen entry'lerin kaçıncısından itibarası gerçekten
+        // yeni. Öncekiler follower'da zaten aynı term'le var; onları tekrar
+        // diske yazdırmak append-only dosyayı her seferinde baştan yazdırır.
+        let outcome = self
             .log
             .append_entries(prev_log_index, prev_log_term, entries);
+        let mut success = outcome.is_some();
+        let entries_to_persist: Vec<LogEntry> = match outcome {
+            Some(new_from) if new_from < entries_to_persist.len() => {
+                entries_to_persist[new_from..].to_vec()
+            }
+            _ => Vec::new(),
+        };
 
         if success && !entries_to_persist.is_empty() {
             // Follower entry'leri DİSKE YAZMADAN "aldım" diyemez.
@@ -1091,7 +1254,7 @@ impl RaftNode {
                         id = %self.id,
                         bytes = d.len(),
                         limit = crate::timer::MAX_SNAPSHOT_BYTES,
-                        "fotoğraf tek mesaja sığmıyor — parçalı aktarım gerekiyor"
+                        "fotoğraf üst sınırdan büyük — gönderilemiyor"
                     );
                     None
                 }
@@ -1107,14 +1270,63 @@ impl RaftNode {
             // Geride kalan peer'a entry yerine fotoğraf gönder.
             if needs_snapshot.contains(&peer) {
                 if let Some(data) = &snapshot_data {
+                    // Aktarım nerede kaldı? Fotoğraf yenilendiyse baştan başla.
+                    let progress = self
+                        .snapshot_progress
+                        .entry(peer)
+                        .and_modify(|p| {
+                            if p.snapshot_index != snapshot_index {
+                                p.snapshot_index = snapshot_index;
+                                p.acked_bytes = 0;
+                                p.sent_upto = 0;
+                                p.waiting_ticks = 0;
+                            }
+                        })
+                        .or_insert(SnapshotProgress {
+                            snapshot_index,
+                            acked_bytes: 0,
+                            sent_upto: 0,
+                            waiting_ticks: 0,
+                        });
+
+                    // Önceki parça hâlâ onaylanmadıysa bekle — yolda tek parça.
+                    if progress.sent_upto > progress.acked_bytes {
+                        if progress.waiting_ticks < SNAPSHOT_RETRY_TICKS {
+                            progress.waiting_ticks += 1;
+                            continue;
+                        }
+                        // Onay gelmedi, parça kaybolmuş olabilir: baştan dene.
+                        debug!(%peer, "fotoğraf parçası onaylanmadı, yeniden gönderiliyor");
+                        progress.sent_upto = progress.acked_bytes;
+                        progress.waiting_ticks = 0;
+                    }
+
+                    let offset = (progress.acked_bytes as usize).min(data.len());
+                    let end = offset
+                        .saturating_add(crate::timer::SNAPSHOT_CHUNK_BYTES)
+                        .min(data.len());
+                    let done = end >= data.len();
+                    progress.sent_upto = end as u64;
+                    progress.waiting_ticks = 0;
+
                     let msg = RaftMessage::InstallSnapshot {
                         term: self.persistent.current_term,
                         leader_id: self.id,
                         last_included_index: snapshot_index,
                         last_included_term: self.log.snapshot_term(),
-                        data: data.clone(),
+                        offset: offset as u64,
+                        data: data[offset..end].to_vec(),
+                        done,
                     };
-                    debug!(%peer, snapshot_index, "fotoğraf gönderiliyor");
+                    debug!(
+                        %peer,
+                        snapshot_index,
+                        offset,
+                        chunk = end - offset,
+                        total = data.len(),
+                        done,
+                        "fotoğraf parçası gönderiliyor"
+                    );
                     self.send(peer, msg).await;
                     continue;
                 }
@@ -1124,7 +1336,9 @@ impl RaftNode {
             let Some(ls) = &self.leader_state else { break };
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
             let prev_index = next.saturating_sub(1);
-            let prev_term = self.log.get(prev_index).map_or(0, |e| e.term);
+            // Fotoğraf sınırı dahil: prev_index tam sınırdaysa term
+            // snapshot_term'dedir, get() orada None döner.
+            let prev_term = self.log.term_at(prev_index).unwrap_or(0);
             // Sınırlı gönderim: sınırsız sürüm her peer için log kuyruğunun
             // tamamını klonlar ve mesaj wire sınırını aşabilir.
             let entries = self.log.entries_from_capped(
@@ -1981,7 +2195,8 @@ mod tests {
 
         node.persistent.current_term = 7;
 
-        node.handle_install_snapshot(7, leader, 100, 6, b"lider-durumu".to_vec())
+        // Tek parçalık fotoğraf: offset 0, done = true.
+        node.handle_install_snapshot(7, leader, 100, 6, 0, b"lider-durumu".to_vec(), true)
             .await;
 
         // Log sınırı fotoğrafın kapsadığı yere taşınmalı.
@@ -2014,6 +2229,162 @@ mod tests {
         );
     }
 
+    /// Çok parçalı fotoğraf: parçalar birleştirilip TEK seferde uygulanmalı.
+    ///
+    /// Eskiden fotoğraf tek mesaja sığmazsa hiç gönderilmiyordu; geride
+    /// kalan düğüm kalıcı olarak yetişemiyordu. 2 MiB'lık sınır, birkaç bin
+    /// dosyalık metadata'da aşılıyor.
+    #[tokio::test]
+    async fn multi_chunk_snapshot_is_reassembled() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+        node.persistent.current_term = 4;
+
+        // Üç parçaya bölünmüş bir durum.
+        node.handle_install_snapshot(4, leader, 50, 3, 0, b"birinci-".to_vec(), false)
+            .await;
+
+        // Henüz uygulanmamalı — aktarım sürüyor.
+        assert_eq!(node.log.snapshot_index(), 0, "yarım aktarım uygulanmamalı");
+        assert!(state.restored.lock().await.is_none());
+
+        node.handle_install_snapshot(4, leader, 50, 3, 8, b"ikinci-".to_vec(), false)
+            .await;
+        assert!(state.restored.lock().await.is_none());
+
+        node.handle_install_snapshot(4, leader, 50, 3, 15, b"ucuncu".to_vec(), true)
+            .await;
+
+        // Şimdi uygulanmalı ve baytlar birebir birleşmeli.
+        assert_eq!(node.log.snapshot_index(), 50);
+        assert_eq!(
+            state.restored.lock().await.as_deref(),
+            Some(b"birinci-ikinci-ucuncu".as_ref()),
+            "parçalar yanlış birleştirildi"
+        );
+
+        // Ara parçalar için de lidere ilerleme bildirilmeli.
+        let sent = drain_msgs(&mut msgs);
+        let acks: Vec<u64> = sent
+            .iter()
+            .filter_map(|m| match m {
+                RaftMessage::InstallSnapshotReply { bytes_received, .. } => Some(*bytes_received),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acks, vec![8, 15, 21], "ilerleme bildirimi yanlış: {acks:?}");
+    }
+
+    /// Yinelenmiş ilk parça, biriken tamponu SIFIRLAMAMALI.
+    ///
+    /// Gerçek kümede yakalandı: lider aynı parçayı her heartbeat'te (100 ms)
+    /// yeniden gönderiyor. "offset == 0 ise tamponu sıfırla" mantığı, gecikmiş
+    /// bir ilk parçanın biriken veriyi silmesine yol açıyordu ve aktarım
+    /// ikinci parçada sonsuza kadar takılıyordu.
+    #[tokio::test]
+    async fn duplicate_first_chunk_does_not_reset_buffer() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+        node.persistent.current_term = 3;
+
+        // 1. parça
+        node.handle_install_snapshot(3, leader, 70, 2, 0, b"AAAA".to_vec(), false)
+            .await;
+        // 2. parça
+        node.handle_install_snapshot(3, leader, 70, 2, 4, b"BBBB".to_vec(), false)
+            .await;
+        let _ = drain_msgs(&mut msgs);
+
+        // Gecikmiş 1. parça yeniden geldi — tampon SIFIRLANMAMALI.
+        node.handle_install_snapshot(3, leader, 70, 2, 0, b"AAAA".to_vec(), false)
+            .await;
+
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                RaftMessage::InstallSnapshotReply {
+                    bytes_received: 8,
+                    ..
+                }
+            )),
+            "yinelenmiş parça sonrası konum 8 kalmalıydı: {sent:?}"
+        );
+
+        // Aktarım kaldığı yerden bitebilmeli.
+        node.handle_install_snapshot(3, leader, 70, 2, 8, b"CC".to_vec(), true)
+            .await;
+
+        assert_eq!(
+            state.restored.lock().await.as_deref(),
+            Some(b"AAAABBBBCC".as_ref()),
+            "yinelenmiş parça veriyi bozdu"
+        );
+    }
+
+    /// Sırasız gelen parça sessizce eklenmemeli — delik kalırsa durum bozulur.
+    #[tokio::test]
+    async fn out_of_order_chunk_is_rejected() {
+        let leader = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+        node.persistent.current_term = 2;
+
+        node.handle_install_snapshot(2, leader, 30, 1, 0, b"bas".to_vec(), false)
+            .await;
+        let _ = drain_msgs(&mut msgs);
+
+        // 3. bayttan devam etmesi gerekirken 99'dan geldi.
+        node.handle_install_snapshot(2, leader, 30, 1, 99, b"atlanmis".to_vec(), true)
+            .await;
+
+        assert_eq!(node.log.snapshot_index(), 0, "sırasız parça uygulanmamalı");
+        assert!(state.restored.lock().await.is_none());
+
+        // Lidere gerçekte nerede olduğumuz bildirilmeli ki oradan devam etsin.
+        let sent = drain_msgs(&mut msgs);
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                RaftMessage::InstallSnapshotReply {
+                    bytes_received: 3,
+                    ..
+                }
+            )),
+            "gerçek konum bildirilmedi: {sent:?}"
+        );
+    }
+
+    /// Yeni bir fotoğrafın parçası gelirse yarım tampon atılmalı.
+    #[tokio::test]
+    async fn new_snapshot_resets_partial_transfer() {
+        let leader = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![leader]);
+        let state = Arc::new(FakeState::default());
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+        node.persistent.current_term = 5;
+
+        // 40 index'li fotoğrafın ilk parçası.
+        node.handle_install_snapshot(5, leader, 40, 4, 0, b"eski".to_vec(), false)
+            .await;
+
+        // Araya 90 index'li YENİ fotoğraf girdi (offset 0 ile).
+        node.handle_install_snapshot(5, leader, 90, 4, 0, b"yeni-durum".to_vec(), true)
+            .await;
+
+        assert_eq!(node.log.snapshot_index(), 90);
+        assert_eq!(
+            state.restored.lock().await.as_deref(),
+            Some(b"yeni-durum".as_ref()),
+            "eski parça yeni fotoğrafa karışmış"
+        );
+    }
+
     #[tokio::test]
     async fn stale_term_snapshot_is_rejected() {
         let leader = NodeId::new();
@@ -2024,7 +2395,7 @@ mod tests {
         node.persistent.current_term = 9;
 
         // Eski term'den (3) gelen fotoğraf uygulanmamalı.
-        node.handle_install_snapshot(3, leader, 100, 2, b"eski".to_vec())
+        node.handle_install_snapshot(3, leader, 100, 2, 0, b"eski".to_vec(), true)
             .await;
 
         assert_eq!(
@@ -2042,7 +2413,7 @@ mod tests {
         node.role = Role::Leader;
         node.leader_state = Some(LeaderState::new(&[follower], 200));
 
-        node.handle_install_snapshot_reply(follower, 150);
+        node.handle_install_snapshot_reply(follower, 150, 0);
 
         let ls = node.leader_state.as_ref().unwrap();
         assert_eq!(ls.match_index[&follower], 150);
@@ -2091,6 +2462,46 @@ mod tests {
         assert_eq!(
             saved, b"anlik-durum",
             "log kırpılmadan önce fotoğraf kaydedilmeliydi"
+        );
+    }
+
+    /// Sıkıştırma GERÇEK yoldan tetiklenmeli — doğrudan çağrıyla değil.
+    ///
+    /// Mevcut iki compaction testi `maybe_compact()`'i elle çağırıyor;
+    /// fonksiyonun kendisini doğruluyorlar ama tetikleyiciyi değil. Gerçek
+    /// kümede lider, follower yanıtlarıyla commit'i ilerletir ve sıkıştırma
+    /// oradan tetiklenir. Bu test o yolu sürüyor.
+    #[tokio::test]
+    async fn compaction_triggers_from_follower_replies() {
+        let f1 = NodeId::new();
+        let f2 = NodeId::new();
+        let (mut node, _msgs) = test_node_with_msgs(vec![f1, f2]);
+        let state = Arc::new(FakeState::default());
+        *state.captured.lock().await = b"durum".to_vec();
+        node.set_state_snapshot(Arc::clone(&state) as Arc<dyn StateSnapshot>);
+
+        node.persistent.current_term = 1;
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[f1, f2], 1));
+
+        // Lider 1200 entry yazdı (hepsi kendi döneminden).
+        for i in 1..=1200u64 {
+            node.log.append(1, format!("c-{i}").into_bytes());
+        }
+
+        // Follower'lar hepsini aldığını bildiriyor — quorum oluşur.
+        node.handle_append_entries_reply(1, true, f1, 1200).await;
+        node.handle_append_entries_reply(1, true, f2, 1200).await;
+
+        assert_eq!(
+            node.log.commit_index(),
+            1200,
+            "quorum oluştu, commit ilerlemeliydi"
+        );
+        assert_eq!(
+            node.log.snapshot_index(),
+            1200,
+            "commit eşiği aşınca sıkıştırma KENDİLİĞİNDEN tetiklenmeliydi"
         );
     }
 
