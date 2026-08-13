@@ -110,6 +110,17 @@ pub trait MessageHandler: Send + Sync + std::fmt::Debug {
     async fn fetch_chunk(&self, _key: ChunkKey) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
+
+    /// Peer bir KV yazmasını lidere iletmek istediğinde (`KvForward`) çağrılır.
+    ///
+    /// `Ok(Some(index))` = kabul edildi, raft'a propose edildi.
+    /// `Ok(None)` = bu node lider değil (ya da consensus'a bağlı değil);
+    /// çağıran sıradaki peer'ı denemeli. Varsayılan davranış budur.
+    ///
+    /// `command` opaque — `KvCommand::encode()` çıktısı.
+    async fn forward_kv(&self, _command: Vec<u8>) -> Result<Option<u64>> {
+        Ok(None)
+    }
 }
 
 /// Logs inbound messages.
@@ -152,6 +163,12 @@ impl MessageHandler for DefaultMessageHandler {
             }
             WireMessage::ChunkResponse { key, error, .. } => {
                 debug!(%peer, %key, ?error, "chunk response received");
+            }
+            WireMessage::KvForward { from, command } => {
+                debug!(%peer, %from, bytes = command.len(), "kv forward received (no handler registered)");
+            }
+            WireMessage::KvForwardResponse { index, error } => {
+                debug!(%peer, ?index, ?error, "kv forward response received");
             }
             WireMessage::RaftConsensus { from, payload } => {
                 debug!(%peer, %from, bytes = payload.len(), "raft consensus message received (no handler registered)");
@@ -409,6 +426,13 @@ where
                 continue;
             }
 
+            WireMessage::KvForward { from, command } => {
+                debug!(%peer, %from, bytes = command.len(), "kv forward received");
+                let resp = build_kv_forward_response(handler.as_ref(), command.clone()).await;
+                write_frame(&mut writer, &resp).await?;
+                continue;
+            }
+
             WireMessage::ChunkPushAck { key, error } => {
                 if let Some(e) = error {
                     warn!(%peer, %key, error = %e, "chunk push rejected by peer");
@@ -417,11 +441,15 @@ where
                 }
             }
 
-            // Yanıt mesajı; istemci tarafında okunur. Sunucu döngüsüne
-            // gelmesi protokol hatası anlamına gelir ama bağlantıyı
+            // Yanıt mesajları; istemci tarafında okunur. Sunucu döngüsüne
+            // gelmeleri protokol hatası anlamına gelir ama bağlantıyı
             // düşürmeye değmez.
             WireMessage::ChunkResponse { key, .. } => {
                 warn!(%peer, %key, "sunucu döngüsünde beklenmeyen chunk response");
+            }
+
+            WireMessage::KvForwardResponse { .. } => {
+                warn!(%peer, "sunucu döngüsünde beklenmeyen kv forward response");
             }
 
             WireMessage::RaftConsensus { .. } => {
@@ -789,6 +817,99 @@ pub(crate) async fn build_chunk_response(
         Err(e) => WireMessage::ChunkResponse {
             key,
             data: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Bir KV yazmasını peer'a iletir (peer lider ise uygular).
+///
+/// `Ok(Some(index))` = peer kabul etti ve raft'a propose etti.
+/// `Ok(None)` = peer lider değil; çağıran sıradaki peer'ı denemeli.
+///
+/// `command` opaque: `KvCommand::encode()` çıktısı.
+pub async fn forward_kv(
+    peer: SocketAddr,
+    command: Vec<u8>,
+    node_info: NodeInfo,
+    transport: &WireTransport,
+) -> Result<Option<u64>> {
+    let stream = open_client_stream(peer, transport).await?;
+    match stream {
+        ClientStream::Plain(s) => forward_kv_on_stream(s, command, node_info).await,
+        ClientStream::Tls(s) => forward_kv_on_stream(*s, command, node_info).await,
+        ClientStream::Quic(s) => forward_kv_on_stream(*s, command, node_info).await,
+    }
+}
+
+async fn forward_kv_on_stream<S>(
+    stream: S,
+    command: Vec<u8>,
+    node_info: NodeInfo,
+) -> Result<Option<u64>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    // Handshake.
+    write_frame(&mut writer, &WireMessage::handshake(node_info.clone())).await?;
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { .. } => {}
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake response, got {other:?}"
+            ))))
+        }
+    }
+
+    write_frame(
+        &mut writer,
+        &WireMessage::KvForward {
+            from: node_info.id,
+            command,
+        },
+    )
+    .await?;
+
+    match read_frame(&mut reader).await? {
+        WireMessage::KvForwardResponse {
+            index: Some(idx), ..
+        } => Ok(Some(idx)),
+        // Peer komutu uygulamadı — sıradakine geçilecek.
+        //
+        // Çoğunlukla "lider değil" (normal). Ama komut reddedilmiş de
+        // olabilir; o durumda çağıran taraf sebebi görmezse hata tüm
+        // peer'lar denendikten sonra "lider bulunamadı" gibi görünür.
+        // Sebep burada loglanıyor.
+        WireMessage::KvForwardResponse { index: None, error } => {
+            if let Some(reason) = error {
+                debug!(reason = %reason, "peer kv forward'ı uygulamadı");
+            }
+            Ok(None)
+        }
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected kv forward response, got {other:?}"
+        )))),
+    }
+}
+
+/// `KvForward`'a verilecek yanıtı üretir (TCP ve QUIC ortak kullanır).
+pub(crate) async fn build_kv_forward_response(
+    handler: &dyn MessageHandler,
+    command: Vec<u8>,
+) -> WireMessage {
+    match handler.forward_kv(command).await {
+        Ok(Some(index)) => WireMessage::KvForwardResponse {
+            index: Some(index),
+            error: None,
+        },
+        Ok(None) => WireMessage::KvForwardResponse {
+            index: None,
+            error: Some("bu node lider değil".into()),
+        },
+        Err(e) => WireMessage::KvForwardResponse {
+            index: None,
             error: Some(e.to_string()),
         },
     }

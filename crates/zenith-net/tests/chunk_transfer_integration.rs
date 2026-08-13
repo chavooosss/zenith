@@ -8,7 +8,7 @@ use tokio::time::sleep;
 
 use zenith_core::{ChunkKey, NodeId, NodeInfo};
 use zenith_net::{
-    fetch_chunk, push_chunk, serve, DefaultMessageHandler, MessageHandler, WireMessage,
+    fetch_chunk, forward_kv, push_chunk, serve, DefaultMessageHandler, MessageHandler, WireMessage,
     WireTransport,
 };
 
@@ -212,6 +212,42 @@ async fn fetch_chunk_large_data_roundtrip() {
     let got = fetch_chunk(addr, key, client_info, &WireTransport::Plain).await;
 
     assert_eq!(got.unwrap(), Some(data), "1MB parça bozulmadan dönmeli");
+
+    tx.send(true).unwrap();
+    assert!(server.await.unwrap().is_ok());
+}
+
+/// Lider olmayan peer `None` dönmeli — çağıran sıradakini denesin.
+///
+/// Varsayılan handler consensus'a bağlı değil, yani her follower gibi
+/// davranır. Bu durumun hata değil `None` olması önemli: aksi hâlde ilk
+/// follower'da forward zinciri kopardı ve yazma lidere hiç ulaşmazdı.
+#[tokio::test]
+async fn forward_kv_to_non_leader_returns_none() {
+    let addr = free_addr();
+    let server_info = node_info(addr, "server");
+    let (tx, rx) = watch::channel(false);
+
+    let server = tokio::spawn(async move {
+        serve(
+            addr,
+            server_info,
+            WireTransport::Plain,
+            Arc::new(DefaultMessageHandler::new()),
+            None,
+            rx,
+        )
+        .await
+    });
+
+    sleep(Duration::from_millis(100)).await;
+
+    let client_info = node_info(free_addr(), "client");
+    let command = b"\x01{\"Delete\":{\"key\":\"k\"}}".to_vec();
+    let got = forward_kv(addr, command, client_info, &WireTransport::Plain).await;
+
+    assert!(got.is_ok(), "lider olmama hata olmamalı: {got:?}");
+    assert_eq!(got.unwrap(), None);
 
     tx.send(true).unwrap();
     assert!(server.await.unwrap().is_ok());

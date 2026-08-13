@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# Sadece iç cluster HTTP çağrıları (http://, TLS yok) için kullanılır.
-# TLS backend eklemek openssl-sys getirir ve ARM64 cross-compile'ı kırar.
-reqwest = { version = "0.12", features = ["json"], default-features = false }
+# NOT: reqwest bilerek kaldırıldı. Node-to-node çağrıların tamamı artık
+# zenith-net'in şifreli wire protokolünden gidiyor; bu crate'in giden HTTP
+# istemcisine ihtiyacı yok. Buraya bir HTTP istemcisi geri eklemek, düz
+# metin bir node-to-node yolu geri getirmek anlamına gelir.
 zenith-core = { path = "../zenith-core" }
 zenith-system = { path = "../zenith-system" }
 zenith-net = { path = "../zenith-net" }
