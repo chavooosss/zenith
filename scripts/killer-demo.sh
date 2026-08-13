@@ -50,6 +50,23 @@ if [ -z "$BIN" ]; then
     BIN="$DBG"
 fi
 
+# En yenisini seçmek yetmez: iki binary de kaynaktan eski olabilir. O durumda
+# gösteri, test edilmemiş bir değişiklikle YEŞİL yanar — yanıltıcı sonuç.
+NEWEST_SRC=$(find "$ROOT/crates" "$ROOT/Cargo.toml" \
+                  \( -name '*.rs' -o -name 'Cargo.toml' \) -type f \
+                  -newer "$BIN" -print -quit 2>/dev/null || true)
+if [ -n "$NEWEST_SRC" ]; then
+    echo ""
+    echo "BAŞARISIZ: binary kaynak koddan eski — gösteri yanıltıcı olurdu."
+    echo "  binary : $BIN"
+    echo "  kaynak : $NEWEST_SRC (daha yeni)"
+    echo ""
+    echo "Önce derleyin:"
+    echo "  cargo build --release -p zenith-node"
+    echo ""
+    exit 1
+fi
+
 echo -e "${BOLD}"
 echo "═══════════════════════════════════════════════════════════"
 echo "  Zenith Killer Demo (transport: $TRANSPORT)"

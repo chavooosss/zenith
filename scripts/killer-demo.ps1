@@ -83,9 +83,42 @@ function Resolve-Binary {
     }
     $rel = Join-Path $RepoRoot "target\release\zenith-node.exe"
     $dbg = Join-Path $RepoRoot "target\debug\zenith-node.exe"
-    if (Test-Path $rel) { return $rel }
-    if (Test-Path $dbg) { return $dbg }
-    Fail "zenith-node bulunamadi. Once derleyin: cargo build --release -p zenith-node"
+    $bin = ""
+    if (Test-Path $rel) { $bin = $rel }
+    elseif (Test-Path $dbg) { $bin = $dbg }
+    else { Fail "zenith-node bulunamadi. Once derleyin: cargo build --release -p zenith-node" }
+
+    Assert-BinaryFresh $bin
+    return $bin
+}
+
+# Binary kaynak koddan eskiyse gosteri yaniltici olur: degisiklik test
+# edilmemis oldugu halde YESIL yanar. Bu betik derleme YAPMAZ (yavas ve
+# beklenmedik olur) ama bayat binary'yle sessizce devam da ETMEZ.
+function Assert-BinaryFresh($bin) {
+    $binTime = (Get-Item $bin).LastWriteTime
+    $srcDirs = @((Join-Path $RepoRoot "crates"), (Join-Path $RepoRoot "Cargo.toml"))
+
+    $newest = $null
+    foreach ($d in $srcDirs) {
+        if (-not (Test-Path $d)) { continue }
+        $items = Get-ChildItem -Path $d -Recurse -File -Include "*.rs","Cargo.toml" -ErrorAction SilentlyContinue
+        foreach ($f in $items) {
+            if ($null -eq $newest -or $f.LastWriteTime -gt $newest.LastWriteTime) { $newest = $f }
+        }
+    }
+
+    if ($null -ne $newest -and $newest.LastWriteTime -gt $binTime) {
+        Write-Host ""
+        Write-Host "  BASARISIZ: binary kaynak koddan eski - gosteri yaniltici olurdu." -ForegroundColor Red
+        Write-Host "    binary : $($binTime.ToString('yyyy-MM-dd HH:mm:ss'))  $bin" -ForegroundColor Yellow
+        Write-Host "    kaynak : $($newest.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))  $($newest.FullName)" -ForegroundColor Yellow
+        Write-Host ""
+        Write-Host "  Once derleyin:" -ForegroundColor Yellow
+        Write-Host "    cargo build --release -p zenith-node" -ForegroundColor Yellow
+        Write-Host ""
+        exit 1
+    }
 }
 
 Write-Host ""
