@@ -76,6 +76,11 @@ pub struct RaftHandle {
     pub events: Arc<Mutex<Vec<ConsensusEvent>>>,
     pub role: Arc<Mutex<Role>>,
     pub current_term: Arc<Mutex<u64>>,
+    /// Bilinen lider — HERHANGİ bir node'dan sorulabilir.
+    ///
+    /// `role()` yalnızca "ben lider miyim" der; arayüzün kümedeki lideri
+    /// gösterebilmesi için follower'ların da lideri bildirmesi gerekir.
+    pub current_leader: Arc<Mutex<Option<NodeId>>>,
 }
 
 impl RaftHandle {
@@ -146,6 +151,11 @@ impl RaftHandle {
     pub async fn term(&self) -> u64 {
         *self.current_term.lock().await
     }
+
+    /// Bilinen lideri döner (henüz seçim olmadıysa `None`).
+    pub async fn leader(&self) -> Option<NodeId> {
+        *self.current_leader.lock().await
+    }
 }
 
 /// Raft consensus node'u.
@@ -181,6 +191,8 @@ pub struct RaftNode {
     event_tx: mpsc::Sender<ConsensusEvent>,
     shared_role: Arc<Mutex<Role>>,
     shared_term: Arc<Mutex<u64>>,
+    /// `current_leader`'ın handle'a yansıtılan kopyası.
+    shared_leader: Arc<Mutex<Option<NodeId>>>,
     /// Persistent storage backend.
     storage: Box<dyn RaftStorage>,
     /// Bootstrap grace deadline — peer listesi boşken bu ana kadar seçim
@@ -261,12 +273,14 @@ impl RaftNode {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let shared_role = Arc::new(Mutex::new(Role::Follower));
         let shared_term = Arc::new(Mutex::new(0));
+        let shared_leader = Arc::new(Mutex::new(None));
 
         let handle = RaftHandle {
             cmd_tx,
             events: Arc::new(Mutex::new(Vec::new())),
             role: Arc::clone(&shared_role),
             current_term: Arc::clone(&shared_term),
+            current_leader: Arc::clone(&shared_leader),
         };
 
         let node = Self {
@@ -286,6 +300,7 @@ impl RaftNode {
             event_tx,
             shared_role,
             shared_term,
+            shared_leader,
             storage,
             bootstrap_deadline: None,
             state_snapshot: None,
@@ -427,6 +442,7 @@ impl RaftNode {
     async fn sync_shared(&self) {
         *self.shared_role.lock().await = self.role.clone();
         *self.shared_term.lock().await = self.persistent.current_term;
+        *self.shared_leader.lock().await = self.current_leader;
     }
 
     async fn handle_message(&mut self, from: NodeId, msg: RaftMessage) {

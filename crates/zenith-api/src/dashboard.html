@@ -1,780 +1,1913 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<!-- Zenith Dashboard — tek dosya, build adımı yok, harici istek yok. -->
+<html lang="tr" data-theme="dark">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cg fill='%23227d9b'%3E%3Ccircle cx='20' cy='7' r='3.2' fill='none' stroke='%23227d9b' stroke-width='1.8'/%3E%3Ccircle cx='28.36' cy='10.04' r='3.2'/%3E%3Ccircle cx='32.8' cy='17.74' r='3.2'/%3E%3Ccircle cx='31.26' cy='26.5' r='3.2'/%3E%3Ccircle cx='24.45' cy='32.22' r='3.2'/%3E%3Ccircle cx='15.55' cy='32.22' r='3.2'/%3E%3Ccircle cx='8.74' cy='26.5' r='3.2'/%3E%3Ccircle cx='7.2' cy='17.74' r='3.2'/%3E%3Ccircle cx='11.64' cy='10.04' r='3.2'/%3E%3C/g%3E%3C/svg%3E">
 <title>Zenith</title>
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
+/* ---------------------------------------------------------------
+   1. Tokenlar — iki tema ayrı ayrı düşünüldü (koyu tema negatif değil)
+   --------------------------------------------------------------- */
 :root{
---bg:#f8f9fb;--sf:#fff;--sf2:#f1f3f5;--sf3:#e9ecef;
---bd:#e2e5ea;--bd2:#ced4da;
---tx:#1a1d23;--tx2:#495057;--tx3:#868e96;
---ac:#6c5ce7;--ac2:#5a4bd1;--acs:rgba(108,92,231,.08);--act:#5b4cdb;
---gn:#10b981;--gns:#d1fae5;--gnt:#065f46;
---rd:#ef4444;--rds:#fee2e2;
---am:#f59e0b;--ams:#fef3c7;
---bl:#3b82f6;
---sh:0 1px 3px rgba(0,0,0,.05);--sh2:0 4px 14px rgba(0,0,0,.07);
---r:14px;--rs:10px;
+  --bg:oklch(97.6% 0.004 95);
+  --surface:oklch(100% 0 0);
+  --surface-2:oklch(98% 0.004 95);
+  --surface-3:oklch(95.2% 0.005 95);
+  --border:oklch(92.5% 0.005 95);
+  --border-strong:oklch(87% 0.007 95);
+  --text:oklch(24% 0.012 70);
+  --text-2:oklch(47% 0.010 70);
+  --text-3:oklch(62% 0.009 70);
+  --accent:oklch(48% 0.085 218);
+  --accent-text:oklch(100% 0 0);
+  --accent-soft:oklch(96% 0.019 218);
+  --ok:oklch(50% 0.078 158);
+  --ok-soft:oklch(95.5% 0.026 158);
+  --warn:oklch(57% 0.098 72);
+  --warn-soft:oklch(96% 0.032 75);
+  --down:oklch(74% 0.004 95);
+  --danger:oklch(51% 0.128 25);
+  --danger-soft:oklch(96% 0.026 25);
+  --hairline:oklch(100% 0 0 / .7);
+  --shadow:0 1px 1px oklch(25% 0.02 250 / .04), 0 3px 8px oklch(25% 0.02 250 / .035), 0 12px 28px oklch(25% 0.02 250 / .03);
+  --radius:12px;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
 }
 [data-theme="dark"]{
---bg:#0f1117;--sf:#181b25;--sf2:#1e2231;--sf3:#262a3a;
---bd:#2a2e3d;--bd2:#363b4e;
---tx:#e4e7ec;--tx2:#9ca3b4;--tx3:#636b7e;
---ac:#8b7cf7;--ac2:#9d90f9;--acs:rgba(139,124,247,.12);--act:#a99dfa;
---gn:#34d399;--gns:rgba(52,211,153,.12);--gnt:#6ee7b7;
---rd:#f87171;--rds:rgba(248,113,113,.1);
---am:#fbbf24;--ams:rgba(251,191,36,.1);
---sh:0 1px 3px rgba(0,0,0,.2);--sh2:0 4px 14px rgba(0,0,0,.3);
+  --bg:oklch(16.5% 0.008 258);
+  --surface:oklch(20.5% 0.009 258);
+  --surface-2:oklch(23.5% 0.010 258);
+  --surface-3:oklch(27.5% 0.011 258);
+  --border:oklch(28% 0.012 258);
+  --border-strong:oklch(37% 0.014 258);
+  --text:oklch(95% 0.004 258);
+  --text-2:oklch(74% 0.009 258);
+  --text-3:oklch(58% 0.011 258);
+  --accent:oklch(79% 0.085 212);
+  --accent-text:oklch(18% 0.02 258);
+  --accent-soft:oklch(27% 0.030 215);
+  --ok:oklch(78% 0.088 160);
+  --ok-soft:oklch(26% 0.033 160);
+  --warn:oklch(82% 0.090 80);
+  --warn-soft:oklch(27% 0.033 80);
+  --down:oklch(42% 0.010 258);
+  --danger:oklch(72% 0.110 25);
+  --danger-soft:oklch(26% 0.038 25);
+  --hairline:oklch(100% 0 0 / .045);
+  --shadow:0 1px 1px oklch(0% 0 0 / .3), 0 6px 18px oklch(0% 0 0 / .22);
 }
-*{margin:0;padding:0;box-sizing:border-box}
-body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--tx);min-height:100vh;-webkit-font-smoothing:antialiased;transition:background .3s,color .3s}
-.wrap{max-width:1140px;margin:0 auto;padding:24px 20px}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);color:var(--text);
+  font:400 13.5px/1.55 var(--sans);
+  -webkit-font-smoothing:antialiased;
+  font-feature-settings:"cv05","ss01";
+  text-wrap:pretty;
+}
+a{color:var(--accent);text-decoration:none}
+a:hover{color:var(--text);text-decoration:underline}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.016em}
+::selection{background:var(--accent-soft);color:var(--text)}
+*::-webkit-scrollbar{width:11px;height:11px}
+*::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:99px;border:3px solid var(--bg)}
+*::-webkit-scrollbar-track{background:transparent}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:5px}
+.skip{position:absolute;left:-9999px;top:8px;z-index:50;background:var(--surface);padding:8px 12px;border-radius:8px;border:1px solid var(--border)}
+.skip:focus{left:8px}
+.mono{font-family:var(--mono);font-variant-ligatures:none}
+.tnum{font-variant-numeric:tabular-nums}
 
-/* Header */
-.hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px}
-.brand{display:flex;align-items:center;gap:11px}
-.brand-i{width:36px;height:36px;background:var(--ac);border-radius:10px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:16px}
-.brand-n{font-size:20px;font-weight:700;letter-spacing:-.03em}
-.brand-t{font-size:13px;color:var(--tx3);font-weight:400;margin-left:5px}
-.hdr-r{display:flex;align-items:center;gap:12px}
-.pill{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;padding:5px 12px;border-radius:20px}
-.pill.ok{background:var(--gns);color:var(--gnt)}.pill.err{background:var(--rds);color:var(--rd)}
-.pill-dot{width:6px;height:6px;border-radius:50%}
-.pill.ok .pill-dot{background:var(--gn)}.pill.err .pill-dot{background:var(--rd);animation:bk 1.5s infinite}
-@keyframes bk{0%,100%{opacity:1}50%{opacity:.3}}
-.tb{width:32px;height:32px;border-radius:8px;border:1px solid var(--bd);background:var(--sf);cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:15px;transition:all .2s}
-.tb:hover{border-color:var(--ac);background:var(--acs)}
-.clk{font-family:'DM Mono',monospace;font-size:11px;color:var(--tx3)}
+/* 2. Kabuk — kenar çubuğu + içerik */
+#app{display:grid;grid-template-columns:224px 1fr;min-height:100vh}
+.side{
+  border-right:1px solid var(--border);background:var(--surface-2);
+  display:flex;flex-direction:column;gap:4px;padding:16px 12px;
+  position:sticky;top:0;height:100vh;
+}
+.brand{display:flex;align-items:center;gap:10px;padding:3px 6px 18px}
+.brand .mark{width:26px;height:26px;flex:none;color:var(--accent);display:block}
+.brand b{
+  display:block;font-size:11.5px;font-weight:620;letter-spacing:.19em;text-transform:uppercase;
+  color:var(--text);line-height:1.1;
+}
+.brand small{display:block;color:var(--text-3);font-size:10.5px;font-weight:400;letter-spacing:.06em;margin-top:3px}
+.nav{display:flex;flex-direction:column;gap:1px}
+.nav a{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:7px 10px;border-radius:8px;color:var(--text-2);font-size:13px;letter-spacing:-.004em;
+}
+.nav a:hover{background:var(--surface-2);color:var(--text);text-decoration:none}
+.nav a[aria-current="page"]{
+  background:var(--surface-3);color:var(--text);font-weight:540;
+  box-shadow:inset 0 1px 0 var(--hairline);
+}
+.nav .count{font:400 11.5px/1 var(--mono);color:var(--text-3)}
+.side-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px;padding:12px 4px 2px;border-top:1px solid var(--border)}
+.side-foot .row{display:flex;gap:6px}
+main{min-width:0;display:flex;flex-direction:column}
 
-/* Connect */
-.conn{display:flex;gap:8px;align-items:center;background:var(--sf);border:1px solid var(--bd);border-radius:var(--r);padding:10px 14px;margin-bottom:20px;box-shadow:var(--sh)}
-.conn label{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;color:var(--tx3);white-space:nowrap}
-.conn input{flex:1;background:var(--sf2);border:1px solid var(--bd);border-radius:7px;padding:8px 10px;color:var(--tx);font-size:12px;font-family:'DM Mono',monospace;outline:none;transition:border .2s}
-.conn input:focus{border-color:var(--ac)}
-.conn input::placeholder{color:var(--tx3)}
-.cbtn{background:var(--ac);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-size:12px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s}
-.cbtn:hover{background:var(--ac2);transform:translateY(-1px)}
+/* 3. Üst şerit */
+.top{
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:16px 32px;border-bottom:1px solid var(--border);
+  background:color-mix(in oklab,var(--bg) 82%,transparent);
+  backdrop-filter:saturate(1.1) blur(6px);
+  position:sticky;top:0;z-index:10;
+}
+.top h1{font-size:15.5px}
+.top .sub{color:var(--text-3);font-size:12px;margin-top:1px}
+.spacer{flex:1}
+.view{padding:28px 32px 48px;max-width:1160px;width:100%}
+.view[hidden]{display:none}
 
-/* Stats */
-.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px}
-.st{background:var(--sf);border:1px solid var(--bd);border-radius:var(--r);padding:16px;box-shadow:var(--sh);transition:box-shadow .2s}
-.st:hover{box-shadow:var(--sh2)}
-.st-l{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--tx3);margin-bottom:5px}
-.st-v{font-size:26px;font-weight:700;letter-spacing:-.03em}
-.st-v.c1{color:var(--gn)}.st-v.c2{color:var(--ac)}.st-v.c3{color:var(--bl)}.st-v.c4{color:var(--am)}.st-v.c5{color:var(--gn)}
-
-/* Section */
-.sec{margin-bottom:18px}
-.sec-t{font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px;display:flex;align-items:center;gap:7px}
-.sec-t::before{content:'';width:3px;height:13px;background:var(--ac);border-radius:2px}
-
-/* Grid */
-.g2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}
-
-/* Card */
-.cd{background:var(--sf);border:1px solid var(--bd);border-radius:var(--r);box-shadow:var(--sh);overflow:hidden}
-.cd-h{padding:12px 16px;border-bottom:1px solid var(--bd);display:flex;justify-content:space-between;align-items:center}
-.cd-t{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--tx3)}
-.cd-b{padding:14px 16px}
-
-/* Node */
-.nd{padding:10px 12px;background:var(--sf2);border-radius:var(--rs);margin-bottom:7px;cursor:pointer;transition:all .15s;border:1px solid transparent}
-.nd:last-child{margin-bottom:0}
-.nd:hover{border-color:var(--bd2);box-shadow:var(--sh)}
-.nd-top{display:flex;align-items:center;gap:10px;margin-bottom:6px}
-.nd-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
-.nd-dot.on{background:var(--gn);box-shadow:0 0 5px rgba(16,185,129,.3)}
-.nd-dot.off{background:var(--rd)}
-.nd-name{font-size:12px;font-weight:600;flex:1}
-.nd-tag{font-size:9px;padding:3px 8px;border-radius:5px;font-weight:600;letter-spacing:.3px;text-transform:uppercase}
-.nd-tag.alive{background:var(--gns);color:var(--gnt)}
-.nd-tag.dead{background:var(--rds);color:var(--rd)}
-.nd-meta{font-size:10px;color:var(--tx3);font-family:'DM Mono',monospace;margin-bottom:5px}
-.nd-bars{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.mb{}.mb-top{display:flex;justify-content:space-between;font-size:10px;color:var(--tx3);margin-bottom:3px}
-.mb-bar{height:4px;background:var(--sf3);border-radius:2px;overflow:hidden}
-.mb-fill{height:100%;border-radius:2px;transition:width .6s ease}
-
-/* Sparkline */
-.spark{display:flex;align-items:end;gap:1px;height:30px;margin-top:8px}
-.spark-bar{flex:1;background:var(--ac);opacity:.5;border-radius:1px 1px 0 0;transition:height .3s;min-width:2px}
-
-/* Functions */
-.fn-g{display:flex;flex-wrap:wrap;gap:6px}
-.fn{padding:6px 12px;background:var(--sf);border:1px solid var(--bd);border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;color:var(--tx2);cursor:pointer;transition:all .15s;box-shadow:var(--sh)}
-.fn:hover{border-color:var(--ac);color:var(--act);transform:translateY(-1px);box-shadow:var(--sh2)}
-
-/* Table */
+/* 4. Ortak bileşenler */
+.btn{
+  font:inherit;font-size:12.5px;font-weight:520;letter-spacing:-.002em;
+  background:var(--surface);color:var(--text);
+  border:1px solid var(--border-strong);border-radius:8px;
+  padding:6px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  box-shadow:0 1px 1.5px oklch(25% 0.02 250 / .05),inset 0 1px 0 var(--hairline);
+}
+.btn:hover{background:var(--surface-2);border-color:var(--text-3)}
+.btn:active{transform:translateY(.5px)}
+.btn.primary{background:var(--accent);border-color:transparent;color:var(--accent-text)}
+.btn.primary:hover{filter:brightness(1.07);border-color:transparent}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--text-2)}
+.btn.ghost:hover{background:var(--surface-2);color:var(--text)}
+.btn.sm{padding:3px 8px;font-size:12px}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+input,select,textarea{
+  font:inherit;font-size:13px;color:var(--text);background:var(--surface-2);
+  border:1px solid var(--border-strong);border-radius:8px;padding:7px 10px;width:100%;
+  box-shadow:inset 0 1px 2px oklch(25% 0.02 250 / .04);
+}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);background:var(--surface);
+  box-shadow:0 0 0 3px var(--accent-soft)}
+input::placeholder,textarea::placeholder{color:var(--text-3)}
+label{display:block;font-size:12px;color:var(--text-2);margin-bottom:5px}
+.card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+  box-shadow:var(--shadow),inset 0 1px 0 var(--hairline);
+}
+.card-h{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border)}
+.card-h h2{font-size:11px;font-weight:560;letter-spacing:.07em;text-transform:uppercase;color:var(--text-2)}
+.card-h .sub{color:var(--text-3);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.card-b{padding:18px}
+.grid{display:grid;gap:16px}
+.muted{color:var(--text-3)}
+.dim{color:var(--text-2)}
+.tiny{font-size:11.5px;letter-spacing:.03em;text-transform:uppercase;color:var(--text-3)}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;font-size:11.5px;letter-spacing:-.002em;
+  padding:3px 9px;border-radius:999px;border:1px solid var(--border);
+  background:var(--surface-2);color:var(--text-2);white-space:nowrap;
+}
+.chip.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.chip.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.chip.bad{background:var(--danger-soft);border-color:transparent;color:var(--danger)}
+.chip.off{color:var(--text-3)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
 table{width:100%;border-collapse:collapse}
-th{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--tx3);font-weight:600;text-align:left;padding:7px 10px;border-bottom:1px solid var(--bd)}
-td{padding:8px 10px;font-size:11px;border-bottom:1px solid var(--bd);font-family:'DM Mono',monospace;color:var(--tx2)}
-tr:hover td{background:var(--acs)}
+th{
+  text-align:left;font:520 11px/1 var(--sans);letter-spacing:.05em;text-transform:uppercase;
+  color:var(--text-3);padding:12px 18px 10px;border-bottom:1px solid var(--border);
+  background:var(--surface-2);
+}
+thead tr:first-child th:first-child{border-top-left-radius:0}
+td{padding:12px 18px;border-bottom:1px solid var(--border);vertical-align:middle;font-size:13px}
+tr:last-child td{border-bottom:0}
+tbody tr.click{cursor:pointer}
+tbody tr.click:hover{background:var(--surface-2)}
+tbody tr.click:hover td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
+tr.offline td{color:var(--text-3)}
+tr.offline td:first-child{color:var(--text-2)}
+/* Satır eylemleri yalnız üzerine gelince / odakta belirir */
+td .row-act{display:inline-flex;gap:4px;opacity:0;transition:opacity .13s ease}
+tbody tr:hover td .row-act,tbody tr:focus-within td .row-act{opacity:1}
+@media (hover:none){td .row-act{opacity:1}}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+th.num{text-align:right}
+.empty{padding:44px 16px;text-align:center;color:var(--text-3);font-size:12.5px;letter-spacing:.01em}
+.bar{height:5px;border-radius:3px;background:var(--surface-3);overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--accent);border-radius:3px}
+.kv-list{display:flex;flex-direction:column}
 
-/* Inputs */
-.inp{background:var(--sf2);border:1px solid var(--bd);border-radius:7px;padding:8px 10px;color:var(--tx);font-size:12px;font-family:'DM Mono',monospace;outline:none;transition:border .2s}
-.inp:focus{border-color:var(--ac)}
-.inp::placeholder{color:var(--tx3)}
-.btn{border:none;border-radius:7px;padding:8px 14px;font-size:11px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s}
-.btn-a{background:var(--ac);color:#fff}.btn-a:hover{background:var(--ac2);transform:translateY(-1px)}
-.btn-r{background:transparent;color:var(--rd);border:1px solid var(--bd);padding:4px 10px;font-size:10px}
-.btn-r:hover{background:var(--rds)}
+/* 5. Dayanıklılık göstergesi — arayüzün duygusal merkezi */
+.assure-card{position:relative;overflow:hidden}
+.assure-card::before{
+  content:"";position:absolute;inset:0 0 auto;height:2px;
+  background:var(--health,var(--ok));opacity:.9;
+}
+.assure{display:flex;gap:26px;align-items:flex-start;padding:30px 30px 28px}
+.assure .ring{flex:none}
+.assure h2{font-size:22px;letter-spacing:-.028em;margin-bottom:7px}
+.assure p{margin:0;color:var(--text-2);max-width:58ch;font-size:13.5px;line-height:1.6}
+.assure .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.pips{display:inline-flex;gap:3px;align-items:center}
+.pips i{width:7px;height:16px;border-radius:2.5px;background:var(--ok);display:block}
+.pips i.lost{background:transparent;box-shadow:inset 0 0 0 1.5px var(--border-strong)}
+.pips i.parity{opacity:.62}
+/* Yerlesimi bilinmeyen parca — kayiptan AYRI gorunmeli, yoksa bilinmeyen
+   bilinen kotu haber gibi okunur. */
+.pips i.unk{background:transparent;box-shadow:inset 0 0 0 1px var(--border);opacity:.55}
+.pips.sm i{width:5px;height:11px;border-radius:1.5px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text-3)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.swatch{width:8px;height:12px;border-radius:2px;display:inline-block}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:1px;background:var(--border);border-top:1px solid var(--border)}
+.stat{background:var(--surface);padding:16px 18px;display:flex;flex-direction:column;gap:3px}
+.stat b{display:block;font:600 22px/1.2 var(--sans);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.stat span{font-size:11.5px;color:var(--text-3);letter-spacing:.01em}
 
-/* Task */
-.t-row{display:flex;gap:7px;margin-bottom:10px}
-.t-row select{background:var(--sf2);border:1px solid var(--bd);border-radius:7px;padding:8px 10px;color:var(--tx);font-size:12px;font-family:'DM Mono',monospace;outline:none;min-width:120px}
-.t-res{font-family:'DM Mono',monospace;font-size:11px;color:var(--tx2);background:var(--sf2);border:1px solid var(--bd);border-radius:var(--rs);padding:10px 14px;min-height:20px;white-space:pre-wrap;word-break:break-all;max-height:120px;overflow-y:auto}
-.t-hist{max-height:200px;overflow-y:auto}
+/* 6. Yan panel (node / dosya detayı) */
+.drawer{
+  position:fixed;inset:0 0 0 auto;width:min(440px,100%);background:var(--surface);
+  border-left:1px solid var(--border);z-index:40;display:flex;flex-direction:column;
+  box-shadow:-20px 0 60px oklch(0% 0 0 / .18);
+}
+@media (prefers-reduced-motion:no-preference){
+  .drawer{animation:slideIn .2s cubic-bezier(.22,.7,.3,1)}
+  @keyframes slideIn{from{transform:translateX(14px);opacity:0}to{transform:none;opacity:1}}
+}
+.drawer[hidden]{display:none}
+.drawer-h{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--border)}
+.drawer-b{padding:18px;overflow:auto;overflow-x:hidden}
+.drawer-b table td{padding:9px 8px}
+.drawer-b table td:first-child{padding-left:0}
+.drawer-b table td:last-child{padding-right:0}
+.scrim{position:fixed;inset:0;background:oklch(20% 0.02 255 / .34);z-index:39}
+.scrim[hidden]{display:none}
+dl.props{display:grid;grid-template-columns:auto 1fr;gap:9px 16px;margin:0;font-size:13px}
+dl.props dt{color:var(--text-3)}
+dl.props dd{margin:0;font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+pre.log{
+  margin:0;padding:13px 14px;border-radius:9px;background:var(--surface-2);
+  border:1px solid var(--border);font:400 12px/1.6 var(--mono);color:var(--text-2);
+  white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;
+}
+.up-strip{display:flex;flex-direction:column;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border);background:var(--surface-2)}
+.up-strip[hidden]{display:none}
+.up-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12.5px}
+.up-row .nm{font-family:var(--mono);font-size:12px;color:var(--text);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up-row .ph{color:var(--text-3)}
+.setup{display:grid;gap:14px;counter-reset:s;margin-top:6px}
+.setup li{display:flex;gap:12px;align-items:flex-start;color:var(--text-2);font-size:13px;line-height:1.55}
+.setup li b{
+  flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;
+  background:var(--surface-3);color:var(--text);font-size:11px;font-weight:600;margin-top:1px;
+}
 
-/* Badge */
-.badge{font-size:9px;padding:2px 7px;border-radius:4px;font-weight:600}
-.badge-ok{background:var(--gns);color:var(--gnt)}
-.badge-pend{background:var(--ams);color:var(--am)}
-.badge-err{background:var(--rds);color:var(--rd)}
+/* 7. Bağlantı diyaloğu */
+dialog{
+  border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--text);
+  padding:0;width:min(430px,calc(100vw - 32px));
+  box-shadow:0 30px 70px oklch(0% 0 0 / .32),inset 0 1px 0 var(--hairline);
+}
+dialog::backdrop{background:oklch(18% 0.02 258 / .5);backdrop-filter:blur(3px)}
+.dlg-b{padding:24px}
+.dlg-f{display:flex;gap:8px;justify-content:flex-end;padding:14px 20px;border-top:1px solid var(--border);background:var(--surface-2);border-radius:0 0 15px 15px}
+.field{margin-bottom:14px}
+.hint{font-size:12px;color:var(--text-3);margin-top:5px}
+.toast{
+  position:fixed;bottom:18px;left:50%;transform:translateX(-50%);
+  background:var(--surface);border:1px solid var(--border-strong);border-radius:9px;
+  padding:9px 14px;font-size:13px;box-shadow:var(--shadow);z-index:60;max-width:min(520px,92vw);
+}
+.toast[hidden]{display:none}
+.toast.bad{border-color:var(--danger);color:var(--danger)}
 
-/* Alerts */
-.alerts{position:fixed;top:60px;right:20px;z-index:999;display:flex;flex-direction:column;gap:8px}
-.alert{padding:10px 16px;border-radius:8px;font-size:12px;font-weight:500;box-shadow:var(--sh2);animation:slideIn .3s ease;display:flex;align-items:center;gap:8px;cursor:pointer}
-.alert-warn{background:var(--ams);color:var(--am);border:1px solid var(--am)}
-.alert-err{background:var(--rds);color:var(--rd);border:1px solid var(--rd)}
-.alert-ok{background:var(--gns);color:var(--gnt);border:1px solid var(--gn)}
-@keyframes slideIn{from{transform:translateX(100%);opacity:0}to{transform:translateX(0);opacity:1}}
+/* 9. Benzetim şeridi + kv araç çubuğu + kısayol yardımı */
+.simbar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:9px 32px;font-size:12.5px;color:var(--warn);
+  background:var(--warn-soft);border-bottom:1px solid var(--border);
+}
+.simbar[hidden]{display:none}
+.simbar b{font-weight:560}
+.kv-tools{display:flex;align-items:center;gap:8px;margin:-4px 0 10px}
+.help-grid{display:grid;grid-template-columns:auto 1fr;gap:10px 16px;align-items:center;font-size:13px}
+.help-grid kbd{justify-self:start}
+.help-grid span{color:var(--text-2)}
 
-/* Modal */
-.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:1000;display:none;align-items:center;justify-content:center;backdrop-filter:blur(4px)}
-.modal-bg.show{display:flex}
-.modal{background:var(--sf);border-radius:var(--r);padding:24px;width:480px;max-width:90vw;max-height:80vh;overflow-y:auto;box-shadow:var(--sh2);animation:modalIn .2s ease}
-@keyframes modalIn{from{transform:scale(.95);opacity:0}to{transform:scale(1);opacity:1}}
-.modal h3{font-size:16px;font-weight:700;margin-bottom:14px}
-.modal-close{position:absolute;top:16px;right:16px;background:none;border:none;font-size:18px;cursor:pointer;color:var(--tx3)}
-.m-row{display:flex;justify-content:space-between;padding:6px 0;font-size:12px;border-bottom:1px solid var(--bd)}
-.m-row span:first-child{color:var(--tx3);font-weight:500}
-.m-row span:last-child{font-family:'DM Mono',monospace;font-weight:600}
+/* 10. Komut paleti */
+#cmdDlg{width:min(560px,calc(100vw - 32px));border-radius:14px;overflow:hidden}
+.cmd-in{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--border)}
+.cmd-in input{border:0;background:transparent;box-shadow:none;padding:0;font-size:14.5px}
+.cmd-in input:focus{box-shadow:none;background:transparent}
+kbd{
+  font:500 10.5px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);
+  border:1px solid var(--border);border-radius:5px;padding:4px 6px;background:var(--surface-2);flex:none;
+}
+.cmd-list{max-height:min(56vh,380px);overflow:auto;padding:6px}
+.cmd-item{
+  display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:8px;cursor:pointer;
+  font-size:13px;color:var(--text-2);
+}
+.cmd-item .k{color:var(--text);font-weight:520}
+.cmd-item .g{margin-left:auto;font-size:11px;color:var(--text-3);letter-spacing:.04em;text-transform:uppercase}
+.cmd-item[aria-selected="true"]{background:var(--surface-3);color:var(--text);box-shadow:inset 0 1px 0 var(--hairline)}
+.cmd-empty{padding:26px;text-align:center;color:var(--text-3);font-size:12.5px}
 
-.empty{text-align:center;padding:24px;color:var(--tx3);font-size:12px}
-.footer{text-align:center;margin-top:28px;padding-bottom:20px;font-size:11px;color:var(--tx3)}
+/* 11. Parça haritası (dosya × makine) */
+.topo{display:grid;gap:3px;font-size:11.5px}
+.topo .h{color:var(--text-3);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;
+  writing-mode:vertical-rl;transform:rotate(180deg);justify-self:center;padding-bottom:6px;white-space:nowrap}
+.topo .rl{color:var(--text-2);font-family:var(--mono);font-size:11.5px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:190px;align-self:center;padding-right:10px}
+.topo .c{height:22px;border-radius:4px;background:var(--surface-3);display:grid;place-items:center;
+  color:var(--text-3);font-size:10.5px;font-variant-numeric:tabular-nums}
+.topo .c.live{background:var(--ok-soft);color:var(--ok);box-shadow:inset 0 0 0 1px oklch(60% 0.06 158 / .25)}
+.topo .c.lost{background:transparent;box-shadow:inset 0 0 0 1.5px var(--border-strong);color:var(--text-3)}
+.topo .c.none{background:transparent;box-shadow:none}
 
-@media(max-width:768px){.stats{grid-template-columns:repeat(3,1fr)}.g2,.g3{grid-template-columns:1fr}.conn{flex-wrap:wrap}}
+/* 12. Mobil */
+@media (max-width:860px){
+  #app{grid-template-columns:1fr}
+  .side{position:static;height:auto;flex-direction:row;align-items:center;overflow-x:auto;
+        border-right:0;border-bottom:1px solid var(--border);padding:10px 12px;gap:8px}
+  .brand{padding:0 6px 0 4px}
+  .brand small{display:none}
+  .nav{flex-direction:row;gap:2px}
+  .nav a{white-space:nowrap}
+  .nav .count{display:none}
+  .side-foot{margin:0 0 0 auto;flex-direction:row;padding:0;border-top:0}
+  .side-foot .row{gap:6px}
+  .side-foot .btn span{display:none}
+  .top kbd{display:none}
+  .view{padding:18px 16px 40px}
+  .top{padding:14px 16px}
+  .assure{flex-direction:column;gap:14px;padding:18px}
+}
+@media (prefers-reduced-motion:no-preference){
+  .btn,.nav a,tbody tr.click,tbody tr.click td:first-child,.chip{transition:background-color .13s ease,color .13s ease,box-shadow .13s ease,border-color .13s ease}
+  #ringArc{transition:stroke-dashoffset .5s cubic-bezier(.3,.8,.3,1),stroke .3s ease}
+}
 </style>
 </head>
 <body>
+<a class="skip" href="#main" data-t="skip">İçeriğe geç</a>
 
-<div class="alerts" id="alerts"></div>
+<!-- Logo: 9 parça bir halka; üstteki boş daire tolere edilen kaybı anlatır -->
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="zmark" viewBox="0 0 40 40">
+    <circle cx="20" cy="7" r="3.1" fill="none" stroke="currentColor" stroke-width="1.7" opacity=".55"/>
+    <g fill="currentColor">
+      <circle cx="28.36" cy="10.04" r="3.2"/>
+      <circle cx="32.8" cy="17.74" r="3.2"/>
+      <circle cx="31.26" cy="26.5" r="3.2"/>
+      <circle cx="24.45" cy="32.22" r="3.2"/>
+      <circle cx="15.55" cy="32.22" r="3.2"/>
+      <circle cx="8.74" cy="26.5" r="3.2"/>
+      <circle cx="7.2" cy="17.74" r="3.2"/>
+      <circle cx="11.64" cy="10.04" r="3.2"/>
+    </g>
+  </symbol>
+</svg>
 
-<div class="modal-bg" id="modalBg" onclick="closeModal()">
-  <div class="modal" onclick="event.stopPropagation()">
-    <h3 id="modalTitle">Node Detail</h3>
-    <div id="modalBody"></div>
-  </div>
+<div id="app">
+  <!-- Kenar çubuğu -->
+  <aside class="side">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><use href="#zmark"></use></svg>
+      <div><b>Zenith</b><small data-t="tagline">dağıtık havuz</small></div>
+    </div>
+    <nav class="nav" id="nav" aria-label="Zenith"></nav>
+    <div class="side-foot">
+      <button class="btn ghost sm" id="connBtn" style="justify-content:flex-start">
+        <i class="dot" id="connDot" style="color:var(--down)"></i>
+        <span id="connLabel" class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</span>
+      </button>
+      <div class="row">
+        <button class="btn sm" id="themeBtn" style="flex:1" aria-live="off"><span data-t="theme">Tema</span></button>
+        <button class="btn sm" id="langBtn" style="flex:1">TR / EN</button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="top">
+      <div>
+        <h1 id="viewTitle">—</h1>
+        <div class="sub" id="viewSub"></div>
+      </div>
+      <div class="spacer"></div>
+      <span class="chip off" id="demoChip" hidden><i class="dot"></i><span data-t="demoMode">örnek veri</span></span>
+      <button class="btn sm ghost" id="cmdBtn" title="⌘K"><span data-t="search">Ara</span> <kbd>⌘K</kbd></button>
+      <button class="btn sm" id="refreshBtn"><span data-t="refresh">Yenile</span></button>
+    </div>
+
+    <div class="simbar" id="simBar" hidden>
+      <b data-t="simTitle">Benzetim</b>
+      <span id="simText"></span>
+      <div class="spacer"></div>
+      <button class="btn sm" id="simClear" data-t="simClear">Benzetimi kaldır</button>
+    </div>
+
+    <div id="main">
+      <!-- ===== Genel bakış ===== -->
+      <section class="view" id="v-overview">
+        <div class="grid" style="gap:16px">
+          <div class="card assure-card" id="assureCard">
+            <div class="assure">
+              <div class="ring" aria-hidden="true">
+                <svg width="92" height="92" viewBox="0 0 92 92">
+                  <circle cx="46" cy="46" r="39" fill="none" stroke="var(--surface-3)" stroke-width="5"/>
+                  <circle id="ringArc" cx="46" cy="46" r="39" fill="none" stroke="var(--ok)" stroke-width="5"
+                          stroke-linecap="round" stroke-dasharray="245" stroke-dashoffset="0"
+                          transform="rotate(-90 46 46)"/>
+                  <text id="ringBig" x="46" y="45" text-anchor="middle" fill="var(--text)"
+                        style="font:600 22px/1 var(--sans);letter-spacing:-.03em">—</text>
+                  <text id="ringSmall" x="46" y="60" text-anchor="middle" fill="var(--text-3)"
+                        style="font:500 9.5px/1 var(--sans);letter-spacing:.09em;text-transform:uppercase"></text>
+                </svg>
+              </div>
+              <div style="min-width:0">
+                <h2 id="assureTitle">—</h2>
+                <p id="assureText"></p>
+                <div class="meta" id="assureMeta"></div>
+              </div>
+            </div>
+            <div class="stats" id="overviewStats"></div>
+          </div>
+
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+            <div class="card">
+              <div class="card-h">
+                <h2 data-t="nodes">Makineler</h2>
+                <div class="spacer"></div>
+                <a href="#cluster" class="tiny" data-t="all">tümü</a>
+              </div>
+              <div id="ovNodes"></div>
+            </div>
+            <div class="card">
+              <div class="card-h">
+                <h2 data-t="recentTasks">Son görevler</h2>
+                <div class="spacer"></div>
+                <a href="#tasks" class="tiny" data-t="all">tümü</a>
+              </div>
+              <div id="ovTasks"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Küme ===== -->
+      <section class="view" id="v-cluster" hidden>
+        <div class="card">
+          <div class="card-h">
+            <h2 data-t="nodes">Makineler</h2>
+            <span class="sub" id="clusterSub"></span>
+          </div>
+          <div id="clusterTable"></div>
+        </div>
+        <div class="legend" style="margin-top:14px">
+          <span><i class="dot" style="color:var(--ok)"></i><span data-t="lgOnline">çevrimiçi</span></span>
+          <span><i class="dot" style="color:var(--down)"></i><span data-t="lgOffline">çevrimdışı — beklenen durum, hata değil</span></span>
+          <span><i class="dot" style="color:var(--accent)"></i><span data-t="lgLeader">lider</span></span>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-h"><h2 data-t="topology">Parça haritası</h2><span class="sub" data-t="topologySub">dosya × makine</span></div>
+          <div class="card-b" style="overflow-x:auto"><div id="topo"></div></div>
+        </div>
+      </section>
+
+      <!-- ===== Onarım kuyruğu ===== -->
+      <section class="view" id="v-repair" hidden>
+        <div class="card">
+          <div class="card-h"><h2 data-t="repair">Onarım kuyruğu</h2><span class="sub" id="repairSub"></span></div>
+          <div id="repairTable"></div>
+        </div>
+        <p class="muted" style="font-size:12.5px;margin:14px 2px 0;max-width:70ch" data-t="repairHint">
+          Kayıp parçalar kalan parçalardan yeniden üretilip başka bir makineye yazılır. Dosya bu süreçte okunabilir kalır.</p>
+      </section>
+
+      <!-- ===== Dosyalar ===== -->
+      <section class="view" id="v-files" hidden>
+        <div class="card">
+          <div class="card-h">
+            <h2 data-t="files">Dosyalar</h2>
+            <span class="sub" id="filesSub"></span>
+            <div class="spacer"></div>
+            <label for="fileInput" class="btn sm primary" style="margin:0" data-t="upload">Yükle</label>
+            <input type="file" id="fileInput" multiple hidden>
+          </div>
+        <div class="up-strip" id="upStrip" hidden></div>
+          <div id="filesTable"></div>
+        </div>
+        <div class="legend" style="margin-top:14px">
+          <span><i class="swatch" style="background:var(--ok)"></i><span data-t="lgData">veri parçası (6)</span></span>
+          <span><i class="swatch" style="background:var(--ok);opacity:.62"></i><span data-t="lgParity">eşlik parçası (3)</span></span>
+          <span><i class="swatch" style="background:transparent;box-shadow:inset 0 0 0 1.5px var(--border-strong)"></i><span data-t="lgLost">kayıp</span></span>
+        </div>
+      </section>
+
+      <!-- ===== KV ===== -->
+      <section class="view" id="v-kv" hidden>
+        <div class="grid" style="grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr);align-items:start">
+          <div class="card">
+            <div class="card-h">
+              <h2 data-t="kv">Anahtar / değer</h2>
+              <div class="spacer"></div>
+              <div style="width:180px"><input id="kvPrefix" data-t-ph="prefixPh" placeholder="önek filtresi"></div>
+            </div>
+            <div id="kvTable"></div>
+          </div>
+          <div class="card">
+            <div class="card-h"><h2 data-t="kvWrite">Değer yaz</h2></div>
+            <div class="card-b">
+              <div class="field"><label for="kvKey" data-t="key">Anahtar</label><input id="kvKey" class="mono" placeholder="app/config"></div>
+              <div class="field"><label for="kvVal" data-t="value">Değer</label>
+                <div class="kv-tools">
+                  <span class="chip" id="kvKind">—</span>
+                  <button class="btn sm ghost" id="kvFormat" data-t="formatJson">JSON biçimle</button>
+                </div>
+                <textarea id="kvVal" class="mono" rows="7" spellcheck="false"></textarea></div>
+              <button class="btn primary" id="kvSave" data-t="save">Kaydet</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Fonksiyonlar ===== -->
+      <section class="view" id="v-functions" hidden>
+        <div class="grid" style="grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);align-items:start">
+          <div class="card">
+            <div class="card-h"><h2 data-t="functions">Fonksiyonlar</h2><span class="sub" id="fnSub"></span></div>
+            <div id="fnTable"></div>
+          </div>
+          <div class="card">
+            <div class="card-h"><h2 data-t="runFn">Görev gönder</h2></div>
+            <div class="card-b">
+              <div class="field"><label for="fnPick" data-t="function">Fonksiyon</label><select id="fnPick"></select></div>
+              <div class="field"><label for="fnArgs" data-t="args">Girdi (JSON)</label><textarea id="fnArgs" class="mono" rows="5">{}</textarea></div>
+              <button class="btn primary" id="fnRun" data-t="run">Çalıştır</button>
+              <div class="hint" data-t="runHint">Görev kümedeki uygun bir makinede çalışır.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Görevler ===== -->
+      <section class="view" id="v-tasks" hidden>
+        <div class="card">
+          <div class="card-h"><h2 data-t="tasks">Görevler</h2><span class="sub" id="tasksSub"></span></div>
+          <div id="tasksTable"></div>
+        </div>
+      </section>
+
+      <!-- ===== Metrikler ===== -->
+      <section class="view" id="v-metrics" hidden>
+        <div class="grid" style="gap:16px">
+          <div class="card"><div class="stats" id="metricStats"></div></div>
+          <div class="card">
+            <div class="card-h"><h2 data-t="rawMetrics">Ham metrikler</h2>
+              <div class="spacer"></div>
+              <div style="width:200px"><input id="metricFilter" data-t-ph="filterPh" placeholder="filtrele"></div>
+            </div>
+            <div id="metricTable"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Eklentiler ===== -->
+      <section class="view" id="v-plugins" hidden>
+        <div class="card">
+          <div class="card-h"><h2 data-t="plugins">Eklentiler</h2><span class="sub" id="pluginSub"></span></div>
+          <div id="pluginTable"></div>
+        </div>
+      </section>
+    </div>
+  </main>
 </div>
 
-<div class="wrap">
-  <div class="hdr">
-    <div class="brand"><div class="brand-i">Z</div><span class="brand-n">Zenith<span class="brand-t">Grid OS</span></span></div>
-    <div class="hdr-r">
-      <div id="pill" class="pill err"><span class="pill-dot"></span>Connecting</div>
-      <button class="tb" onclick="toggleTheme()" id="thI">🌙</button>
-      <button class="tb" onclick="toggleLang()" id="langBtn" style="font-size:11px;font-weight:700;width:36px">EN</button>
-      <span class="clk" id="clk"></span>
-    </div>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawerTitle" tabindex="-1">
+  <div class="drawer-h">
+    <h2 id="drawerTitle" style="font-size:14px">—</h2>
+    <div class="spacer"></div>
+    <button class="btn ghost sm" id="drawerClose" aria-label="Kapat">✕</button>
   </div>
+  <div class="drawer-b" id="drawerBody"></div>
+</aside>
 
-  <div class="conn">
-    <label>Endpoint</label><input type="text" id="aUrl" value="http://localhost:9081">
-    <label>Token</label><input type="password" id="aTk" placeholder="JWT from node logs">
-    <button class="cbtn" onclick="doConn()">Connect</button>
-  </div>
-
-  <div class="stats">
-    <div class="st"><div class="st-l" id="i-nodes">Nodes</div><div class="st-v c1" id="sN">—</div></div>
-    <div class="st"><div class="st-l" id="i-cores">Total cores</div><div class="st-v c2" id="sC">—</div></div>
-    <div class="st"><div class="st-l" id="i-ram">Total RAM</div><div class="st-v c3" id="sR">—</div></div>
-    <div class="st"><div class="st-l" id="i-funcs">Functions</div><div class="st-v c4" id="sF">—</div></div>
-    <div class="st"><div class="st-l" id="i-kv">KV entries</div><div class="st-v c5" id="sK">—</div></div>
-    <div class="st"><div class="st-l">Files</div><div class="st-v" style="color:var(--bl)" id="sFiles">—</div></div>
-  </div>
-
-  <div class="g2">
-    <div class="sec"><div class="sec-t" id="i-cluster">Cluster nodes</div><div id="ndBox"><div class="empty">Waiting for connection</div></div></div>
-    <div class="sec"><div class="sec-t" id="i-metrics">Node metrics</div>
-      <div class="cd"><div class="cd-b" id="mBox"><div class="empty">Waiting for connection</div></div></div>
-    </div>
-  </div>
-
-  <div class="sec"><div class="sec-t" id="i-functions">Functions</div><div id="fnBox" class="fn-g"></div></div>
-
-  <div class="g2">
-    <div class="sec"><div class="sec-t" id="i-execute">Execute task</div>
-      <div class="cd"><div class="cd-b">
-        <div class="t-row">
-          <select id="tF"><option value="">function</option></select>
-          <input class="inp" id="tI" placeholder="input data" style="flex:1">
-          <button class="btn btn-a" onclick="runTask()">Execute</button>
+<dialog id="connDlg" aria-labelledby="connTitle">
+  <form method="dialog" id="connForm">
+    <div class="dlg-b">
+      <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;margin-bottom:20px">
+        <svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" style="color:var(--accent)"><use href="#zmark"></use></svg>
+        <div>
+          <h2 id="connTitle" style="font-size:11.5px;font-weight:620;letter-spacing:.19em;text-transform:uppercase">Zenith</h2>
+          <p class="hint" style="margin:6px 0 0;max-width:36ch" data-t="connIntro">Node adresi ve erişim token'ı. Token yalnızca bu tarayıcıda saklanır.</p>
         </div>
-        <div class="t-res" id="tR">Ready</div>
-      </div></div>
-    </div>
-    <div class="sec"><div class="sec-t" id="i-kvstore">KV store</div>
-      <div class="cd"><div class="cd-b">
-        <div style="display:flex;gap:6px;margin-bottom:10px">
-          <input class="inp" id="kK" placeholder="key" style="flex:1">
-          <input class="inp" id="kV" placeholder="value" style="flex:1">
-          <button class="btn btn-a" onclick="kvP()">Put</button>
-        </div>
-        <div id="kBox"><div class="empty">No entries</div></div>
-      </div></div>
-    </div>
-  </div>
-
-  <div class="sec"><div class="sec-t">Files</div>
-    <div class="cd"><div class="cd-b">
-      <div style="display:flex;gap:6px;margin-bottom:10px">
-        <input class="inp" id="fPath" placeholder="path (e.g. hello.txt)" style="flex:1">
-        <input class="inp" id="fContent" placeholder="content" style="flex:2">
-        <button class="btn btn-a" onclick="fileUp()">Upload</button>
-        <button class="btn" style="background:var(--sf2);border:1px solid var(--bd)" onclick="pFiles()">Refresh</button>
       </div>
-      <div id="fileBox"><div class="empty">No files</div></div>
-    </div></div>
-  </div>
-
-  <div class="sec"><div class="sec-t" id="i-history">Task history</div>
-    <div class="cd"><div class="cd-b t-hist" id="tHist"><div class="empty" id="i-notasks">No tasks yet</div></div></div>
-  </div>
-
-  <div class="sec"><div class="sec-t" id="i-terminal">Terminal</div>
-    <div class="cd"><div class="cd-b" style="padding:0">
-      <div id="termOut" style="background:var(--bg);font-family:'DM Mono',monospace;font-size:12px;color:var(--tx2);padding:14px;height:240px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;border-bottom:1px solid var(--bd)"></div>
-      <div style="display:flex;align-items:center;padding:8px 14px;gap:8px">
-        <span style="color:var(--ac);font-family:'DM Mono',monospace;font-size:12px;font-weight:600">zenith&gt;</span>
-        <input id="termIn" class="inp" style="flex:1;border:none;background:transparent;padding:4px 0" placeholder="type a command (help for list)" onkeydown="if(event.key==='Enter')termExec()">
+      <div class="field">
+        <label for="epIn" data-t="endpoint">Uç nokta</label>
+        <input id="epIn" class="mono" placeholder="http://192.168.1.10:9080" inputmode="url">
       </div>
-    </div></div>
-  </div>
+      <div class="field">
+        <label for="tokIn" data-t="token">Token (JWT)</label>
+        <input id="tokIn" class="mono" type="password" autocomplete="off" placeholder="eyJhbGciOi…">
+        <div class="hint" data-t="tokenHint">Node başlatma loglarından kopyalayın.</div>
+      </div>
+      <label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--text-2)">
+        <input type="checkbox" id="demoIn" style="width:auto"><span data-t="demoToggle">Örnek veriyle gez (bağlantı kurmaz)</span>
+      </label>
+    </div>
+    <div class="dlg-f">
+      <button class="btn" value="cancel" type="submit" data-t="cancel">Vazgeç</button>
+      <button class="btn primary" value="save" type="submit" id="connSave" data-t="saveConnect">Kaydet ve bağlan</button>
+    </div>
+  </form>
+</dialog>
 
-  <div class="footer" id="i-footer">Zenith Grid OS — Enterprise Dashboard · v2.0</div>
-</div>
+<div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+
+<dialog id="helpDlg" aria-labelledby="helpTitle">
+  <div class="dlg-b">
+    <h2 id="helpTitle" style="font-size:11px;font-weight:560;letter-spacing:.07em;text-transform:uppercase;color:var(--text-2);margin-bottom:16px" data-t="shortcuts">Kısayollar</h2>
+    <div class="help-grid" id="helpGrid"></div>
+  </div>
+  <div class="dlg-f"><button class="btn" id="helpClose" data-t="cancel">Vazgeç</button></div>
+</dialog>
+
+<!-- Komut paleti: ⌘K / Ctrl+K -->
+<dialog id="cmdDlg" aria-label="Komut paleti">
+  <div class="cmd-in">
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="color:var(--text-3);flex:none">
+      <circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M9.4 9.4 12.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+    <input id="cmdQ" data-t-ph="cmdPh" placeholder="Git, ara, çalıştır…" autocomplete="off" spellcheck="false">
+    <kbd>esc</kbd>
+  </div>
+  <div class="cmd-list" id="cmdList" role="listbox"></div>
+</dialog>
 
 <script>
-let API='',TK='',IV=null;
-const taskHistory=[];
-const cpuHistory=[];
-let prevAlive=new Set();
-let LANG=localStorage.getItem('zl')||'en';
+"use strict";
+/* =====================================================================
+   Zenith Dashboard — vanilla JS. Bölümler:
+   I. sözlük (TR/EN)  II. durum  III. API  IV. örnek veri
+   V. dayanıklılık hesabı  VI. görünümler  VII. olaylar
+   ===================================================================== */
 
-const i18n={
-  en:{
-    nodes:'Nodes',cores:'Total cores',ram:'Total RAM',funcs:'Functions',kv:'KV entries',
-    cluster:'Cluster nodes',metrics:'Node metrics',functions:'Functions',
-    execute:'Execute task',kvstore:'KV store',history:'Task history',
-    notasks:'No tasks yet',footer:'Zenith Grid OS — Enterprise Dashboard · v2.0',
-    connect:'Connect',endpoint:'Endpoint',token:'Token',
-    online:'online',offline:'Offline',connecting:'Connecting',disconnected:'Disconnected',
-    submitted:'submitted',completed:'completed',failed:'failed',pending:'pending',
-    executing:'Executing...',ready:'Ready',
-    empty_output:'(empty output)',still_processing:'Task queued — still processing',
-    time:'Time',function_col:'Function',input_col:'Input',status:'Status',output:'Output',
-    key:'key',value:'value',put:'Put',del:'Del',
-    select_fn:'function',input_data:'input data',execute_btn:'Execute',
-    cpu:'CPU',memory:'Memory',uptime:'Uptime',peers:'Peers',tasks:'Tasks',chunks:'Chunks',
-    cpu_history:'CPU history',samples:'samples',
-    node_detail:'Node Detail',node_id:'Node ID',cpu_cores:'CPU Cores',disk:'Disk',
-    os:'OS',arch:'Arch',features:'Features',cpu_usage:'CPU Usage',ram_usage:'RAM Usage',
-    alert_online:'came online',alert_offline:'went offline',
-    kv_saved:'saved',kv_deleted:'deleted',task_submitted:'submitted',task_completed:'completed',
-    terminal:'Terminal'
-  },
+/* ---------- I. Sözlük ---------- */
+const DICT = {
   tr:{
-    nodes:'Düğümler',cores:'Toplam Çekirdek',ram:'Toplam RAM',funcs:'Fonksiyonlar',kv:'KV Girişleri',
-    cluster:'Küme düğümleri',metrics:'Düğüm metrikleri',functions:'Fonksiyonlar',
-    execute:'Görev çalıştır',kvstore:'KV deposu',history:'Görev geçmişi',
-    notasks:'Henüz görev yok',footer:'Zenith Grid OS — Kurumsal Gösterge Paneli · v2.0',
-    connect:'Bağlan',endpoint:'Uç nokta',token:'Jeton',
-    online:'çevrimiçi',offline:'Çevrimdışı',connecting:'Bağlanıyor',disconnected:'Bağlantı kesildi',
-    submitted:'gönderildi',completed:'tamamlandı',failed:'başarısız',pending:'beklemede',
-    executing:'Çalıştırılıyor...',ready:'Hazır',
-    empty_output:'(boş çıktı)',still_processing:'Görev kuyrukta — hâlâ işleniyor',
-    time:'Zaman',function_col:'Fonksiyon',input_col:'Girdi',status:'Durum',output:'Çıktı',
-    key:'anahtar',value:'değer',put:'Ekle',del:'Sil',
-    select_fn:'fonksiyon',input_data:'girdi verisi',execute_btn:'Çalıştır',
-    cpu:'CPU',memory:'Bellek',uptime:'Çalışma süresi',peers:'Eşler',tasks:'Görevler',chunks:'Parçalar',
-    cpu_history:'CPU geçmişi',samples:'örnek',
-    node_detail:'Düğüm Detayı',node_id:'Düğüm ID',cpu_cores:'CPU Çekirdek',disk:'Disk',
-    os:'İşletim Sistemi',arch:'Mimari',features:'Özellikler',cpu_usage:'CPU Kullanımı',ram_usage:'RAM Kullanımı',
-    alert_online:'çevrimiçi oldu',alert_offline:'çevrimdışı oldu',
-    kv_saved:'kaydedildi',kv_deleted:'silindi',task_submitted:'gönderildi',task_completed:'tamamlandı',
-    terminal:'Terminal'
+    skip:"İçeriğe geç", tagline:"dağıtık havuz", theme:"Tema", refresh:"Yenile",
+    demoMode:"örnek veri", all:"tümü",
+    nav_overview:"Genel bakış", nav_cluster:"Küme", nav_files:"Dosyalar", nav_kv:"KV deposu",
+    nav_functions:"Fonksiyonlar", nav_tasks:"Görevler", nav_metrics:"Metrikler", nav_plugins:"Eklentiler",
+    t_overview:"Genel bakış", s_overview:"Kümenin tek bakışta durumu",
+    t_cluster:"Küme", s_cluster:"Havuzdaki makineler",
+    t_files:"Dosyalar", s_files:"RS(6,3) ile 9 parçaya bölünür",
+    t_kv:"KV deposu", s_kv:"Anahtar/değer çifti",
+    t_functions:"Fonksiyonlar", s_functions:"Kayıtlı işler",
+    t_tasks:"Görevler", s_tasks:"Çalışan ve biten işler",
+    t_metrics:"Metrikler", s_metrics:"Bu node'un sayaçları",
+    t_plugins:"Eklentiler", s_plugins:"Yüklü uzantılar",
+    nodes:"Makineler", recentTasks:"Son görevler", files:"Dosyalar", kv:"Anahtar / değer",
+    kvWrite:"Değer yaz", functions:"Fonksiyonlar", runFn:"Görev gönder", tasks:"Görevler",
+    plugins:"Eklentiler", rawMetrics:"Ham metrikler",
+    key:"Anahtar", value:"Değer", save:"Kaydet", upload:"Yükle", run:"Çalıştır",
+    function:"Fonksiyon", args:"Girdi (JSON)", cancel:"Vazgeç", saveConnect:"Kaydet ve bağlan",
+    connect:"Bağlantı", endpoint:"Uç nokta", token:"Token (JWT)",
+    connIntro:"Node adresi ve erişim token'ı. Token yalnızca bu tarayıcıda saklanır.",
+    tokenHint:"Node başlatma loglarından kopyalayın.",
+    demoToggle:"Örnek veriyle gez (bağlantı kurmaz)",
+    runHint:"Görev kümedeki uygun bir makinede çalışır.",
+    prefixPh:"önek filtresi", filterPh:"filtrele",
+    lgOnline:"çevrimiçi", lgOffline:"çevrimdışı — beklenen durum, hata değil", lgLeader:"lider",
+    lgData:"veri parçası (6)", lgParity:"eşlik parçası (3)", lgLost:"kayıp",
+    online:"çevrimiçi", offline:"çevrimdışı", leader:"lider", follower:"takipçi",
+    safe:"Verileriniz güvende", degraded:"Verileriniz güvende, yedek payı azaldı",
+    atRisk:"Yedek payı tükeniyor", lost:"Bazı dosyalar okunamıyor",
+    safeText:n=>`Her dosya 9 parçaya bölünmüş durumda ve okunması için 6 parça yeterli. Şu anda ${n} makine daha kaybedilse dosyalar bit düzeyinde aynı şekilde geri gelir.`,
+    lostText:"Bazı dosyaların yaşayan parça sayısı 6'nın altına indi. Çevrimdışı makineleri geri getirmek parçaları da geri getirir.",
+    zeroText:"Dosyalar şu an okunabiliyor ama yedek payı kalmadı: bir makine daha kaybedilirse bazı dosyalar okunamaz. Onarım kuyruğu kayıp parçaları yeniden üretiyor.",
+    tolerate:n=>`${n} makine kaybı tolere edilir`,
+    shardsAlive:(a,t)=>`${t} parçadan ${a}'i yaşıyor`,
+    noConn:"Bağlantı yok", noConnText:"Bir Zenith node adresi ve token girin; ya da örnek veriyle arayüzü gezin.",
+    connectNow:"Bağlan", browseDemo:"Örnek veriyle gez",
+    nodesOnline:(a,t)=>`${t} makineden ${a}'i çevrimiçi`,
+    cpu:"CPU", memory:"Bellek", storage:"Depolama", conns:"Bağlantı",
+    capacity:"Havuz kapasitesi", filesCount:"Dosya", keysCount:"Anahtar", tasksRunning:"Çalışan görev",
+    empty:"Kayıt yok", loading:"Yükleniyor…",
+    name:"Ad", address:"Adres", role:"Rol", status:"Durum", lastSeen:"Son görülme",
+    size:"Boyut", durability:"Dayanıklılık", modified:"Değişiklik", actions:"",
+    download:"İndir", del:"Sil", id:"Kimlik", started:"Başladı", duration:"Süre",
+    version:"Sürüm", enabled:"Etkin", disabled:"Kapalı",
+    confirmDel:x=>`"${x}" silinsin mi?`,
+    saved:"Kaydedildi", deleted:"Silindi", uploaded:x=>`${x} yüklendi`,
+    submitted:x=>`Görev gönderildi: ${x}`,
+    reqFail:"İstek başarısız", badJson:"Girdi geçerli JSON değil",
+    justNow:"az önce", minsAgo:n=>`${n} dk önce`, hoursAgo:n=>`${n} sa önce`, daysAgo:n=>`${n} gün önce`,
+    running:"çalışıyor", done:"bitti", failed:"başarısız", queued:"kuyrukta",
+    nodeShards:"Bu makinedeki parçalar", uptime:"Ayakta", ringShards:"parça",
+    search:"Ara", cmdPh:"Git, ara, çalıştır…", noResult:"Sonuç yok",
+    g_nav:"Sayfa", g_action:"Eylem", g_file:"Dosya", g_key:"Anahtar", g_fn:"Fonksiyon", g_node:"Makine",
+    cmdTheme:"Temayı değiştir", cmdLang:"Dili değiştir (TR/EN)", cmdConn:"Bağlantı ayarları",
+    cmdRefresh:"Verileri yenile",
+    shardPlacement:"Parça yerleşimi", shardNo:"Parça", parity:"eşlik", data:"veri",
+    shardsUnknown:(n)=>`${n} parça — yerleşim bilinmiyor`,
+    lostShard:"kayıp", fileDetail:"Dosya", filesHere:"Parçası burada duran dosyalar",
+    simTitle:"Benzetim", simClear:"Benzetimi kaldır", simChip:"benzetim",
+    nav_repair:"Onarım", t_repair:"Onarım kuyruğu", s_repair:"Yeniden üretilen parçalar",
+    repair:"Onarım kuyruğu", repairHint:"Kayıp parçalar kalan parçalardan yeniden üretilip başka bir makineye yazılır. Dosya bu süreçte okunabilir kalır.",
+    repairNone:"Onarılacak parça yok — tüm dosyalar tam", target:"Hedef makine", progress:"İlerleme",
+    waiting:"beklemede", rebuilt:"yeniden üretildi", topology:"Parça haritası", topologySub:"dosya × makine",
+    taskDetail:"Görev", output:"Çıktı", logEmpty:"Çıktı yok",
+    uploading:"yükleniyor", splitting:"9 parçaya bölünüyor", distributing:"makinelere dağıtılıyor",
+    uploadDone:"dağıtıldı", setupTitle:"Üç adımda bağlan",
+    step1:"Bir makinede Zenith node'unu başlatın.",
+    step2:"Başlatma loglarındaki erişim token'ını kopyalayın.",
+    step3:"Node adresi ve token'ı buraya girin — token yalnızca bu tarayıcıda kalır.",
+    simOn:"Bu makineyi kapalı varsay", simOff:"Bu makineyi geri getir",
+    simText:n => `${n} kapalı varsayılıyor. Gerçek küme etkilenmiyor — yalnızca gösterilen sayılar.`,
+    formatJson:"JSON biçimle", jsonOk:"geçerli JSON", jsonNo:"düz metin", jsonBad:"bozuk JSON",
+    shortcuts:"Kısayollar", kbdPalette:"Komut paleti", kbdGo:"Sayfaya git (g + harf)",
+    kbdTheme:"Tema", kbdLang:"Dil", kbdRefresh:"Yenile", kbdHelp:"Bu liste", kbdClose:"Kapat",
+  },
+  en:{
+    skip:"Skip to content", tagline:"distributed pool", theme:"Theme", refresh:"Refresh",
+    demoMode:"sample data", all:"all",
+    nav_overview:"Overview", nav_cluster:"Cluster", nav_files:"Files", nav_kv:"KV store",
+    nav_functions:"Functions", nav_tasks:"Tasks", nav_metrics:"Metrics", nav_plugins:"Plugins",
+    t_overview:"Overview", s_overview:"Cluster health at a glance",
+    t_cluster:"Cluster", s_cluster:"Machines in the pool",
+    t_files:"Files", s_files:"Split into 9 shards with RS(6,3)",
+    t_kv:"KV store", s_kv:"Key/value pairs",
+    t_functions:"Functions", s_functions:"Registered jobs",
+    t_tasks:"Tasks", s_tasks:"Running and finished work",
+    t_metrics:"Metrics", s_metrics:"Counters for this node",
+    t_plugins:"Plugins", s_plugins:"Installed extensions",
+    nodes:"Machines", recentTasks:"Recent tasks", files:"Files", kv:"Key / value",
+    kvWrite:"Write value", functions:"Functions", runFn:"Submit task", tasks:"Tasks",
+    plugins:"Plugins", rawMetrics:"Raw metrics",
+    key:"Key", value:"Value", save:"Save", upload:"Upload", run:"Run",
+    function:"Function", args:"Input (JSON)", cancel:"Cancel", saveConnect:"Save and connect",
+    connect:"Connection", endpoint:"Endpoint", token:"Token (JWT)",
+    connIntro:"Node address and access token. The token stays in this browser only.",
+    tokenHint:"Copy it from the node's startup logs.",
+    demoToggle:"Browse with sample data (no connection)",
+    runHint:"The task runs on a suitable machine in the cluster.",
+    prefixPh:"prefix filter", filterPh:"filter",
+    lgOnline:"online", lgOffline:"offline — expected, not a fault", lgLeader:"leader",
+    lgData:"data shard (6)", lgParity:"parity shard (3)", lgLost:"lost",
+    online:"online", offline:"offline", leader:"leader", follower:"follower",
+    safe:"Your data is safe", degraded:"Your data is safe, margin reduced",
+    atRisk:"Redundancy margin nearly gone", lost:"Some files are unreadable",
+    safeText:n=>`Every file is split into 9 shards and any 6 are enough to read it. Right now ${n} more machines could be lost and files would come back bit-for-bit identical.`,
+    lostText:"Some files have fewer than 6 surviving shards. Bringing offline machines back brings their shards back too.",
+    zeroText:"Files are readable right now, but there is no margin left: losing one more machine would make some files unreadable. The repair queue is rebuilding the missing shards.",
+    tolerate:n=>`tolerates ${n} machine losses`,
+    shardsAlive:(a,t)=>`${a} of ${t} shards alive`,
+    noConn:"Not connected", noConnText:"Enter a Zenith node address and token, or browse the interface with sample data.",
+    connectNow:"Connect", browseDemo:"Browse sample data",
+    nodesOnline:(a,t)=>`${a} of ${t} machines online`,
+    cpu:"CPU", memory:"Memory", storage:"Storage", conns:"Connections",
+    capacity:"Pool capacity", filesCount:"Files", keysCount:"Keys", tasksRunning:"Running tasks",
+    empty:"Nothing here", loading:"Loading…",
+    name:"Name", address:"Address", role:"Role", status:"Status", lastSeen:"Last seen",
+    size:"Size", durability:"Durability", modified:"Modified", actions:"",
+    download:"Download", del:"Delete", id:"ID", started:"Started", duration:"Duration",
+    version:"Version", enabled:"Enabled", disabled:"Disabled",
+    confirmDel:x=>`Delete "${x}"?`,
+    saved:"Saved", deleted:"Deleted", uploaded:x=>`${x} uploaded`,
+    submitted:x=>`Task submitted: ${x}`,
+    reqFail:"Request failed", badJson:"Input is not valid JSON",
+    justNow:"just now", minsAgo:n=>`${n} min ago`, hoursAgo:n=>`${n} h ago`, daysAgo:n=>`${n} d ago`,
+    running:"running", done:"done", failed:"failed", queued:"queued",
+    nodeShards:"Shards on this machine", uptime:"Uptime", ringShards:"shards",
+    search:"Search", cmdPh:"Go to, search, run…", noResult:"No results",
+    g_nav:"Page", g_action:"Action", g_file:"File", g_key:"Key", g_fn:"Function", g_node:"Machine",
+    cmdTheme:"Switch theme", cmdLang:"Switch language (TR/EN)", cmdConn:"Connection settings",
+    cmdRefresh:"Refresh data",
+    shardPlacement:"Shard placement", shardNo:"Shard", parity:"parity", data:"data",
+    shardsUnknown:(n)=>`${n} shards — placement unknown`,
+    lostShard:"lost", fileDetail:"File", filesHere:"Files with shards here",
+    simTitle:"Simulation", simClear:"Clear simulation", simChip:"simulated",
+    nav_repair:"Repair", t_repair:"Repair queue", s_repair:"Shards being rebuilt",
+    repair:"Repair queue", repairHint:"Lost shards are rebuilt from the survivors and written to another machine. The file stays readable throughout.",
+    repairNone:"Nothing to repair — every file is complete", target:"Target machine", progress:"Progress",
+    waiting:"waiting", rebuilt:"rebuilt", topology:"Shard map", topologySub:"file × machine",
+    taskDetail:"Task", output:"Output", logEmpty:"No output",
+    uploading:"uploading", splitting:"splitting into 9 shards", distributing:"distributing to machines",
+    uploadDone:"distributed", setupTitle:"Connect in three steps",
+    step1:"Start the Zenith node on one machine.",
+    step2:"Copy the access token from its startup logs.",
+    step3:"Enter the node address and token here — the token stays in this browser only.",
+    simOn:"Assume this machine is down", simOff:"Bring this machine back",
+    simText:n => `Assuming ${n} is down. The real cluster is untouched — only the numbers shown.`,
+    formatJson:"Format JSON", jsonOk:"valid JSON", jsonNo:"plain text", jsonBad:"broken JSON",
+    shortcuts:"Shortcuts", kbdPalette:"Command palette", kbdGo:"Go to page (g + letter)",
+    kbdTheme:"Theme", kbdLang:"Language", kbdRefresh:"Refresh", kbdHelp:"This list", kbdClose:"Close",
   }
 };
-
-function t(key){return i18n[LANG]?.[key]||i18n.en[key]||key}
-
-function toggleLang(){
-  LANG=LANG==='en'?'tr':'en';
-  localStorage.setItem('zl',LANG);
-  document.getElementById('langBtn').textContent=LANG.toUpperCase();
-  applyLang();
+let LANG = localStorage.getItem("zl") === "en" ? "en" : "tr";
+function t(k, ...a){
+  const v = (DICT[LANG] && DICT[LANG][k]) ?? (DICT.tr[k]);
+  return typeof v === "function" ? v(...a) : (v ?? k);
 }
 
-function applyLang(){
-  const ids=['nodes','cores','ram','funcs','kv','cluster','metrics','functions',
-    'execute','kvstore','history','footer','terminal'];
-  ids.forEach(id=>{const el=document.getElementById('i-'+id);if(el)el.textContent=t(id)});
-  const nt=document.getElementById('i-notasks');if(nt)nt.textContent=t('notasks');
-  // Inputs
-  const kk=document.getElementById('kK');if(kk)kk.placeholder=t('key');
-  const kv=document.getElementById('kV');if(kv)kv.placeholder=t('value');
-  const ti=document.getElementById('tI');if(ti)ti.placeholder=t('input_data');
-  const tr=document.getElementById('tR');if(tr&&tr.textContent==='Ready')tr.textContent=t('ready');
-  // Connect bar
-  const cb=document.querySelector('.cbtn');if(cb)cb.textContent=t('connect');
-  // Re-render history with new language
-  renderHistory();
+/* ---------- II. Durum ---------- */
+const K = 6, N = 9; // RS(6,3): 6 veri + 3 eşlik, okumak için 6 parça yeterli
+const S = {
+  ep: localStorage.getItem("z_ep") || "",
+  tok: localStorage.getItem("z_tok") || "",
+  // hiç uç nokta kaydı yoksa arayüz örnek veriyle açılır (etiketli)
+  demo: localStorage.getItem("z_demo") != null
+        ? localStorage.getItem("z_demo") === "1"
+        : !localStorage.getItem("z_ep"),
+  view: (location.hash || "#overview").slice(1),
+  data: { status:null, cluster:[], files:[], kv:[], functions:[], tasks:[], plugins:[], metrics:{} },
+  ok: false,
+};
+const VIEWS = ["overview","cluster","repair","files","kv","functions","tasks","metrics","plugins"];
+const GOKEYS = { o:"overview", c:"cluster", e:"repair", f:"files", k:"kv", n:"functions", g:"tasks", m:"metrics", p:"plugins" };
+/* Benzetim: kapalı varsayılan makineler (yalnız görüntü, kümeye dokunmaz) */
+const S_SIM = new Set();
+function up(n){ return !!(n && n.online && !S_SIM.has(n.id)); }
+const $ = s => document.querySelector(s);
+const el = (tag, attrs, html) => {
+  const n = document.createElement(tag);
+  if (attrs) for (const k in attrs) k === "class" ? n.className = attrs[k] : n.setAttribute(k, attrs[k]);
+  if (html != null) n.innerHTML = html;
+  return n;
+};
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+
+function toast(msg, bad){
+  const n = $("#toast");
+  n.textContent = msg; n.hidden = false; n.className = "toast" + (bad ? " bad" : "");
+  clearTimeout(toast._h); toast._h = setTimeout(() => { n.hidden = true; }, 3200);
+}
+function fmtBytes(b){
+  b = Number(b) || 0;
+  const u = ["B","KB","MB","GB","TB"]; let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i === 0 ? b : b.toFixed(b < 10 ? 1 : 0)) + " " + u[i];
+}
+function fmtAgo(ts){
+  if (!ts) return "—";
+  const ms = Date.now() - new Date(ts).getTime();
+  if (ms < 60e3) return t("justNow");
+  if (ms < 3600e3) return t("minsAgo", Math.round(ms / 60e3));
+  if (ms < 86400e3) return t("hoursAgo", Math.round(ms / 3600e3));
+  return t("daysAgo", Math.round(ms / 86400e3));
+}
+function fmtDur(ms){
+  if (ms == null) return "—";
+  if (ms < 1000) return ms + " ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+  return Math.round(ms / 60000) + " min";
+}
+/* Makinenin açık kalma süresi — saniyeden okunabilir metne. */
+function fmtUptime(secs){
+  if (secs == null) return null;
+  const d = Math.floor(secs / 86400);
+  if (d >= 1) return d + (LANG === "tr" ? " g" : "d");
+  const h = Math.floor(secs / 3600);
+  if (h >= 1) return h + (LANG === "tr" ? " sa" : "h");
+  const m = Math.floor(secs / 60);
+  if (m >= 1) return m + (LANG === "tr" ? " dk" : "m");
+  return secs + (LANG === "tr" ? " sn" : "s");
 }
 
-function hd(){const o={'Content-Type':'application/json'};if(TK)o['Authorization']='Bearer '+TK;return o}
-async function af(p,o={}){try{return await fetch(API+p,{...o,headers:{...hd(),...(o.headers||{})}})}catch{return null}}
-function bc(p){return p>80?'high':p>50?'mid':'low'}
-function bcol(p){return p>80?'var(--rd)':p>50?'var(--am)':'var(--gn)'}
+/* ---------- III. API katmanı ---------- */
+async function api(path, opts = {}){
+  if (S.demo) return demoRoute(path, opts);
+  if (!S.ep) throw new Error("no-endpoint");
+  const url = S.ep.replace(/\/$/, "") + path;
+  const h = new Headers(opts.headers || {});
+  if (S.tok) h.set("Authorization", "Bearer " + S.tok);
+  const r = await fetch(url, { ...opts, headers: h });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const ct = r.headers.get("content-type") || "";
+  if (opts.raw) return r;
+  if (ct.includes("json")) return r.json();
+  return r.text();
+}
 
-// Theme
-function toggleTheme(){const d=document.documentElement;const dk=d.getAttribute('data-theme')==='dark';
-d.setAttribute('data-theme',dk?'':'dark');document.getElementById('thI').textContent=dk?'🌙':'☀️';localStorage.setItem('zt',dk?'':'dark')}
-(function(){const th=localStorage.getItem('zt');if(th==='dark'){document.documentElement.setAttribute('data-theme','dark');document.getElementById('thI').textContent='☀️'}
-document.getElementById('langBtn').textContent=LANG.toUpperCase();applyLang()})();
-
-// Clock
-setInterval(()=>{document.getElementById('clk').textContent=new Date().toLocaleTimeString()},1000);
-
-// Alerts
-function showAlert(msg,type){const a=document.getElementById('alerts');const d=document.createElement('div');
-d.className='alert alert-'+type;d.textContent=msg;d.onclick=()=>d.remove();a.appendChild(d);
-setTimeout(()=>{if(d.parentNode)d.remove()},5000)}
-
-// Modal
-function showModal(title,body){document.getElementById('modalTitle').textContent=title;
-document.getElementById('modalBody').innerHTML=body;document.getElementById('modalBg').classList.add('show')}
-function closeModal(){document.getElementById('modalBg').classList.remove('show')}
-
-// Connect
-function doConn(){API=document.getElementById('aUrl').value.replace(/\/$/,'');
-TK=document.getElementById('aTk').value;if(IV)clearInterval(IV);poll();IV=setInterval(poll,4000)}
-
-// Sayfa yüklenirken otomatik bağlan (API'den serve ediliyorsa)
-(function autoConnect(){
-  const loc=window.location;
-  if(loc.protocol.startsWith('http')){
-    document.getElementById('aUrl').value=loc.origin;
-    API=loc.origin;
-    setTimeout(()=>{poll();IV=setInterval(poll,4000)},500);
+/* Prometheus metin formatını basit ayrıştırma */
+function parseProm(text){
+  const out = {};
+  String(text).split("\n").forEach(line => {
+    line = line.trim();
+    if (!line || line[0] === "#") return;
+    const m = line.match(/^([a-zA-Z_:][\w:]*)(\{[^}]*\})?\s+([-\d.eE+]+)$/);
+    if (m) out[m[1] + (m[2] || "")] = parseFloat(m[3]);
+  });
+  return out;
+}
+function metric(obj, ...needles){
+  for (const n of needles) {
+    for (const k in obj) if (k.toLowerCase().includes(n)) return obj[k];
   }
+  return null;
+}
+
+/* ---------- IV. Örnek veri (yalnız demo modunda) ---------- */
+const DEMO = (() => {
+  const now = Date.now();
+  const nodes = [
+    { id:"zn-01", name:"salon-masaüstü",   addr:"192.168.1.20:7777", leader:true,  online:true,  last:now, cpu:0.21, mem:0.44, store:{used:71e9,total:240e9}, shards:412, uptime:"18 g" },
+    { id:"zn-02", name:"eski-thinkpad",    addr:"192.168.1.24:7777", leader:false, online:true,  last:now - 4e3,   cpu:0.09, mem:0.62, store:{used:38e9,total:120e9}, shards:389, uptime:"11 g" },
+    { id:"zn-03", name:"lab-imac",         addr:"192.168.1.31:7777", leader:false, online:true,  last:now - 9e3,   cpu:0.34, mem:0.51, store:{used:96e9,total:500e9}, shards:401, uptime:"6 g" },
+    { id:"zn-04", name:"raf-nuc",          addr:"192.168.1.33:7777", leader:false, online:true,  last:now - 2e3,   cpu:0.12, mem:0.29, store:{used:52e9,total:180e9}, shards:377, uptime:"22 g" },
+    { id:"zn-05", name:"depo-dizüstü",     addr:"192.168.1.41:7777", leader:false, online:false, last:now - 7.4e6, cpu:0,    mem:0,    store:{used:44e9,total:160e9}, shards:365, uptime:"—" },
+    { id:"zn-06", name:"okul-masaüstü-2",  addr:"192.168.1.47:7777", leader:false, online:true,  last:now - 6e3,   cpu:0.18, mem:0.37, store:{used:61e9,total:200e9}, shards:394, uptime:"4 g" },
+  ];
+  const files = [
+    { path:"arşiv/2025-fotolar.tar",  size:8.4e9,  mtime:now - 3.2e6, alive:9 },
+    { path:"yedek/postgres-dump.sql", size:1.2e9,  mtime:now - 8.6e5, alive:8 },
+    { path:"medya/ders-kaydı-04.mp4", size:2.7e9,  mtime:now - 1.7e7, alive:8 },
+    { path:"belgeler/tez.pdf",        size:14.2e6, mtime:now - 4.1e5, alive:9 },
+    { path:"model/checkpoint-12.bin", size:5.1e9,  mtime:now - 6.2e6, alive:7 },
+    { path:"log/zenith-temmuz.log",   size:88e6,   mtime:now - 9e4,   alive:9 },
+  ];
+  const kv = [
+    { key:"app/config", size:412, mtime:now - 2e5, value:'{"replicas":3,"region":"ev"}' },
+    { key:"app/feature-flags", size:96, mtime:now - 9e5, value:'{"newUpload":true}' },
+    { key:"scheduler/leader-hint", size:12, mtime:now - 3e4, value:"zn-01" },
+    { key:"users/count", size:4, mtime:now - 6e6, value:"37" },
+  ];
+  const functions = [
+    { name:"thumbnail", version:"0.4.2", runtime:"wasm", desc:"Görüntüden küçük resim üretir" },
+    { name:"transcode-audio", version:"1.1.0", runtime:"wasm", desc:"Sesi opus'a çevirir" },
+    { name:"word-count", version:"0.2.0", runtime:"wasm", desc:"Metin dosyasında kelime sayar" },
+    { name:"reindex", version:"0.9.1", runtime:"native", desc:"KV dizinini yeniden kurar" },
+  ];
+  const tasks = [
+    { id:"t-9f21", fn:"transcode-audio", state:"running", node:"zn-03", started:now - 42e3, dur:null,
+      log:"[00:00] girdi alındı: medya/ders-kaydı-04.mp4\n[00:03] parçalar toplanıyor (6/9)\n[00:11] opus kodlama %38" },
+    { id:"t-9f1c", fn:"thumbnail",       state:"done",    node:"zn-02", started:now - 3.1e5, dur:840,
+      log:"[00:00] girdi: arşiv/2025-fotolar.tar\n[00:00] 240×240 üretildi\n[00:00] kv'ye yazıldı: thumb/2025" },
+    { id:"t-9f18", fn:"word-count",      state:"done",    node:"zn-01", started:now - 4.4e5, dur:210,
+      log:"[00:00] belgeler/tez.pdf\n[00:00] 18422 kelime" },
+    { id:"t-9f0a", fn:"reindex",         state:"failed",  node:"zn-06", started:now - 9.2e5, dur:15400,
+      log:"[00:00] dizin taraması başladı\n[00:14] hata: kilit alınamadı (kv/index)\n[00:15] iptal edildi" },
+    { id:"t-9efd", fn:"thumbnail",       state:"done",    node:"zn-04", started:now - 1.4e6, dur:660,
+      log:"[00:00] girdi: medya/ders-kaydı-04.mp4\n[00:00] kare 00:03 alındı" },
+  ];
+  const plugins = [
+    { name:"s3-mirror", version:"0.3.0", enabled:true,  desc:"Parçaları uzak bir S3 kovasına aynalar" },
+    { name:"prom-export", version:"1.0.4", enabled:true, desc:"Prometheus uç noktası" },
+    { name:"webdav", version:"0.1.7", enabled:false, desc:"Dosyaları WebDAV olarak sunar" },
+  ];
+  const metrics = {
+    "zenith_cpu_usage_ratio":0.19, "zenith_memory_usage_ratio":0.46,
+    "zenith_storage_used_bytes":3.62e11, "zenith_storage_total_bytes":1.4e12,
+    "zenith_connections_active":24, "zenith_shards_total":2338,
+    "zenith_files_total":6, "zenith_kv_keys_total":4,
+    "zenith_tasks_running":1, "zenith_raft_term":41,
+    "zenith_repair_queue_depth":2, "zenith_requests_total":184203,
+  };
+  return { nodes, files, kv, functions, tasks, plugins, metrics };
 })();
 
-async function poll(){await Promise.all([pNodes(),pFuncs(),pKV(),pMetrics(),pFiles()])}
+async function demoRoute(path, opts){
+  await new Promise(r => setTimeout(r, 90));
+  if (path === "/v1/status")
+    return { node_id:"zn-01", role:"leader", version:"0.8.3", uptime:"18 g", healthy:true };
+  if (path === "/v1/cluster") return { nodes: DEMO.nodes };
+  if (path.startsWith("/v1/cluster")) return { nodes: DEMO.nodes };
+  if (path.startsWith("/v1/kv/")) {
+    const key = decodeURIComponent(path.slice(7));
+    if (opts.method === "DELETE") { DEMO.kv = DEMO.kv.filter(x => x.key !== key); return {}; }
+    if (opts.method === "PUT") {
+      const v = String(opts.body ?? "");
+      const ex = DEMO.kv.find(x => x.key === key);
+      if (ex) { ex.value = v; ex.size = v.length; ex.mtime = Date.now(); }
+      else DEMO.kv.unshift({ key, value:v, size:v.length, mtime:Date.now() });
+      return {};
+    }
+    return { key, value:(DEMO.kv.find(x => x.key === key) || {}).value ?? "" };
+  }
+  if (path.startsWith("/v1/kv")) return { keys: DEMO.kv };
+  if (path.startsWith("/v1/files/")) {
+    const p = decodeURIComponent(path.slice(10)).replace(/\/download$/, "");
+    if (opts.method === "DELETE") { DEMO.files = DEMO.files.filter(f => f.path !== p); return {}; }
+    if (opts.method === "PUT") {
+      DEMO.files.unshift({ path:p, size:Number(opts.size) || 0, mtime:Date.now(), alive:N });
+      return {};
+    }
+    return {};
+  }
+  if (path.startsWith("/v1/files")) return { files: DEMO.files };
+  if (path === "/v1/functions") return { functions: DEMO.functions };
+  if (path === "/v1/plugins") return { plugins: DEMO.plugins };
+  if (path === "/v1/tasks") {
+    if (opts.method === "POST") {
+      const body = JSON.parse(opts.body || "{}");
+      const id = "t-" + Math.random().toString(16).slice(2, 6);
+      DEMO.tasks.unshift({ id, fn:body.function || "?", state:"running", node:"zn-01", started:Date.now(), dur:null,
+        log:"[00:00] görev alındı\n[00:00] girdi: " + JSON.stringify(body.args ?? {}) });
+      return { id };
+    }
+    return { tasks: DEMO.tasks };
+  }
+  if (path === "/metrics") return DEMO.metrics;
+  return {};
+}
 
-// Nodes
-async function pNodes(){
-  const r=await af('/v1/cluster');if(!r||!r.ok){
-    try{const hr=await fetch(API+'/health',{signal:AbortSignal.timeout(2000)});
-    if(hr.ok){document.getElementById('sN').textContent='1';const p=document.getElementById('pill');
-    p.innerHTML='<span class="pill-dot"></span>Connected';p.className='pill ok'}}catch{}return}
-  const d=await r.json();const nodes=d.nodes||[];
-  const alive=nodes.filter(n=>n.alive).length;const total=nodes.length;
-  let totalCores=0,totalRam=0;
-  nodes.forEach(n=>{if(n.alive){totalCores+=(n.capability?.cpu_cores||0);totalRam+=(n.capability?.ram_mb||0)}});
-  document.getElementById('sN').textContent=alive+'/'+total;
-  document.getElementById('sC').textContent=totalCores;
-  document.getElementById('sR').textContent=(totalRam/1024).toFixed(1)+'G';
-  const p=document.getElementById('pill');
-  p.innerHTML=alive>0?`<span class="pill-dot"></span>${alive}/${total} online`:`<span class="pill-dot"></span>Offline`;
-  p.className=alive>0?'pill ok':'pill err';
-  // Alerts for node status changes
-  const nowAlive=new Set(nodes.filter(n=>n.alive).map(n=>n.node_id));
-  if(prevAlive.size>0){
-    nodes.forEach(n=>{
-      if(prevAlive.has(n.node_id)&&!nowAlive.has(n.node_id))showAlert('Node '+n.node_id.slice(0,8)+'… '+t('alert_offline'),'err');
-      if(!prevAlive.has(n.node_id)&&nowAlive.has(n.node_id))showAlert('Node '+n.node_id.slice(0,8)+'… '+t('alert_online'),'ok');
-    })}
-  prevAlive=nowAlive;
-  let html='';
-  nodes.forEach(n=>{
-    const id=n.node_id?n.node_id.slice(0,8):'?';
-    const isL=n.node_id===d.local_node;
-    const cap=n.capability||{};const ld=n.load||{};
-    const cpu=(ld.cpu_percent||0).toFixed(1);
-    const ram=ld.ram_used_mb||0;const ramT=cap.ram_mb||1;
-    const ramPct=Math.min(ram/ramT*100,100).toFixed(0);
-    const cpuPct=Math.min(ld.cpu_percent||0,100);
-    const safeId=esc(n.node_id);const safeIdShort=esc(id);
-    const safeOs=esc(cap.os||'?');const safeArch=esc(cap.arch||'?');
-    html+=`<div class="nd" onclick="nodeDetail('${safeId}',${JSON.stringify(cap).replace(/'/g,"\\'")},'${cpu}','${ram}','${ramT}',${n.alive})">
-      <div class="nd-top">
-        <div class="nd-dot ${n.alive?'on':'off'}"></div>
-        <div class="nd-name">${safeIdShort}… ${isL?'<span style="color:var(--ac);font-size:9px;font-weight:600">LOCAL</span>':''}</div>
-        <span class="nd-tag ${n.alive?'alive':'dead'}">${n.alive?'Online':'Offline'}</span>
-      </div>
-      <div class="nd-meta">${cap.cpu_cores||0} cores · ${safeOs}/${safeArch} · ${(cap.disk_mb/1024||0).toFixed(0)}G disk</div>
-      <div class="nd-bars">
-        <div class="mb"><div class="mb-top"><span>CPU</span><span>${cpu}%</span></div><div class="mb-bar"><div class="mb-fill" style="width:${cpuPct}%;background:${bcol(cpuPct)}"></div></div></div>
-        <div class="mb"><div class="mb-top"><span>RAM</span><span>${ram}/${ramT}</span></div><div class="mb-bar"><div class="mb-fill" style="width:${ramPct}%;background:${bcol(ramPct)}"></div></div></div>
-      </div>
-    </div>`;
+/* ---------- V. Dayanıklılık hesabı ---------- */
+/* Bir dosya için: yaşayan parça sayısı; 6'nın üstündeki her parça
+   bir makine kaybı daha demek.
+
+   YERLEŞİM UYDURULMAZ. API her parçanın hangi makinede olduğunu bildiriyor
+   (/v1/files -> shards[]); node'lara gerçekten sorulup öğreniliyor.
+
+   Burada eskiden dosya yolu hash'lenip parçalar makinelere sırayla
+   dağıtılıyordu. Zenith parçaları dosya yoluna göre DEĞİL, chunk anahtarına
+   göre dağıttığı için o harita hayalîydi: ekranda "3 numaralı parça şu
+   makinede" yazıyordu ama gerçekle ilgisi yoktu. */
+function shardTotal(f){
+  if (typeof f.shards_total === "number") return f.shards_total;
+  return Array.isArray(f.shards) ? f.shards.length : N;
+}
+function fileState(f){
+  const total = shardTotal(f);
+  const byId = new Map(S.data.cluster.map(n => [n.id, n]));
+  const map = [];
+
+  if (Array.isArray(f.shards) && f.shards.length) {
+    // Gerçek yerleşim.
+    for (const s of f.shards) {
+      const node = s.node_id ? byId.get(s.node_id) || null : null;
+      // Parça bir makinede duruyor ve o makine ayakta ise yaşıyor.
+      map.push({ i: s.index, node, parity: !!s.parity, alive: !!s.alive && (!node || up(node)) });
+    }
+  } else {
+    // API yerleşim bildirmiyor (eski node ya da erasure bilgisi olmayan
+    // dosya). Uydurmak yerine BİLİNMİYOR diyoruz.
+    for (let i = 0; i < total; i++) map.push({ i, node: null, parity: i >= K, alive: null });
+    return { map, total, alive: null, tol: null, unknown: true };
+  }
+
+  let alive = map.filter(x => x.alive).length;
+  // Tolerans parça değil MAKİNE cinsinden: en çok parça tutan makineden başlayarak
+  // kaç makine daha kaybedilebileceğini sayar (okumak için K parça şart).
+  const per = {};
+  map.forEach(x => { if (x.alive && x.node) per[x.node.id] = (per[x.node.id] || 0) + 1; });
+  const loads = Object.values(per).sort((a, b) => b - a);
+  let left = alive, tol = 0;
+  for (const l of loads) { if (left - l >= K) { left -= l; tol++; } else break; }
+  return { map, total, alive, tol };
+}
+function pips(alive, total, small){
+  // alive === null: API yerleşim bildirmedi. "Hepsi kayıp" göstermek yanlış
+  // olurdu — bilinmeyeni bilinen kötü haber gibi sunmak yanıltıcıdır.
+  const unknown = alive == null;
+  const label = unknown ? t("shardsUnknown", total) : t("shardsAlive", alive, total);
+  let h = `<span class="pips${small ? " sm" : ""}" role="img" aria-label="${esc(label)}">`;
+  for (let i = 0; i < total; i++) {
+    if (unknown) { h += `<i class="unk"></i>`; continue; }
+    const lost = i >= alive;
+    h += `<i class="${lost ? "lost" : (i >= K ? "parity" : "")}"></i>`;
+  }
+  return h + "</span>";
+}
+function clusterHealth(){
+  const nodes = S.data.cluster;
+  const online = nodes.filter(n => up(n)).length;
+  const files = S.data.files;
+  // Yerleşimi bilinmeyen dosyalar özete katılmaz; bilinmeyeni sayıya
+  // çevirmek uydurma olurdu.
+  const states = files.map(f => fileState(f)).filter(s => s.alive != null);
+  const unknown = files.length - states.length;
+  const worst = states.length ? Math.min(...states.map(s => s.alive)) : N;
+  const tolerate = states.length ? Math.min(...states.map(s => s.tol)) : Math.max(0, N - K);
+  let level = "safe";
+  if (states.length) {
+    if (worst < K) level = "lost";
+    else if (tolerate === 0) level = "atRisk";
+    else if (tolerate < 2) level = "degraded";
+  }
+  return { nodes:nodes.length, online, offline:nodes.length - online, worst, tolerate, level, unknown };
+}
+
+/* ---------- VI. Görünümler ---------- */
+function renderNav(){
+  const nav = $("#nav");
+  nav.innerHTML = "";
+  const counts = {
+    cluster:S.data.cluster.length, files:S.data.files.length, kv:S.data.kv.length,
+    functions:S.data.functions.length, tasks:S.data.tasks.length, plugins:S.data.plugins.length
+  };
+  VIEWS.forEach(v => {
+    const a = el("a", { href:"#" + v }, `<span>${esc(t("nav_" + v))}</span>` +
+      (counts[v] ? `<span class="count tnum">${counts[v]}</span>` : ""));
+    if (v === S.view) a.setAttribute("aria-current", "page");
+    nav.appendChild(a);
   });
-  document.getElementById('ndBox').innerHTML=html||'<div class="empty">No nodes</div>';
 }
 
-function nodeDetail(id,cap,cpu,ram,ramT,alive){
-  const rows=[
-    [t('node_id'),id],[t('status'),alive?t('online'):t('offline')],
-    [t('cpu_cores'),cap.cpu_cores||'?'],[t('ram'),ramT+' MB'],[t('disk'),(cap.disk_mb/1024||0).toFixed(1)+' GB'],
-    [t('os'),cap.os||'?'],[t('arch'),cap.arch||'?'],[t('features'),cap.features||'?'],
-    [t('cpu_usage'),cpu+'%'],[t('ram_usage'),ram+' MB']
-  ].map(([k,v])=>`<div class="m-row"><span>${esc(String(k))}</span><span>${esc(String(v))}</span></div>`).join('');
-  showModal(t('node_detail')+' — '+esc(id.slice(0,8))+'…',rows);
+function renderOverview(){
+  const h = clusterHealth();
+  const arc = $("#ringArc"), C = 245;
+  const frac = h.level === "lost" ? 0.15 : Math.min(1, (h.worst - K + 1) / 4);
+  arc.setAttribute("stroke-dashoffset", String(C * (1 - Math.max(0.08, frac))));
+  const color = h.level === "lost" ? "var(--danger)" : h.level === "atRisk" ? "var(--warn)" : "var(--ok)";
+  arc.setAttribute("stroke", color);
+  $("#assureCard").style.setProperty("--health", color);
+  $("#ringBig").textContent = h.worst + "/" + N;
+  $("#ringSmall").textContent = t("ringShards");
+
+  $("#assureTitle").textContent = t(h.level);
+  $("#assureText").textContent = h.level === "lost" ? t("lostText") : h.tolerate === 0 ? t("zeroText") : t("safeText", h.tolerate);
+
+  const meta = $("#assureMeta");
+  meta.innerHTML =
+    `<span class="chip ${h.level === "lost" ? "bad" : h.level === "atRisk" ? "warn" : "ok"}"><i class="dot"></i>${esc(t("tolerate", h.tolerate))}</span>` +
+    `<span class="chip">${esc(t("nodesOnline", h.online, h.nodes))}</span>` +
+    `<span class="chip">${pips(h.worst, N, true)} ${esc(t("shardsAlive", h.worst, N))}</span>`;
+
+  const m = S.data.metrics;
+  const used = metric(m, "storage_used") ?? 0, total = metric(m, "storage_total") ?? 0;
+  const stats = [
+    [t("capacity"), total ? fmtBytes(used) + " / " + fmtBytes(total) : "—"],
+    [t("filesCount"), String(S.data.files.length)],
+    [t("keysCount"), String(S.data.kv.length)],
+    [t("tasksRunning"), String(S.data.tasks.filter(x => (x.state || x.status) === "running").length)],
+  ];
+  $("#overviewStats").className = "stats";
+  $("#overviewStats").innerHTML = stats.map(([l, v]) =>
+    `<div class="stat"><b class="tnum">${esc(v)}</b><span>${esc(l)}</span></div>`).join("");
+
+  // Makine özeti — çevrimdışı olan soluk bir satır, alarm değil
+  $("#ovNodes").innerHTML = S.data.cluster.length ? "<table><tbody>" + S.data.cluster.slice(0, 6).map(n => `
+    <tr class="click${up(n) ? "" : " offline"}" data-node="${esc(n.id)}" tabindex="0">
+      <td><i class="dot" style="color:${up(n) ? "var(--ok)" : "var(--down)"};display:inline-block;margin-right:8px"></i>${esc(n.name || n.id)}</td>
+      <td class="dim" style="text-align:right">${n.leader ? `<span class="chip" style="color:var(--accent)">${esc(t("leader"))}</span>` : ""}
+        <span class="${up(n) ? "dim" : "muted"}">${esc(up(n) ? t("online") : (S_SIM.has(n.id) ? t("simChip") : fmtAgo(n.last)))}</span></td>
+    </tr>`).join("") + "</tbody></table>" : `<div class="empty">${esc(t("empty"))}</div>`;
+
+  $("#ovTasks").innerHTML = S.data.tasks.length ? "<table><tbody>" + S.data.tasks.slice(0, 6).map(x => {
+    const st = x.state || x.status || "queued";
+    return `<tr><td class="mono" style="font-size:12.5px">${esc(x.fn || x.function || "—")}</td>
+      <td style="text-align:right">${stateChip(st)} <span class="muted" style="margin-left:6px">${esc(fmtAgo(x.started))}</span></td></tr>`;
+  }).join("") + "</tbody></table>" : `<div class="empty">${esc(t("empty"))}</div>`;
 }
 
-// Metrics
-async function pMetrics(){
-  try{
-    const r=await af('/v1/status');if(!r||!r.ok)return;
-    const d=await r.json();const m=d.report?.metrics||{};const h=d.health||d.report?.status||{};
-    const up=h.uptime_secs||0;const mm=Math.floor(up/60);const hh=Math.floor(mm/60);
-    const upStr=hh>0?hh+'h '+mm%60+'m':mm+'m';
-    const cr=await af('/v1/cluster');let cpu=0,ram=0,ramT=4096;
-    if(cr&&cr.ok){const cd=await cr.json();
-      const loc=(cd.nodes||[]).find(n=>n.node_id===cd.local_node);
-      if(loc){cpu=loc.load?.cpu_percent||0;ram=loc.load?.ram_used_mb||0;ramT=loc.capability?.ram_mb||4096}}
-    cpuHistory.push(cpu);if(cpuHistory.length>30)cpuHistory.shift();
-    const spark=cpuHistory.map(v=>`<div class="spark-bar" style="height:${Math.max(v/100*30,1)}px;background:${bcol(v)}"></div>`).join('');
-    document.getElementById('mBox').innerHTML=
-      met(t('cpu'),cpu,100,'%')+met(t('memory'),ram,ramT,' MB')+
-      `<div style="margin:4px 0 8px"><div style="font-size:10px;color:var(--tx3);margin-bottom:3px">${t('cpu_history')} (${cpuHistory.length} ${t('samples')})</div><div class="spark">${spark}</div></div>`+
-      met(t('uptime'),up,3600,'',' ('+upStr+')')+
-      met(t('peers'),m.discovery_peers||0,10,'')+met(t('tasks'),m.open_tasks||0,50,'')+met(t('chunks'),m.chunks_stored||0,100,'');
-  }catch{}
+function stateChip(st){
+  const cls = st === "failed" ? "bad" : st === "running" ? "ok" : "";
+  return `<span class="chip ${cls}">${esc(t(st) === st ? st : t(st))}</span>`;
 }
-function met(l,v,mx,u,ex){const p=Math.min(v/mx*100,100);
-return`<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px"><span style="color:var(--tx3)">${l}</span><span style="font-family:'DM Mono',monospace;font-weight:500;color:var(--tx2)">${typeof v==='number'?Math.round(v):v}${u}${ex||''}</span></div><div class="mb-bar"><div class="mb-fill" style="width:${p}%;background:${bcol(p)}"></div></div></div>`}
 
-// Functions
-async function pFuncs(){
-  const r=await af('/v1/functions');if(!r||!r.ok)return;
-  const d=await r.json();const f=d.functions||[];
-  document.getElementById('sF').textContent=f.length;
-  document.getElementById('fnBox').innerHTML=f.map(x=>`<span class="fn" onclick="pickFn('${esc(x)}')">${esc(x)}()</span>`).join('');
-  const sel=document.getElementById('tF');const cv=sel.value;
-  sel.innerHTML='<option value="">function</option>'+f.map(x=>`<option value="${esc(x)}"${x===cv?' selected':''}>${esc(x)}</option>`).join('');
+function renderCluster(){
+  const h = clusterHealth();
+  $("#clusterSub").textContent = t("nodesOnline", h.online, h.nodes);
+  const rows = S.data.cluster.map(n => `
+    <tr class="click${up(n) ? "" : " offline"}" data-node="${esc(n.id)}" tabindex="0">
+      <td><i class="dot" style="color:${up(n) ? "var(--ok)" : "var(--down)"};display:inline-block;margin-right:9px"></i><b style="font-weight:530">${esc(n.name || n.id)}</b></td>
+      <td class="mono" style="font-size:12.5px">${esc(n.addr || n.address || "—")}</td>
+      <td>${n.leader ? `<span class="chip" style="color:var(--accent)">${esc(t("leader"))}</span>` : `<span class="muted">${esc(t("follower"))}</span>`}</td>
+      <td>${S_SIM.has(n.id) ? `<span class="chip warn"><i class="dot"></i>${esc(t("simChip"))}</span>`
+        : up(n) ? `<span class="chip ok"><i class="dot"></i>${esc(t("online"))}</span>`
+        : `<span class="chip off"><i class="dot"></i>${esc(t("offline"))}</span>`}</td>
+      <td class="muted tnum">${esc(up(n) ? (n.uptime || "—") : fmtAgo(n.last))}</td>
+      <td style="min-width:120px">${n.store && n.store.total && n.store.used != null ? `
+        <div class="bar"><i style="width:${Math.min(100, (n.store.used / n.store.total) * 100).toFixed(1)}%;
+          background:${up(n) ? "var(--accent)" : "var(--down)"}"></i></div>
+        <div class="muted tnum" style="font-size:11px;margin-top:5px">${esc(fmtBytes(n.store.used))} / ${esc(fmtBytes(n.store.total))}</div>` : "—"}</td>
+      <td class="tnum dim num">${n.shards != null ? esc(n.shards) : "—"}</td>
+    </tr>`).join("");
+  $("#clusterTable").innerHTML = S.data.cluster.length ? `<table>
+    <thead><tr><th>${esc(t("name"))}</th><th>${esc(t("address"))}</th><th>${esc(t("role"))}</th>
+    <th>${esc(t("status"))}</th><th>${esc(t("lastSeen"))}</th><th>${esc(t("storage"))}</th><th class="num">${esc(t("nodeShards"))}</th></tr></thead>
+    <tbody>${rows}</tbody></table>` : `<div class="empty">${esc(t("empty"))}</div>`;
 }
-function pickFn(f){document.getElementById('tF').value=f;document.getElementById('tI').focus()}
 
-// KV
-async function pKV(){
-  const r=await af('/v1/kv?prefix=');if(!r||!r.ok)return;
-  const d=await r.json();const e=d.entries||[];
-  document.getElementById('sK').textContent=e.length;
-  if(!e.length){document.getElementById('kBox').innerHTML='<div class="empty">No entries</div>';return}
-  let t='<table><tr><th>Key</th><th>Value</th><th>Rev</th><th></th></tr>';
-  e.forEach(x=>{t+=`<tr><td>${esc(x.key)}</td><td>${esc(String(x.value).slice(0,40))}</td><td>${x.revision||'—'}</td><td><button class="btn btn-r" onclick="kvD('${esc(x.key)}')">Del</button></td></tr>`});
-  document.getElementById('kBox').innerHTML=t+'</table>';
+function renderFiles(){
+  const fs = S.data.files;
+  $("#filesSub").textContent = fs.length + " · " + fmtBytes(fs.reduce((a, f) => a + (Number(f.size) || 0), 0));
+  const rows = fs.map(f => {
+    const s = fileState(f), tol = s.tol;
+    const cls = s.alive < K ? "bad" : tol === 0 ? "warn" : "";
+    return `<tr class="click" data-file="${esc(f.path || f.name)}" tabindex="0">
+      <td class="mono" style="font-size:12.5px">${esc(f.path || f.name)}</td>
+      <td class="tnum dim num">${esc(fmtBytes(f.size))}</td>
+      <td>${pips(s.alive, s.total)}
+        <span class="chip ${cls}" style="margin-left:9px">${esc(t("shardsAlive", s.alive, s.total))} · ${esc(t("tolerate", tol))}</span></td>
+      <td class="muted">${esc(fmtAgo(f.mtime || f.modified))}</td>
+      <td style="text-align:right;white-space:nowrap"><span class="row-act">
+        <button class="btn sm ghost" data-dl="${esc(f.path || f.name)}">${esc(t("download"))}</button>
+        <button class="btn sm ghost" data-rmfile="${esc(f.path || f.name)}">${esc(t("del"))}</button></span></td>
+    </tr>`;
+  }).join("");
+  $("#filesTable").innerHTML = fs.length ? `<table>
+    <thead><tr><th>${esc(t("name"))}</th><th class="num">${esc(t("size"))}</th><th>${esc(t("durability"))}</th>
+    <th>${esc(t("modified"))}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<div class="empty">${esc(t("empty"))}</div>`;
 }
-async function kvP(){const k=document.getElementById('kK').value.trim(),v=document.getElementById('kV').value;
-if(!k)return;await af('/v1/kv/'+encodeURIComponent(k),{method:'PUT',body:v,headers:TK?{'Authorization':'Bearer '+TK}:{}});
-document.getElementById('kK').value='';document.getElementById('kV').value='';
-showAlert('KV: "'+k+'" '+t('kv_saved'),'ok');pKV()}
-async function kvD(k){await af('/v1/kv/'+encodeURIComponent(k),{method:'DELETE'});showAlert('KV: "'+k+'" '+t('kv_deleted'),'warn');pKV()}
 
-// Files
-async function pFiles(){
-  const r=await af('/v1/files');if(!r||!r.ok)return;
-  const d=await r.json();const files=d.files||[];
-  document.getElementById('sFiles').textContent=files.length;
-  if(!files.length){document.getElementById('fileBox').innerHTML='<div class="empty">No files</div>';return}
-  let t='<table><tr><th>Path</th><th>Size</th><th>Checksum</th><th>Chunks</th><th></th></tr>';
-  files.forEach(f=>{
-    const name=esc(f.path||'');const size=f.size||0;
-    const chk=esc((f.checksum||'').slice(0,12));const chunks=f.chunk_keys?.length||0;
-    t+=`<tr><td>${name}</td><td>${size}B</td><td>${chk}…</td><td>${chunks}</td><td style="display:flex;gap:4px">
-      <button class="btn" style="background:var(--sf2);border:1px solid var(--bd);padding:4px 8px;font-size:10px" onclick="fileDl('${name}')">↓</button>
-      <button class="btn btn-r" onclick="fileDel('${name}')">Del</button>
-    </td></tr>`;
+function showFile(path){
+  const f = S.data.files.find(x => (x.path || x.name) === path);
+  if (!f) return;
+  const s = fileState(f), tol = s.tol, map = s.map;
+  const rows = map.map(x => `<tr>
+    <td class="mono" style="font-size:12px">${esc(t("shardNo"))} ${x.i + 1}
+      <span class="muted" style="font-family:var(--sans);font-size:11px"> · ${esc(x.parity ? t("parity") : t("data"))}</span></td>
+    <td style="overflow-wrap:anywhere">${esc(x.node ? (x.node.name || x.node.id) : "—")}</td>
+    <td style="text-align:right">${x.alive
+      ? `<span class="chip ok"><i class="dot"></i>${esc(t("online"))}</span>`
+      : `<span class="chip off"><i class="dot"></i>${esc(t("lostShard"))}</span>`}</td></tr>`).join("");
+  openDrawer(f.path || f.name,
+    `<div style="display:flex;flex-direction:column;gap:14px">
+       <div>${pips(s.alive, s.total)}</div>
+       <div style="display:flex;flex-wrap:wrap;gap:8px">
+         <span class="chip ${s.alive < K ? "bad" : tol === 0 ? "warn" : "ok"}"><i class="dot"></i>${esc(t("tolerate", tol))}</span>
+         <span class="chip">${esc(t("shardsAlive", s.alive, s.total))}</span>
+       </div>
+       <p style="margin:0;color:var(--text-2);font-size:13px;line-height:1.6">${esc(s.alive < K ? t("lostText") : tol === 0 ? t("zeroText") : t("safeText", tol))}</p>
+     </div>
+     <dl class="props" style="margin-top:20px">
+       <dt>${esc(t("size"))}</dt><dd>${esc(fmtBytes(f.size))}</dd>
+       <dt>${esc(t("modified"))}</dt><dd>${esc(fmtAgo(f.mtime || f.modified))}</dd>
+     </dl>
+     <div class="tiny" style="margin:22px 0 8px">${esc(t("shardPlacement"))}</div>
+     <table style="border-top:1px solid var(--border);table-layout:fixed"><tbody>${rows}</tbody></table>
+     <div style="margin-top:18px"><button class="btn" data-dl="${esc(f.path || f.name)}">${esc(t("download"))}</button></div>`);
+}
+
+function renderKV(){
+  const q = $("#kvPrefix").value.trim();
+  const list = S.data.kv.filter(x => !q || String(x.key).startsWith(q));
+  $("#kvTable").innerHTML = list.length ? `<table>
+    <thead><tr><th>${esc(t("key"))}</th><th>${esc(t("value"))}</th><th class="num">${esc(t("size"))}</th><th></th></tr></thead>
+    <tbody>${list.map(x => `<tr>
+      <td class="mono" style="font-size:12.5px">${esc(x.key)}</td>
+      <td class="mono muted" style="font-size:12.5px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.value ?? "")}</td>
+      <td class="tnum dim num">${esc(fmtBytes(x.size))}</td>
+      <td style="text-align:right;white-space:nowrap"><span class="row-act">
+        <button class="btn sm ghost" data-editkv="${esc(x.key)}">${esc(t("kvWrite"))}</button>
+        <button class="btn sm ghost" data-rmkv="${esc(x.key)}">${esc(t("del"))}</button></span></td>
+    </tr>`).join("")}</tbody></table>` : `<div class="empty">${esc(t("empty"))}</div>`;
+}
+
+function renderFunctions(){
+  const fns = S.data.functions;
+  $("#fnSub").textContent = fns.length;
+  $("#fnTable").innerHTML = fns.length ? `<table>
+    <thead><tr><th>${esc(t("name"))}</th><th>${esc(t("version"))}</th><th></th></tr></thead>
+    <tbody>${fns.map(f => `<tr>
+      <td><b style="font-weight:530">${esc(f.name)}</b>${f.desc ? `<div class="muted" style="font-size:12.5px">${esc(f.desc)}</div>` : ""}</td>
+      <td class="mono dim" style="font-size:12.5px">${esc(f.version || "—")}${f.runtime ? " · " + esc(f.runtime) : ""}</td>
+      <td style="text-align:right"><button class="btn sm" data-pick="${esc(f.name)}">${esc(t("run"))}</button></td>
+    </tr>`).join("")}</tbody></table>` : `<div class="empty">${esc(t("empty"))}</div>`;
+  const sel = $("#fnPick"), cur = sel.value;
+  sel.innerHTML = fns.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join("");
+  if (cur) sel.value = cur;
+}
+
+function renderTasks(){
+  const ts = S.data.tasks;
+  $("#tasksSub").textContent = ts.length;
+  $("#tasksTable").innerHTML = ts.length ? `<table>
+    <thead><tr><th>${esc(t("id"))}</th><th>${esc(t("function"))}</th><th>${esc(t("status"))}</th>
+    <th>${esc(t("nodes"))}</th><th>${esc(t("started"))}</th><th class="num">${esc(t("duration"))}</th></tr></thead>
+    <tbody>${ts.map(x => `<tr class="click" data-task="${esc(x.id)}" tabindex="0">
+      <td class="mono" style="font-size:12.5px">${esc(x.id)}</td>
+      <td>${esc(x.fn || x.function || "—")}</td>
+      <td>${stateChip(x.state || x.status || "queued")}</td>
+      <td class="mono dim" style="font-size:12.5px">${esc(x.node || "—")}</td>
+      <td class="muted">${esc(fmtAgo(x.started))}</td>
+      <td class="tnum dim num">${esc(fmtDur(x.dur))}</td>
+    </tr>`).join("")}</tbody></table>` : `<div class="empty">${esc(t("empty"))}</div>`;
+}
+
+/* Görev detayı: durum, hedef makine ve çıktı */
+function showTask(id){
+  const x = S.data.tasks.find(y => y.id === id);
+  if (!x) return;
+  const st = x.state || x.status || "queued";
+  const rows = [
+    [t("status"), t(st) === st ? st : t(st)],
+    [t("function"), x.fn || x.function || "—"],
+    [t("nodes"), x.node || "—"],
+    [t("started"), fmtAgo(x.started)],
+    [t("duration"), fmtDur(x.dur)],
+  ];
+  const log = x.log || x.output || x.stdout || "";
+  openDrawer(x.id,
+    `<div style="margin-bottom:16px">${stateChip(st)}</div>
+     <dl class="props">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+     <div class="tiny" style="margin:22px 0 8px">${esc(t("output"))}</div>
+     ${log ? `<pre class="log">${esc(log)}</pre>` : `<div class="empty" style="padding:22px">${esc(t("logEmpty"))}</div>`}`);
+}
+
+function renderMetrics(){
+  const m = S.data.metrics;
+  const cpu = metric(m, "cpu_usage", "cpu"), mem = metric(m, "memory_usage", "memory");
+  const used = metric(m, "storage_used"), total = metric(m, "storage_total");
+  const conns = metric(m, "connections");
+  const cards = [
+    [t("cpu"), cpu == null ? "—" : Math.round(cpu * 100) + "%", cpu],
+    [t("memory"), mem == null ? "—" : Math.round(mem * 100) + "%", mem],
+    [t("storage"), used == null ? "—" : fmtBytes(used), total ? used / total : null],
+    [t("conns"), conns == null ? "—" : String(conns), null],
+  ];
+  $("#metricStats").innerHTML = cards.map(([l, v, r]) => `<div class="stat">
+    <b class="tnum">${esc(v)}</b><span>${esc(l)}</span>
+    ${r == null ? "" : `<div class="bar" style="margin-top:9px"><i style="width:${Math.min(100, r * 100).toFixed(1)}%"></i></div>`}
+  </div>`).join("");
+
+  const q = $("#metricFilter").value.trim().toLowerCase();
+  const keys = Object.keys(m).filter(k => !q || k.toLowerCase().includes(q)).sort();
+  $("#metricTable").innerHTML = keys.length ? `<table><tbody>${keys.map(k => `<tr>
+    <td class="mono" style="font-size:12.5px">${esc(k)}</td>
+    <td class="tnum dim" style="text-align:right">${esc(String(m[k]))}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty">${esc(t("empty"))}</div>`;
+}
+
+function renderPlugins(){
+  const ps = S.data.plugins;
+  $("#pluginSub").textContent = ps.length;
+  $("#pluginTable").innerHTML = ps.length ? `<table>
+    <thead><tr><th>${esc(t("name"))}</th><th>${esc(t("version"))}</th><th>${esc(t("status"))}</th></tr></thead>
+    <tbody>${ps.map(p => `<tr class="${p.enabled ? "" : "offline"}">
+      <td><b style="font-weight:530">${esc(p.name)}</b>${p.desc ? `<div class="muted" style="font-size:12.5px">${esc(p.desc)}</div>` : ""}</td>
+      <td class="mono dim" style="font-size:12.5px">${esc(p.version || "—")}</td>
+      <td>${p.enabled ? `<span class="chip ok"><i class="dot"></i>${esc(t("enabled"))}</span>`
+                      : `<span class="chip off"><i class="dot"></i>${esc(t("disabled"))}</span>`}</td>
+    </tr>`).join("")}</tbody></table>` : `<div class="empty">${esc(t("empty"))}</div>`;
+}
+
+/* ---------- Onarım kuyruğu ---------- */
+/* Kayıp her parça için: o dosyanın parçasını en az tutan çevrimiçi makine hedef seçilir. */
+const REP = {}; // "yol#idx" -> {pct, target}
+function repairQueue(){
+  const out = [];
+  S.data.files.forEach(f => {
+    const st = fileState(f);
+    st.map.forEach(x => {
+      if (x.alive) return;
+      const key = (f.path || f.name) + "#" + x.i;
+      if (!REP[key]) {
+        const load = {};
+        st.map.forEach(y => { if (y.alive && y.node) load[y.node.id] = (load[y.node.id] || 0) + 1; });
+        const cand = S.data.cluster.filter(n => up(n)).sort((a, b) => (load[a.id] || 0) - (load[b.id] || 0))[0];
+        REP[key] = { pct:0, target: cand ? cand.id : null };
+      }
+      const target = S.data.cluster.find(n => n.id === REP[key].target);
+      out.push({ f, shard:x, key, pct:REP[key].pct, target });
+    });
   });
-  document.getElementById('fileBox').innerHTML=t+'</table>';
+  return out;
 }
-
-async function fileUp(){
-  const path=document.getElementById('fPath').value.trim();
-  const content=document.getElementById('fContent').value;
-  if(!path)return;
-  const r=await af('/v1/files/'+encodeURIComponent(path),{method:'PUT',body:content,headers:{'Content-Type':'text/plain',...(TK?{'Authorization':'Bearer '+TK}:{})}});
-  if(r&&r.ok){showAlert('Uploaded: '+path,'ok');document.getElementById('fPath').value='';document.getElementById('fContent').value='';pFiles();}
-  else showAlert('Upload failed','err');
+function renderRepair(){
+  const q = repairQueue();
+  $("#repairSub").textContent = q.length || "";
+  $("#repairTable").innerHTML = q.length ? `<table>
+    <thead><tr><th>${esc(t("files"))}</th><th>${esc(t("shardNo"))}</th><th>${esc(t("target"))}</th>
+    <th style="width:190px">${esc(t("progress"))}</th></tr></thead>
+    <tbody>${q.map(it => `<tr>
+      <td class="mono" style="font-size:12.5px">${esc(it.f.path || it.f.name)}</td>
+      <td class="mono dim" style="font-size:12px">${it.shard.i + 1} · ${esc(it.shard.parity ? t("parity") : t("data"))}</td>
+      <td>${esc(it.target ? (it.target.name || it.target.id) : "—")}</td>
+      <td><div class="bar"><i style="width:${it.pct}%"></i></div>
+        <div class="muted tnum" style="font-size:11px;margin-top:5px">${it.pct > 0 ? it.pct + "%" : esc(t("waiting"))}</div></td>
+    </tr>`).join("")}</tbody></table>` : `<div class="empty">${esc(t("repairNone"))}</div>`;
 }
-
-async function fileDl(path){
-  const r=await af('/v1/files/'+encodeURIComponent(path)+'/download');
-  if(r&&r.ok){
-    const blob=await r.blob();const url=URL.createObjectURL(blob);
-    const a=document.createElement('a');a.href=url;a.download=path.split('/').pop();a.click();URL.revokeObjectURL(url);
-  }else showAlert('Download failed','err');
-}
-
-async function fileDel(path){
-  await af('/v1/files/'+encodeURIComponent(path),{method:'DELETE'});
-  showAlert('Deleted: '+path,'warn');pFiles();
-}
-
-// Tasks
-async function runTask(){
-  const f=document.getElementById('tF').value,inp=document.getElementById('tI').value;
-  if(!f)return;const el=document.getElementById('tR');el.textContent=t('executing');
-  const r=await af('/v1/tasks',{method:'POST',body:JSON.stringify({command:f,input:inp})});
-  if(r&&r.ok){
-    const d=await r.json();const tid=d.task_id;
-    el.innerHTML='<span style="color:var(--am)">⏳</span> Polling result...';
-    taskHistory.unshift({id:tid,func:f,input:inp,status:'pending',output:'',time:new Date().toLocaleTimeString()});
-    renderHistory();
-    // Poll /v1/tasks/{id} for completion
-    for(let i=0;i<10;i++){
-      await new Promise(ok=>setTimeout(ok,500));
-      const rr=await af('/v1/tasks/'+tid);
-      if(rr&&rr.ok){const rd=await rr.json();
-        const st=rd.status;const done=st?.completed||st==='completed';
-        if(done){
-          const out=(rd.output_text!=null&&rd.output_text!=='')?rd.output_text:(rd.output_text===''?t('empty_output'):(rd.result?.error||t('completed')+' ('+(rd.result?.duration_ms||0)+'ms)'));
-          el.innerHTML='<span style="color:var(--gn)">✓</span> '+esc(out);
-          taskHistory[0].status='completed';taskHistory[0].output=out;
-          renderHistory();showAlert(t('task_completed')+': "'+f+'"','ok');return;
-        }
-        if(st?.failed||st==='failed'){
-          const err=rd.result?.error||'failed';
-          el.innerHTML='<span style="color:var(--rd)">✗</span> '+esc(err);
-          taskHistory[0].status='failed';taskHistory[0].output=err;
-          renderHistory();return;
-        }
-      }
+/* Yalnız örnek veride ilerler; gerçek modda API onarım durumunu bildirene kadar "beklemede" */
+setInterval(() => {
+  if (!S.demo || document.hidden) return;
+  const q = repairQueue();
+  if (!q.length) return;
+  let changed = false;
+  q.slice(0, 2).forEach(it => {
+    if (!it.target) return;
+    const r = REP[it.key];
+    r.pct = Math.min(100, r.pct + 6 + Math.round(Math.random() * 7));
+    changed = true;
+    if (r.pct >= 100) {
+      it.f._rebuild = it.f._rebuild || {};
+      it.f._rebuild[it.shard.i] = r.target;
+      delete REP[it.key];
+      toast(t("rebuilt") + " — " + (it.f.path || it.f.name));
     }
-    el.innerHTML='<span style="color:var(--am)">⏳</span> '+t('still_processing');
-    renderHistory();
-  }else{
-    const e=r?await r.text():'Connection failed';
-    el.innerHTML='<span style="color:var(--rd)">✗</span> '+esc(e);
-    taskHistory.unshift({id:'—',func:f,input:inp,status:'failed',output:e,time:new Date().toLocaleTimeString()});
-    renderHistory();
-  }
-}
-
-function renderHistory(){
-  if(!taskHistory.length){document.getElementById('tHist').innerHTML='<div class="empty">'+t('notasks')+'</div>';return}
-  let tb='<table><tr><th>'+t('time')+'</th><th>'+t('function_col')+'</th><th>'+t('input_col')+'</th><th>'+t('status')+'</th><th>'+t('output')+'</th></tr>';
-  taskHistory.slice(0,20).forEach(h=>{
-    const badge=h.status==='completed'?'badge-ok':h.status==='failed'?'badge-err':'badge-pend';
-    const stxt=t(h.status)||h.status;
-    tb+=`<tr><td>${h.time}</td><td>${esc(h.func)}</td><td>${esc((h.input||'').slice(0,20))}</td><td><span class="badge ${badge}">${stxt}</span></td><td>${esc((h.output||'').slice(0,30))}</td></tr>`;
   });
-  document.getElementById('tHist').innerHTML=tb+'</table>';
+  if (changed) { renderRepair(); renderOverview(); renderFiles(); renderTopo(); }
+}, 1400);
+
+/* ---------- Parça haritası ---------- */
+function renderTopo(){
+  const nodes = S.data.cluster, files = S.data.files;
+  if (!nodes.length || !files.length) { $("#topo").innerHTML = `<div class="empty">${esc(t("empty"))}</div>`; return; }
+  const cells = files.map(f => {
+    const st = fileState(f), byNode = {};
+    st.map.forEach(x => {
+      if (!x.node) return;
+      const b = byNode[x.node.id] = byNode[x.node.id] || { live:0, lost:0 };
+      x.alive ? b.live++ : b.lost++;
+    });
+    return `<div class="rl" title="${esc(f.path || f.name)}">${esc(f.path || f.name)}</div>` +
+      nodes.map(n => {
+        const b = byNode[n.id];
+        if (!b) return `<div class="c none"></div>`;
+        const cls = b.live ? "live" : "lost";
+        return `<div class="c ${cls}" title="${esc((n.name || n.id))}">${b.live || b.lost}</div>`;
+      }).join("");
+  }).join("");
+  $("#topo").className = "topo";
+  $("#topo").style.gridTemplateColumns = `minmax(120px,200px) repeat(${nodes.length},minmax(34px,1fr))`;
+  $("#topo").innerHTML = `<div></div>` +
+    nodes.map(n => `<div class="h">${esc(n.name || n.id)}</div>`).join("") + cells;
 }
 
-// ═══════════════════════════════════════════════════
-// Web Terminal
-// ═══════════════════════════════════════════════════
-
-function termPrint(text,color){
-  const el=document.getElementById('termOut');
-  const span=document.createElement('span');
-  span.style.color=color||'var(--tx2)';
-  span.textContent=text+'\n';
-  el.appendChild(span);
-  el.scrollTop=el.scrollHeight;
+function renderAll(){
+  renderNav(); renderOverview(); renderCluster(); renderFiles();
+  renderKV(); renderFunctions(); renderTasks(); renderMetrics(); renderPlugins();
+  renderRepair(); renderTopo();
 }
 
-async function termExec(){
-  const inp=document.getElementById('termIn');
-  const cmd=inp.value.trim();
-  inp.value='';
-  if(!cmd)return;
+/* Bağlantısız durumda genel bakış yerine sakin bir çağrı */
+function renderDisconnected(){
+  $("#assureTitle").textContent = t("noConn");
+  $("#assureText").textContent = t("noConnText");
+  $("#ringArc").setAttribute("stroke", "var(--down)");
+  $("#ringArc").setAttribute("stroke-dashoffset", "208");
+  $("#ringBig").textContent = "—";
+  $("#ringSmall").textContent = "";
+  $("#assureMeta").innerHTML = "";
+  const b1 = el("button", { class:"btn primary" }, esc(t("connectNow")));
+  b1.onclick = openConn;
+  const b2 = el("button", { class:"btn" }, esc(t("browseDemo")));
+  b2.onclick = () => { S.demo = true; localStorage.setItem("z_demo", "1"); load(); };
+  $("#assureMeta").append(b1, b2);
+  // İlk kurulum: üç adım
+  $("#overviewStats").className = "";
+  $("#overviewStats").innerHTML = `<div style="padding:24px 30px 28px;border-top:1px solid var(--border)">
+    <div class="tiny" style="margin-bottom:14px">${esc(t("setupTitle"))}</div>
+    <ol class="setup" style="margin:0;padding:0;list-style:none">
+      <li><b>1</b><span>${esc(t("step1"))}</span></li>
+      <li><b>2</b><span>${esc(t("step2"))}</span></li>
+      <li><b>3</b><span>${esc(t("step3"))}</span></li>
+    </ol></div>`;
+  ["#ovNodes","#ovTasks","#clusterTable","#filesTable","#kvTable","#fnTable","#tasksTable","#metricTable","#pluginTable"]
+    .forEach(s => { $(s).innerHTML = `<div class="empty">${esc(t("empty"))}</div>`; });
+  $("#metricStats").innerHTML = "";
+  renderNav();
+}
 
-  termPrint('zenith> '+cmd,'var(--ac)');
+/* ---------- Yan panel: node detayı ---------- */
+function openDrawer(title, html){
+  $("#drawerTitle").textContent = title;
+  $("#drawerBody").innerHTML = html;
+  $("#drawer").hidden = false; $("#scrim").hidden = false;
+  $("#drawer").focus();
+}
+function closeDrawer(){ $("#drawer").hidden = true; $("#scrim").hidden = true; }
+function showNode(id){
+  const n = S.data.cluster.find(x => x.id === id || x.name === id);
+  if (!n) return;
+  const st = n.store || {};
+  const rows = [
+    [t("status"), up(n) ? t("online") : (S_SIM.has(n.id) ? t("simChip") : t("offline"))],
+    [t("role"), n.leader ? t("leader") : t("follower")],
+    [t("address"), n.addr || n.address || "—"],
+    [t("lastSeen"), up(n) ? t("justNow") : fmtAgo(n.last)],
+    [t("uptime"), up(n) ? (n.uptime || "—") : "—"],
+    [t("cpu"), n.cpu != null ? Math.round(n.cpu * 100) + "%" : "—"],
+    [t("memory"), n.mem != null ? Math.round(n.mem * 100) + "%" : "—"],
+    [t("storage"), st.total ? fmtBytes(st.used) + " / " + fmtBytes(st.total) : "—"],
+    [t("nodeShards"), n.shards != null ? String(n.shards) : "—"],
+  ];
+  const note = up(n) ? "" : (() => {
+    const hh = clusterHealth();
+    const txt = hh.level === "lost" ? t("lostText") : hh.tolerate === 0 ? t("zeroText") : t("safeText", hh.tolerate);
+    return `<div class="card" style="margin-top:18px;box-shadow:none"><div class="card-b" style="color:var(--text-2);font-size:13px">${esc(txt)}</div></div>`;
+  })();
+  // Bu makinede parçası duran dosyalar — yerleşimin ters yönü
+  const held = S.data.files.map(f => {
+    const st = fileState(f);
+    const mine = st.map.filter(x => x.node && x.node.id === n.id);
+    return mine.length ? { f, st, mine } : null;
+  }).filter(Boolean);
+  const heldHtml = held.length ? `
+    <div class="tiny" style="margin:22px 0 8px">${esc(t("filesHere"))}</div>
+    <table style="border-top:1px solid var(--border);table-layout:fixed"><tbody>${held.map(h => `<tr>
+      <td class="mono" style="font-size:12px;overflow-wrap:anywhere">${esc(h.f.path || h.f.name)}</td>
+      <td style="text-align:right;white-space:nowrap">${pips(h.st.alive, h.st.total, true)}
+        <span class="muted" style="margin-left:8px;font-size:11.5px">${h.mine.length} ×</span></td>
+    </tr>`).join("")}</tbody></table>` : "";
+  openDrawer(n.name || n.id,
+    `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+       ${S_SIM.has(n.id) ? `<span class="chip warn"><i class="dot"></i>${esc(t("simChip"))}</span>`
+         : up(n) ? `<span class="chip ok"><i class="dot"></i>${esc(t("online"))}</span>`
+         : `<span class="chip off"><i class="dot"></i>${esc(t("offline"))}</span>`}
+       ${n.online ? `<button class="btn sm" data-sim="${esc(n.id)}" style="margin-left:auto">${esc(S_SIM.has(n.id) ? t("simOff") : t("simOn"))}</button>` : ""}
+     </div>
+     <dl class="props">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${note}${heldHtml}`);
+}
 
-  const parts=cmd.split(/\s+/);
-  const op=parts[0].toLowerCase();
-  const args=parts.slice(1);
+/* ---------- Veri yükleme ---------- */
+async function load(){
+  applyLang(); applyConnLabel();
+  $("#demoChip").hidden = !S.demo;
+  if (!S.demo && !S.ep) { S.ok = false; renderDisconnected(); return; }
+  const grab = async (p, pick, fallback) => {
+    try { const r = await api(p); return pick(r) ?? fallback; }
+    catch (e) { return fallback; }
+  };
+  const [status, cluster, files, kv, fns, tasks, plugins, met] = await Promise.all([
+    grab("/v1/status", r => r, null),
+    grab("/v1/cluster", r => r.nodes || r.members || (Array.isArray(r) ? r : []), []),
+    grab("/v1/files", r => r.files || (Array.isArray(r) ? r : []), []),
+    grab("/v1/kv", r => r.keys || (Array.isArray(r) ? r : []), []),
+    grab("/v1/functions", r => r.functions || (Array.isArray(r) ? r : []), []),
+    grab("/v1/tasks", r => r.tasks || (Array.isArray(r) ? r : []), []),
+    grab("/v1/plugins", r => r.plugins || (Array.isArray(r) ? r : []), []),
+    grab("/metrics", r => (typeof r === "string" ? parseProm(r) : r), {}),
+  ]);
+  S.ok = !!status || cluster.length > 0;
+  S.data = {
+    status,
+    cluster: cluster.map(n => normNode(n)),
+    files, kv: kv.map(x => typeof x === "string" ? { key:x } : x),
+    functions: fns.map(f => typeof f === "string" ? { name:f } : f),
+    tasks, plugins, metrics: met || {},
+  };
+  if (!S.ok && !S.demo) { renderDisconnected(); toast(t("reqFail"), true); return; }
+  renderAll();
+  applyLang();
+  renderSimBar();
+  kvKind();
+}
+/* Uç noktadan gelen node kaydını arayüzün beklediği şekle indirger */
+function normNode(n){
+  return {
+    id: n.id || n.node_id || n.name,
+    name: n.name || n.id || n.node_id,
+    addr: n.addr || n.address || n.endpoint,
+    leader: !!(n.leader || n.is_leader || n.role === "leader"),
+    // Zenith /v1/cluster `alive` döndürür — `online` yoksa ona bakılmalı,
+    // yoksa çevrimdışı makine ayakta görünür.
+    online: n.online != null ? !!n.online
+          : n.alive != null ? !!n.alive
+          : (n.status ? /up|online|alive|healthy/i.test(n.status) : true),
+    last: n.last || n.last_seen || n.last_seen_at || n.last_updated,
+    // load.cpu_percent yüzde [0,100]; arayüz [0,1] bekliyor.
+    cpu: n.cpu ?? (n.load && typeof n.load.cpu_percent === "number" ? n.load.cpu_percent / 100 : (n.metrics && n.metrics.cpu)),
+    mem: n.mem ?? (n.load && n.capability && n.capability.ram_mb
+          ? n.load.ram_used_mb / n.capability.ram_mb
+          : (n.metrics && n.metrics.memory)),
+    // Toplam disk capability'den, kullanılan load.bytes_stored'dan gelir.
+    store: n.store || n.storage || (n.capability && n.capability.disk_mb
+          ? { total: n.capability.disk_mb * 1024 * 1024,
+              used: n.load ? n.load.bytes_stored : undefined }
+          : null),
+    shards: n.shards ?? (n.load ? n.load.chunks_stored : undefined),
+    uptime: n.uptime ?? (n.load ? fmtUptime(n.load.uptime_secs) : undefined),
+  };
+}
 
-  try{
-    switch(op){
-      case 'help':
-        termPrint([
-          'Commands:',
-          '  run <func> [input]    — run a task and wait for result',
-          '  ping [target]         — ping shortcut',
-          '  calc <expr>           — calculator (e.g. calc 2+3*4)',
-          '  sha256 <data>         — SHA-256 hash',
-          '  sysinfo               — system information',
-          '  functions             — list available functions',
-          '  kv get <key>          — read KV value',
-          '  kv put <key> <value>  — write KV value',
-          '  kv del <key>          — delete KV entry',
-          '  kv list [prefix]      — list KV entries',
-          '  files list [prefix]   — list files',
-          '  files upload <path> <text> — upload text file',
-          '  files del <path>      — delete file',
-          '  cluster               — cluster status',
-          '  health                — node health',
-          '  plugins               — list plugins',
-          '  clear                 — clear terminal',
-          '  help                  — show this help'
-        ].join('\n'));
-        break;
+/* ---------- Dil / tema uygulaması ---------- */
+function applyLang(){
+  document.documentElement.lang = LANG;
+  document.querySelectorAll("[data-t]").forEach(n => { n.textContent = t(n.dataset.t); });
+  document.querySelectorAll("[data-t-ph]").forEach(n => { n.placeholder = t(n.dataset.tPh); });
+  $("#viewTitle").textContent = t("t_" + S.view);
+  $("#viewSub").textContent = t("s_" + S.view);
+  $("#langBtn").textContent = LANG === "tr" ? "TR / en" : "tr / EN";
+  $("#drawerClose").setAttribute("aria-label", LANG === "tr" ? "Kapat" : "Close");
+}
+function applyTheme(th){
+  document.documentElement.setAttribute("data-theme", th);
+  localStorage.setItem("z_theme", th);
+  $("#themeBtn").setAttribute("aria-label", th === "dark"
+    ? (LANG === "tr" ? "Açık temaya geç" : "Switch to light theme")
+    : (LANG === "tr" ? "Koyu temaya geç" : "Switch to dark theme"));
+}
+function applyConnLabel(){
+  const dot = $("#connDot"), lbl = $("#connLabel");
+  if (S.demo) { dot.style.color = "var(--warn)"; lbl.textContent = t("demoMode"); }
+  else if (S.ep) {
+    dot.style.color = S.ok ? "var(--ok)" : "var(--down)";
+    lbl.textContent = S.ep.replace(/^https?:\/\//, "");
+  } else { dot.style.color = "var(--down)"; lbl.textContent = t("noConn"); }
+}
+function showView(v){
+  if (!VIEWS.includes(v)) v = "overview";
+  S.view = v;
+  VIEWS.forEach(x => { $("#v-" + x).hidden = x !== v; });
+  renderNav(); applyLang();
+  window.scrollTo(0, 0);
+}
 
-      case 'clear':
-        document.getElementById('termOut').innerHTML='';
-        break;
+/* ---------- VII. Olaylar ---------- */
+window.addEventListener("hashchange", () => showView((location.hash || "#overview").slice(1)));
 
-      case 'run':
-        if(!args[0]){termPrint('Usage: run <function> [input]','var(--rd)');break}
-        await termRun(args[0],args.slice(1).join(' '));
-        break;
+$("#themeBtn").onclick = () =>
+  applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
 
-      case 'ping':
-        await termRun('ping',args.join(' '));
-        break;
+$("#langBtn").onclick = () => {
+  LANG = LANG === "tr" ? "en" : "tr";
+  localStorage.setItem("zl", LANG);
+  renderAll(); applyLang(); applyConnLabel();
+};
 
-      case 'calc':
-        await termRun('calc',args.join(' '));
-        break;
+$("#refreshBtn").onclick = () => load();
 
-      case 'sha256':
-        await termRun('sha256',args.join(' '));
-        break;
+function openConn(){
+  $("#epIn").value = S.ep; $("#tokIn").value = S.tok; $("#demoIn").checked = S.demo;
+  $("#connDlg").showModal();
+}
+$("#connBtn").onclick = openConn;
+$("#connForm").addEventListener("submit", ev => {
+  if (ev.submitter && ev.submitter.value === "cancel") return;
+  S.ep = $("#epIn").value.trim();
+  S.tok = $("#tokIn").value.trim();
+  S.demo = $("#demoIn").checked;
+  localStorage.setItem("z_ep", S.ep);
+  localStorage.setItem("z_tok", S.tok);
+  localStorage.setItem("z_demo", S.demo ? "1" : "0");
+  setTimeout(load, 0);
+});
 
-      case 'sysinfo':
-        await termRun('sysinfo','');
-        break;
+/* Node / dosya satırına tıklama / Enter */
+document.addEventListener("click", ev => {
+  if (ev.target.closest("button")) return;
+  const row = ev.target.closest("[data-node]");
+  if (row) return showNode(row.dataset.node);
+  const fr = ev.target.closest("[data-file]");
+  if (fr) return showFile(fr.dataset.file);
+  const tr = ev.target.closest("[data-task]");
+  if (tr) return showTask(tr.dataset.task);
+});
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape") { closeDrawer(); return; }
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); openCmd(); return; }
+  if (ev.key === "Enter" && ev.target.closest) {
+    const row = ev.target.closest("[data-node]");
+    if (row) return showNode(row.dataset.node);
+    const fr = ev.target.closest("[data-file]");
+    if (fr) return showFile(fr.dataset.file);
+    const tr = ev.target.closest("[data-task]");
+    if (tr) return showTask(tr.dataset.task);
+  }
+});
+$("#drawerClose").onclick = closeDrawer;
+$("#scrim").onclick = closeDrawer;
 
-      case 'echo':
-        await termRun('echo',args.join(' '));
-        break;
-
-      case 'functions':{
-        const r=await af('/v1/functions');
-        if(r&&r.ok){const d=await r.json();termPrint((d.functions||[]).join(', '))}
-        else termPrint('Failed to fetch functions','var(--rd)');
-        break}
-
-      case 'kv':
-        await termKV(args);
-        break;
-
-      case 'files':
-        await termFiles(args);
-        break;
-
-      case 'cluster':{
-        const r=await af('/v1/cluster');
-        if(r&&r.ok){const d=await r.json();
-          termPrint(`Nodes: ${d.alive_nodes}/${d.total_nodes} online`);
-          (d.nodes||[]).forEach(n=>{
-            const st=n.alive?'ONLINE':'OFFLINE';
-            const cpu=(n.load?.cpu_percent||0).toFixed(1);
-            termPrint(`  ${n.node_id.slice(0,8)}… ${st} cpu=${cpu}% ram=${n.load?.ram_used_mb||0}MB`);
-          });
-        }break}
-
-      case 'health':{
-        const r=await af('/v1/status');
-        if(r&&r.ok){const d=await r.json();
-          termPrint(`State: ${d.health?.state||'unknown'}`);
-          termPrint(`Uptime: ${d.health?.uptime_secs||0}s`);
-          termPrint(`Ready: ${d.health?.ready||false}`);
-        }break}
-
-      case 'plugins':{
-        const r=await af('/v1/plugins');
-        if(r&&r.ok){const d=await r.json();
-          if(!d.plugins?.length)termPrint('No plugins loaded');
-          else d.plugins.forEach(p=>termPrint(`  ${p.name} — ${p.description} (${p.size_bytes}B, ${p.call_count} calls)`));
-        }break}
-
-      default:
-        // Bilinmeyen komut — fonksiyon olarak çalıştırmayı dene
-        await termRun(op,args.join(' '));
+/* Dosya işlemleri */
+/* Yükleme akışı: bölünme → dağıtım, 9 parça doldukça görünür */
+const UP = new Map(); // ad -> {phase, filled}
+function renderUp(){
+  const strip = $("#upStrip");
+  strip.hidden = UP.size === 0;
+  strip.innerHTML = [...UP.entries()].map(([name, u]) => {
+    let h = `<span class="pips" aria-hidden="true">`;
+    for (let i = 0; i < N; i++) h += `<i class="${i < u.filled ? (i >= K ? "parity" : "") : "lost"}"></i>`;
+    h += "</span>";
+    return `<div class="up-row"><span class="nm">${esc(name)}</span>${h}
+      <span class="ph">${esc(t(u.phase))}</span></div>`;
+  }).join("");
+}
+$("#fileInput").addEventListener("change", async ev => {
+  const files = [...ev.target.files];
+  ev.target.value = "";
+  for (const f of files) {
+    UP.set(f.name, { phase:"splitting", filled:0 });
+    renderUp();
+    const tick = setInterval(() => {
+      const u = UP.get(f.name);
+      if (!u) return;
+      if (u.filled < N) u.filled++;
+      if (u.filled >= 3) u.phase = "distributing";
+      renderUp();
+    }, 140);
+    try {
+      await api("/v1/files/" + encodeURIComponent(f.name),
+        { method:"PUT", body:f, size:f.size, headers:{ "Content-Type":"application/octet-stream" } });
+      clearInterval(tick);
+      const u = UP.get(f.name);
+      if (u) { u.filled = N; u.phase = "uploadDone"; renderUp(); }
+      setTimeout(() => { UP.delete(f.name); renderUp(); }, 1100);
+      toast(t("uploaded", f.name));
+    } catch (e) {
+      clearInterval(tick); UP.delete(f.name); renderUp();
+      toast(t("reqFail") + " — " + f.name, true);
     }
-  }catch(e){
-    termPrint('Error: '+e.message,'var(--rd)');
+  }
+  load();
+});
+
+document.addEventListener("click", async ev => {
+  const dl = ev.target.closest("[data-dl]");
+  if (dl) {
+    const p = dl.dataset.dl;
+    if (S.demo) return toast(LANG === "tr" ? "Örnek modda indirme yok" : "No download in sample mode");
+    try {
+      const r = await api("/v1/files/" + encodeURIComponent(p) + "/download", { raw:true });
+      const url = URL.createObjectURL(await r.blob());
+      const a = el("a", { href:url, download:p.split("/").pop() });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (e) { toast(t("reqFail"), true); }
+    return;
+  }
+  const rmF = ev.target.closest("[data-rmfile]");
+  if (rmF) {
+    const p = rmF.dataset.rmfile;
+    if (!confirm(t("confirmDel", p))) return;
+    try { await api("/v1/files/" + encodeURIComponent(p), { method:"DELETE" }); toast(t("deleted")); load(); }
+    catch (e) { toast(t("reqFail"), true); }
+    return;
+  }
+  const rmK = ev.target.closest("[data-rmkv]");
+  if (rmK) {
+    const k = rmK.dataset.rmkv;
+    if (!confirm(t("confirmDel", k))) return;
+    try { await api("/v1/kv/" + encodeURIComponent(k), { method:"DELETE" }); toast(t("deleted")); load(); }
+    catch (e) { toast(t("reqFail"), true); }
+    return;
+  }
+  const edK = ev.target.closest("[data-editkv]");
+  if (edK) {
+    const k = edK.dataset.editkv;
+    const rec = S.data.kv.find(x => x.key === k);
+    $("#kvKey").value = k;
+    $("#kvVal").value = rec && rec.value != null ? rec.value : "";
+    if (!(rec && rec.value != null)) {
+      try { const r = await api("/v1/kv/" + encodeURIComponent(k)); $("#kvVal").value = typeof r === "string" ? r : (r.value ?? ""); }
+      catch (e) {}
+    }
+    $("#kvVal").focus(); kvKind();
+    return;
+  }
+  const pick = ev.target.closest("[data-pick]");
+  if (pick) { location.hash = "#functions"; $("#fnPick").value = pick.dataset.pick; $("#fnArgs").focus(); }
+});
+
+$("#kvSave").onclick = async () => {
+  const k = $("#kvKey").value.trim();
+  if (!k) return $("#kvKey").focus();
+  try {
+    await api("/v1/kv/" + encodeURIComponent(k),
+      { method:"PUT", body:$("#kvVal").value, headers:{ "Content-Type":"text/plain" } });
+    toast(t("saved")); load();
+  } catch (e) { toast(t("reqFail"), true); }
+};
+$("#kvPrefix").addEventListener("input", renderKV);
+$("#metricFilter").addEventListener("input", renderMetrics);
+
+$("#fnRun").onclick = async () => {
+  const fn = $("#fnPick").value;
+  let args;
+  try { args = JSON.parse($("#fnArgs").value || "{}"); }
+  catch (e) { return toast(t("badJson"), true); }
+  try {
+    const r = await api("/v1/tasks", { method:"POST", body:JSON.stringify({ function:fn, args }),
+      headers:{ "Content-Type":"application/json" } });
+    toast(t("submitted", (r && r.id) || fn));
+    location.hash = "#tasks"; load();
+  } catch (e) { toast(t("reqFail"), true); }
+};
+
+/* ---------- Komut paleti ---------- */
+let cmdItems = [], cmdSel = 0;
+function buildCmds(){
+  const list = [];
+  VIEWS.forEach(v => list.push({ g:t("g_nav"), label:t("nav_" + v), run:() => { location.hash = "#" + v; } }));
+  list.push({ g:t("g_action"), label:t("cmdTheme"), run:() => $("#themeBtn").click() });
+  list.push({ g:t("g_action"), label:t("cmdLang"), run:() => $("#langBtn").click() });
+  list.push({ g:t("g_action"), label:t("cmdConn"), run:openConn });
+  list.push({ g:t("g_action"), label:t("cmdRefresh"), run:() => load() });
+  list.push({ g:t("g_action"), label:t("shortcuts"), run:openHelp });
+  S.data.cluster.filter(n => n.online).forEach(n => list.push({ g:t("g_node"),
+    label:(S_SIM.has(n.id) ? t("simOff") : t("simOn")) + " — " + (n.name || n.id),
+    run:() => toggleSim(n.id) }));
+  S.data.files.forEach(f => list.push({ g:t("g_file"), label:f.path || f.name,
+    run:() => { location.hash = "#files"; showFile(f.path || f.name); } }));
+  S.data.cluster.forEach(n => list.push({ g:t("g_node"), label:n.name || n.id,
+    run:() => { location.hash = "#cluster"; showNode(n.id); } }));
+  S.data.kv.forEach(x => list.push({ g:t("g_key"), label:x.key,
+    run:() => { location.hash = "#kv"; $("#kvKey").value = x.key; $("#kvVal").value = x.value ?? ""; } }));
+  S.data.functions.forEach(f => list.push({ g:t("g_fn"), label:f.name,
+    run:() => { location.hash = "#functions"; $("#fnPick").value = f.name; $("#fnArgs").focus(); } }));
+  S.data.tasks.slice(0, 12).forEach(x => list.push({ g:t("g_action"), label:t("taskDetail") + " " + x.id,
+    run:() => { location.hash = "#tasks"; showTask(x.id); } }));
+  return list;
+}
+function renderCmd(){
+  const q = $("#cmdQ").value.trim().toLowerCase();
+  cmdItems = buildCmds().filter(c => !q || c.label.toLowerCase().includes(q) || c.g.toLowerCase().includes(q)).slice(0, 40);
+  if (cmdSel >= cmdItems.length) cmdSel = 0;
+  $("#cmdList").innerHTML = cmdItems.length
+    ? cmdItems.map((c, i) => `<div class="cmd-item" role="option" data-i="${i}" aria-selected="${i === cmdSel}">
+         <span class="k">${esc(c.label)}</span><span class="g">${esc(c.g)}</span></div>`).join("")
+    : `<div class="cmd-empty">${esc(t("noResult"))}</div>`;
+}
+function openCmd(){
+  cmdSel = 0; $("#cmdQ").value = ""; renderCmd();
+  if (!$("#cmdDlg").open) $("#cmdDlg").showModal();
+  $("#cmdQ").focus();
+}
+function runCmd(i){
+  const c = cmdItems[i];
+  if (!c) return;
+  $("#cmdDlg").close();
+  setTimeout(() => c.run(), 0);
+}
+$("#cmdBtn").onclick = openCmd;
+$("#cmdQ").addEventListener("input", () => { cmdSel = 0; renderCmd(); });
+$("#cmdQ").addEventListener("keydown", ev => {
+  if (ev.key === "ArrowDown") { ev.preventDefault(); cmdSel = Math.min(cmdItems.length - 1, cmdSel + 1); renderCmd(); }
+  else if (ev.key === "ArrowUp") { ev.preventDefault(); cmdSel = Math.max(0, cmdSel - 1); renderCmd(); }
+  else if (ev.key === "Enter") { ev.preventDefault(); runCmd(cmdSel); }
+});
+$("#cmdList").addEventListener("click", ev => {
+  const it = ev.target.closest("[data-i]");
+  if (it) runCmd(Number(it.dataset.i));
+});
+
+/* ---------- Benzetim (makine ölümü "ne olurdu") ---------- */
+function renderSimBar(){
+  const names = [...S_SIM].map(id => {
+    const n = S.data.cluster.find(x => x.id === id);
+    return n ? (n.name || n.id) : id;
+  });
+  $("#simBar").hidden = names.length === 0;
+  if (names.length) $("#simText").textContent = t("simText", names.join(", "));
+}
+function toggleSim(id){
+  S_SIM.has(id) ? S_SIM.delete(id) : S_SIM.add(id);
+  renderAll(); applyLang(); renderSimBar();
+  const openNode = $("#drawer").hidden ? null : id;
+  if (openNode) showNode(openNode);
+}
+$("#simClear").onclick = () => { S_SIM.clear(); renderAll(); applyLang(); renderSimBar(); closeDrawer(); };
+document.addEventListener("click", ev => {
+  const b = ev.target.closest("[data-sim]");
+  if (b) toggleSim(b.dataset.sim);
+});
+
+/* ---------- KV değer düzenleyici ---------- */
+function kvKind(){
+  const v = $("#kvVal").value.trim();
+  const chip = $("#kvKind");
+  if (!v) { chip.textContent = "—"; chip.className = "chip"; $("#kvFormat").disabled = true; return; }
+  const looksJson = /^[[{"]/.test(v) || /^(true|false|null|-?\d)/.test(v);
+  try {
+    if (!looksJson) throw 0;
+    JSON.parse(v);
+    chip.textContent = t("jsonOk"); chip.className = "chip ok"; $("#kvFormat").disabled = false;
+  } catch (e) {
+    chip.textContent = looksJson ? t("jsonBad") : t("jsonNo");
+    chip.className = "chip" + (looksJson ? " warn" : "");
+    $("#kvFormat").disabled = true;
   }
 }
+$("#kvVal").addEventListener("input", kvKind);
+$("#kvFormat").onclick = () => {
+  try { $("#kvVal").value = JSON.stringify(JSON.parse($("#kvVal").value), null, 2); kvKind(); }
+  catch (e) { toast(t("jsonBad"), true); }
+};
 
-async function termRun(func,input){
-  termPrint('Executing '+func+'...','var(--tx3)');
-  const r=await af('/v1/tasks',{method:'POST',body:JSON.stringify({command:func,input:input||''})});
-  if(!r||!r.ok){termPrint('Submit failed','var(--rd)');return}
-  const d=await r.json();const tid=d.task_id;
-  // Poll for result
-  for(let i=0;i<15;i++){
-    await new Promise(ok=>setTimeout(ok,500));
-    const rr=await af('/v1/tasks/'+tid);
-    if(rr&&rr.ok){const rd=await rr.json();
-      const st=rd.status;
-      if(st?.completed||st==='completed'){
-        const out=rd.output_text||'(empty output)';
-        termPrint(out,'var(--gn)');return;
-      }
-      if(st?.failed||st==='failed'){
-        termPrint('Failed: '+(rd.result?.error||'unknown'),'var(--rd)');return;
-      }
-    }
-  }
-  termPrint('Timeout — task still processing','var(--am)');
+/* ---------- Klavye kısayolları ---------- */
+function typing(el){
+  return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
 }
-
-async function termKV(args){
-  const sub=args[0]?.toLowerCase();
-  if(sub==='get'&&args[1]){
-    const r=await af('/v1/kv/'+encodeURIComponent(args[1]));
-    if(r&&r.ok){const d=await r.json();termPrint(d.value||'(null)')}
-    else termPrint('Key not found','var(--rd)');
-  }else if(sub==='put'&&args[1]&&args[2]){
-    await af('/v1/kv/'+encodeURIComponent(args[1]),{method:'PUT',body:args.slice(2).join(' '),headers:TK?{'Authorization':'Bearer '+TK}:{}});
-    termPrint('OK','var(--gn)');pKV();
-  }else if((sub==='del'||sub==='delete')&&args[1]){
-    await af('/v1/kv/'+encodeURIComponent(args[1]),{method:'DELETE'});
-    termPrint('Deleted','var(--gn)');pKV();
-  }else if(sub==='list'){
-    const prefix=args[1]||'';
-    const r=await af('/v1/kv?prefix='+encodeURIComponent(prefix));
-    if(r&&r.ok){const d=await r.json();
-      if(!d.entries?.length)termPrint('No entries');
-      else d.entries.forEach(e=>termPrint(`  ${e.key} = ${e.value}`));
-    }
-  }else{
-    termPrint('Usage: kv get|put|del|list <key> [value]','var(--rd)');
+let goArmed = false, goTimer = 0;
+document.addEventListener("keydown", ev => {
+  if (ev.metaKey || ev.ctrlKey || ev.altKey || typing(ev.target)) return;
+  const k = ev.key.toLowerCase();
+  if (goArmed) {
+    clearTimeout(goTimer); goArmed = false;
+    if (GOKEYS[k]) { ev.preventDefault(); location.hash = "#" + GOKEYS[k]; }
+    return;
   }
+  if (k === "g") { goArmed = true; goTimer = setTimeout(() => { goArmed = false; }, 1200); return; }
+  if (k === "/") { ev.preventDefault(); openCmd(); return; }
+  if (ev.key === "?") { ev.preventDefault(); openHelp(); return; }
+  if (k === "t") { $("#themeBtn").click(); return; }
+  if (k === "l") { $("#langBtn").click(); return; }
+  if (k === "r") { load(); return; }
+});
+function openHelp(){
+  const rows = [
+    ["⌘K / /", t("kbdPalette")],
+    ["g → o c f k n g m p", t("kbdGo")],
+    ["t", t("kbdTheme")], ["l", t("kbdLang")], ["r", t("kbdRefresh")],
+    ["?", t("kbdHelp")], ["esc", t("kbdClose")],
+  ];
+  $("#helpGrid").innerHTML = rows.map(([k, d]) => `<kbd>${esc(k)}</kbd><span>${esc(d)}</span>`).join("");
+  if (!$("#helpDlg").open) $("#helpDlg").showModal();
 }
+$("#helpClose").onclick = () => $("#helpDlg").close();
 
-async function termFiles(args){
-  const sub=args[0]?.toLowerCase();
-  if(sub==='list'){
-    const prefix=args[1]||'';
-    const r=await af('/v1/files?prefix='+encodeURIComponent(prefix));
-    if(r&&r.ok){const d=await r.json();
-      if(!d.files?.length)termPrint('No files');
-      else d.files.forEach(f=>termPrint(`  ${f.path}  ${f.size}B  ${f.chunk_keys?.length||0} chunks  ${f.checksum?.slice(0,12)}…`));
-    }
-  }else if(sub==='upload'&&args[1]&&args[2]){
-    const path=args[1];const content=args.slice(2).join(' ');
-    const r=await af('/v1/files/'+encodeURIComponent(path),{method:'PUT',body:content,headers:{'Content-Type':'text/plain',...(TK?{'Authorization':'Bearer '+TK}:{})}});
-    if(r&&r.ok){const d=await r.json();termPrint(`Uploaded: ${d.path} (${d.size}B, ${d.chunks} chunks)`,'var(--gn)')}
-    else termPrint('Upload failed','var(--rd)');
-  }else if((sub==='del'||sub==='delete')&&args[1]){
-    await af('/v1/files/'+encodeURIComponent(args[1]),{method:'DELETE'});
-    termPrint('Deleted','var(--gn)');
-  }else{
-    termPrint('Usage: files list|upload|del <path> [content]','var(--rd)');
-  }
-}
-
-function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+/* Başlangıç */
+applyTheme(localStorage.getItem("z_theme") ||
+  (window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+showView(S.view);
+load();
+setInterval(() => { if (!document.hidden && (S.demo || S.ep)) load(); }, 20000); // sessiz tazeleme
 </script>
 </body>
 </html>

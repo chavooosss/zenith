@@ -590,6 +590,7 @@ impl NodeOrchestrator {
                 lb_peers,
                 Arc::clone(&cluster_registry),
                 Arc::clone(&peer_conns),
+                self.ctx.started_at(),
                 lb_shutdown,
             ));
         }

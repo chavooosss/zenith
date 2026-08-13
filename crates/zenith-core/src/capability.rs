@@ -225,7 +225,7 @@ impl CapabilityFlags {
 ///
 /// `NodeCapability`'den farklı olarak bu değerler sürekli değişir.
 /// Her node periyodik olarak kendi yük bilgisini broadcast eder.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct NodeLoad {
     /// CPU kullanımı — yüzde [0.0, 100.0].
     pub cpu_percent: f32,
@@ -237,19 +237,26 @@ pub struct NodeLoad {
     pub active_connections: u32,
     /// Ölçüm zamanı (epoch ms).
     pub measured_at: u64,
+
+    // --- Aşağıdakiler kümedeki her makinenin durumunu dışarıdan
+    // görebilmek için yayınlanır. Eski sürümlerden gelen mesajlarda
+    // bulunmayabilir; `serde(default)` ile 0 kabul edilir. ---
+    /// Bu makinede saklanan toplam veri — bayt.
+    #[serde(default)]
+    pub bytes_stored: u64,
+    /// Bu makinede duran parça sayısı.
+    #[serde(default)]
+    pub chunks_stored: u64,
+    /// Makinenin açık kalma süresi — saniye.
+    #[serde(default)]
+    pub uptime_secs: u64,
 }
 
 impl NodeLoad {
     /// Boş (sıfır yük) — yeni node veya bilinmiyor.
     #[must_use]
     pub fn zero() -> Self {
-        Self {
-            cpu_percent: 0.0,
-            ram_used_mb: 0,
-            active_tasks: 0,
-            active_connections: 0,
-            measured_at: 0,
-        }
+        Self::default()
     }
 
     /// Node'un meşgul olup olmadığını döner (CPU > %80 veya task sayısı yüksek).

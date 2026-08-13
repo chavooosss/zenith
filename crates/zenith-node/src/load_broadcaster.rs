@@ -23,6 +23,8 @@ pub async fn run_load_broadcaster(
     peers: Arc<PeerRegistry>,
     cluster_registry: Arc<ClusterRegistry>,
     peer_conns: Arc<PeerConnManager>,
+    // Node'un açılış anı — yayınlanan uptime buradan hesaplanır.
+    started_at: std::time::Instant,
     mut shutdown: watch::Receiver<bool>,
 ) {
     debug!("load broadcaster başlatıldı");
@@ -43,6 +45,7 @@ pub async fn run_load_broadcaster(
                     &peers,
                     &cluster_registry,
                     &peer_conns,
+                    started_at,
                 ).await;
             }
         }
@@ -55,6 +58,7 @@ async fn broadcast_load(
     peers: &PeerRegistry,
     cluster_registry: &ClusterRegistry,
     peer_conns: &Arc<PeerConnManager>,
+    started_at: std::time::Instant,
 ) {
     let snap = metrics.snapshot();
 
@@ -64,6 +68,11 @@ async fn broadcast_load(
         active_tasks: snap.open_tasks,
         active_connections: snap.active_connections,
         measured_at: zenith_core::now_epoch_millis(),
+        // Kümedeki her makinenin depolama ve süre bilgisi dışarıdan
+        // görülebilsin diye yayınlanıyor — arayüz bunları tahmin etmemeli.
+        bytes_stored: snap.bytes_stored,
+        chunks_stored: snap.chunks_stored,
+        uptime_secs: started_at.elapsed().as_secs(),
     };
 
     // Kendi durumumuzu ClusterRegistry'ye yaz.
