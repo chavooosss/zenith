@@ -57,6 +57,11 @@ pub struct ApiState {
     functions: Vec<String>,
     /// Cluster-wide CRDT task state görünümü.
     task_state_view: Option<Arc<TaskStateView>>,
+    /// Peer'lara giden node-to-node çağrılar için şifreli taşıma.
+    ///
+    /// `None` = taşıma bağlanmamış; parça peer'lardan getirilemez. Bilerek
+    /// böyle: sessizce düz HTTP'ye düşmektense parça bulunamamış sayılır.
+    wire_transport: Option<zenith_net::WireTransport>,
 }
 
 impl ApiState {
@@ -92,7 +97,21 @@ impl ApiState {
             tls_enabled: false,
             functions: vec![],
             task_state_view: None,
+            wire_transport: None,
         }
+    }
+
+    /// Node-to-node çağrılar için şifreli taşımayı bağlar.
+    #[must_use]
+    pub fn with_wire_transport(mut self, transport: zenith_net::WireTransport) -> Self {
+        self.wire_transport = Some(transport);
+        self
+    }
+
+    /// Peer çağrıları için taşıma (bağlanmadıysa `None`).
+    #[must_use]
+    pub fn wire_transport(&self) -> Option<&zenith_net::WireTransport> {
+        self.wire_transport.as_ref()
     }
 
     /// JWT secret'ı ayarlar. Çağrılmazsa auth devre dışı kalır.

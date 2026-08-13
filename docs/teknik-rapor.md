@@ -286,8 +286,9 @@ olduğunu bilmek kadar önemlidir.
   süreç, gerçek ağda 2 makine.
 - **Konteyner çalıştıramaz.** İş yükleri WASM modülü veya yerleşik fonksiyon
   olmalıdır; mevcut bir uygulama olduğu gibi taşınamaz.
-- **Düğümler arası bazı HTTP çağrıları şifresizdir.** Düğüm-düğüm veri
-  trafiği şifrelidir (QUIC/TLS), ancak bazı iç API çağrıları düz HTTP
+- **Bir iç API çağrısı hâlâ şifresizdir.** Düğüm-düğüm veri trafiği, parça
+  yazma ve parça okuma şifreli kanaldan (QUIC/TLS) gider. Ancak bir yazma
+  isteği lidere yönlendirilirken kullanılan KV forward çağrısı düz HTTP
   kullanmaktadır.
 - **Durum fotoğrafı 2 MB ile sınırlıdır.** Parçalı aktarım henüz yoktur.
 - **KV okumaları anlık tutarlı değildir.** Yazmalar consensus'tan geçer,

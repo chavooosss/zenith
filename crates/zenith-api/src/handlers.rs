@@ -1146,43 +1146,41 @@ pub async fn get_file(
     }
 }
 
-/// Chunk'ı peer'ların HTTP API'sinden getirmeyi dener.
+/// Chunk'ı peer'lardan şifreli node-to-node kanaldan getirmeyi dener.
 ///
-/// Lokal chunk store'da olmayan shard'lar için kullanılır — sırayla her
-/// peer'ın `/v1/chunks/{key}/data` endpoint'i denenir, ilk başarılı yanıt döner.
+/// Lokal chunk store'da olmayan shard'lar için kullanılır — sırayla her peer'a
+/// `ChunkRequest` gönderilir, ilk başarılı yanıt döner.
+///
+/// Eskiden bu çağrı peer'ların `/v1/chunks/{key}/data` HTTP endpoint'ine
+/// gidiyordu: hem parça verisi hem de onunla giden token açık ağdan akıyordu.
+/// Artık replikasyonun (ChunkPush) kullandığı taşımanın aynısını kullanıyor,
+/// dolayısıyla TLS/QUIC yapılandırıldığında şifreli ve karşılıklı doğrulanmış.
+/// Taşıma bağlı değilse parça getirilmez — sessizce düz HTTP'ye düşmek yerine
+/// bulunamamış sayılır.
 async fn fetch_chunk_from_peers(state: &ApiState, key: &str) -> Option<Vec<u8>> {
     let peers = state.peer_registry()?;
-    let secret = state.jwt_secret()?;
+    let transport = state.wire_transport()?;
+    let chunk_key = key.parse::<zenith_core::ChunkKey>().ok()?;
+
     let peer_list = peers.list().await;
     if peer_list.is_empty() {
         return None;
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
-
     for peer in &peer_list {
-        let url = format!(
-            "http://{}:{}/v1/chunks/{}/data",
-            peer.addr.ip(),
-            peer.info.api_port,
-            key
-        );
-        // EN AZ YETKİ: chunk indirmek salt okuma işlemidir; `viewer` yeterli.
-        let Ok(tok) = crate::auth::generate_token("internal", vec!["viewer".into()], 60, &secret)
-        else {
-            continue;
-        };
-        match client.get(&url).bearer_auth(&tok).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(bytes) = resp.bytes().await {
-                    tracing::debug!(%key, peer = %peer.addr.ip(), "chunk peer'dan getirildi");
-                    return Some(bytes.to_vec());
-                }
+        match zenith_net::fetch_chunk(peer.addr, chunk_key, state.node_info.clone(), transport)
+            .await
+        {
+            Ok(Some(data)) => {
+                tracing::debug!(%key, peer = %peer.addr, "chunk peer'dan getirildi");
+                return Some(data);
             }
-            _ => continue,
+            // Peer'da yok — sıradakine geç.
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::debug!(%key, peer = %peer.addr, error = %e, "peer'dan parça alınamadı");
+                continue;
+            }
         }
     }
     None

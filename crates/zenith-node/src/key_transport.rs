@@ -155,6 +155,27 @@ impl ComposedKeyHandler {
 
 #[async_trait]
 impl MessageHandler for ComposedKeyHandler {
+    /// Peer'ın istediği parçayı local ChunkManager'dan verir.
+    ///
+    /// `ChunkPush`'ın yazdığı deponun okuma yüzü. Parçanın burada olmaması
+    /// beklenen bir durum (shard'lar düğümlere dağılmış), o yüzden hata
+    /// değil `Ok(None)` dönüyor — çağıran sıradaki peer'a geçsin.
+    async fn fetch_chunk(
+        &self,
+        key: zenith_core::ChunkKey,
+    ) -> zenith_core::Result<Option<Vec<u8>>> {
+        let Some(storage) = &self.chunk_storage else {
+            return Ok(None);
+        };
+        match storage.get(key).await {
+            Ok(bytes) => {
+                tracing::debug!(%key, "parça peer'a veriliyor");
+                Ok(Some(bytes.to_vec()))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
     async fn handle(&self, peer: SocketAddr, message: WireMessage) -> zenith_core::Result<()> {
         // Mesaj alan peer'ın heartbeat'ini yenile — stale timeout'u sıfırla.
         let sender = match &message {

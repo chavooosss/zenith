@@ -95,6 +95,22 @@ pub enum WireMessage {
         from: NodeId,
     },
 
+    /// `ChunkRequest`'e verilen yanıt.
+    ///
+    /// `ChunkPush`/`ChunkPushAck` çiftinin okuma yönündeki karşılığı. Bu mesaj
+    /// eklenene kadar `ChunkRequest` sadece loglanıyordu; parça okuma yolu
+    /// şifreli kanalda hiç bitirilmemişti ve API katmanı bunu düz HTTP ile
+    /// telafi ediyordu.
+    ///
+    /// `error` Some ise `data` boştur.
+    ChunkResponse {
+        key: ChunkKey,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+        /// None = parça bulundu, Some(msg) = bulunamadı ya da okunamadı.
+        error: Option<String>,
+    },
+
     /// Raft consensus RPC — payload, serde_json ile encode edilmiş RaftMessage'dır.
     /// zenith-net zenith-consensus'a bağımlı olmamak için payload opaque tutulur.
     RaftConsensus {
