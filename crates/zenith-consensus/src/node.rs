@@ -212,7 +212,19 @@ struct SnapshotProgress {
     snapshot_index: u64,
     /// Follower'ın onayladığı bayt sayısı; sıradaki parça buradan gider.
     acked_bytes: u64,
+    /// Gönderilen son parçanın bitiş konumu.
+    ///
+    /// Aynı anda YALNIZCA TEK parça yolda olmalı. Lider her heartbeat'te
+    /// (100 ms) ve her propose'da gönderim yaptığı için, onay beklemeden
+    /// tekrar göndermek yolda onlarca kopya oluşturuyordu; gecikmiş bir onay
+    /// lideri geri alıyor, aktarım ileri-geri salınıp hiç bitmiyordu.
+    sent_upto: u64,
+    /// Kaç turdur onay bekliyoruz — parça kaybolursa yeniden denemek için.
+    waiting_ticks: u32,
 }
+
+/// Onay beklemeden yeniden gönderime geçilecek tur sayısı (~1 sn).
+const SNAPSHOT_RETRY_TICKS: u32 = 10;
 
 impl std::fmt::Debug for RaftNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -708,6 +720,12 @@ impl RaftNode {
         // Bir sonraki parça buradan gidecek.
         if let Some(progress) = self.snapshot_progress.get_mut(&follower_id) {
             progress.acked_bytes = bytes_received;
+            progress.waiting_ticks = 0;
+            // Follower beklediğimizden geride çıktıysa (tamponunu kaybetmiş
+            // ya da yeniden başlamış), gönderimi onun bildirdiği yere çek.
+            if progress.sent_upto > bytes_received {
+                progress.sent_upto = bytes_received;
+            }
         }
 
         let Some(ls) = &mut self.leader_state else {
@@ -1260,18 +1278,36 @@ impl RaftNode {
                             if p.snapshot_index != snapshot_index {
                                 p.snapshot_index = snapshot_index;
                                 p.acked_bytes = 0;
+                                p.sent_upto = 0;
+                                p.waiting_ticks = 0;
                             }
                         })
                         .or_insert(SnapshotProgress {
                             snapshot_index,
                             acked_bytes: 0,
+                            sent_upto: 0,
+                            waiting_ticks: 0,
                         });
+
+                    // Önceki parça hâlâ onaylanmadıysa bekle — yolda tek parça.
+                    if progress.sent_upto > progress.acked_bytes {
+                        if progress.waiting_ticks < SNAPSHOT_RETRY_TICKS {
+                            progress.waiting_ticks += 1;
+                            continue;
+                        }
+                        // Onay gelmedi, parça kaybolmuş olabilir: baştan dene.
+                        debug!(%peer, "fotoğraf parçası onaylanmadı, yeniden gönderiliyor");
+                        progress.sent_upto = progress.acked_bytes;
+                        progress.waiting_ticks = 0;
+                    }
 
                     let offset = (progress.acked_bytes as usize).min(data.len());
                     let end = offset
                         .saturating_add(crate::timer::SNAPSHOT_CHUNK_BYTES)
                         .min(data.len());
                     let done = end >= data.len();
+                    progress.sent_upto = end as u64;
+                    progress.waiting_ticks = 0;
 
                     let msg = RaftMessage::InstallSnapshot {
                         term: self.persistent.current_term,
@@ -1300,7 +1336,9 @@ impl RaftNode {
             let Some(ls) = &self.leader_state else { break };
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
             let prev_index = next.saturating_sub(1);
-            let prev_term = self.log.get(prev_index).map_or(0, |e| e.term);
+            // Fotoğraf sınırı dahil: prev_index tam sınırdaysa term
+            // snapshot_term'dedir, get() orada None döner.
+            let prev_term = self.log.term_at(prev_index).unwrap_or(0);
             // Sınırlı gönderim: sınırsız sürüm her peer için log kuyruğunun
             // tamamını klonlar ve mesaj wire sınırını aşabilir.
             let entries = self.log.entries_from_capped(

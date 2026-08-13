@@ -157,6 +157,28 @@ impl RaftLog {
         self.entries.get(self.position(index)?)
     }
 
+    /// Verilen index'teki term — fotoğraf sınırı DAHİL.
+    ///
+    /// `get()` fotoğrafın kapsadığı index'ler için `None` döner; o index'in
+    /// term'i artık `snapshot_term`'dedir. AppendEntries'in `prev_log_term`
+    /// alanını hesaplayan yol bunu kullanmak zorundadır.
+    ///
+    /// `get(prev).map_or(0, ..)` kullanmak, lider tam kendi fotoğraf
+    /// sınırından gönderim yaptığında term'i 0 yapıyordu. Follower gerçek
+    /// term'i beklediği için AppendEntries'i reddediyor, lider next_index'i
+    /// geri alıp yeniden fotoğraf gönderiyor ve düğüm hiç yetişemiyordu:
+    /// fotoğraf gider, uygulanır, ardından aynı fotoğraf tekrar gönderilir.
+    ///
+    /// `None` = index ne log'da ne de fotoğraf sınırında.
+    #[must_use]
+    pub fn term_at(&self, index: u64) -> Option<u64> {
+        if index == self.snapshot_index {
+            // index 0 ve snapshot yoksa term de 0'dır — geçerli başlangıç.
+            return Some(self.snapshot_term);
+        }
+        self.get(index).map(|e| e.term)
+    }
+
     /// Storage'dan yüklenen entry'leri geri yükler (node restart).
     ///
     /// Compact edilmiş bir log restore ediliyorsa `restore_snapshot_meta`
@@ -566,6 +588,43 @@ mod tests {
         assert!(log.append_entries(1200, 1, vec![new_entry]).is_some());
         assert_eq!(log.last_index(), 1201);
         assert_eq!(log.get(1201).unwrap().command, b"cmd-1201");
+    }
+
+    /// Fotoğraf sınırındaki term `get()` ile alınamaz — `term_at()` almalı.
+    ///
+    /// Lider tam kendi fotoğraf sınırından AppendEntries gönderdiğinde
+    /// prev_log_term 0 çıkıyordu; follower gerçek term'i beklediği için
+    /// reddediyor, lider next_index'i geri alıp yeniden fotoğraf gönderiyordu.
+    /// Sonuç: fotoğrafı alan düğüm hiç yetişemiyor, aynı fotoğraf sonsuza
+    /// kadar yeniden aktarılıyordu.
+    #[test]
+    fn term_at_covers_snapshot_boundary() {
+        let log = compacted_log(); // 1..=1200, compact(1000)
+
+        assert_eq!(
+            log.get(1000).map(|e| e.term),
+            None,
+            "get() fotoğrafın kapsadığı index'te None döner"
+        );
+        assert_eq!(
+            log.term_at(1000),
+            Some(1),
+            "term_at fotoğraf sınırında gerçek term'i vermeli"
+        );
+
+        // Sınırın ötesi normal yoldan gelmeli.
+        assert_eq!(log.term_at(1001), Some(1));
+        // Fotoğrafın İÇİ (sınır değil) hâlâ bilinmiyor.
+        assert_eq!(log.term_at(999), None);
+    }
+
+    /// Snapshot'sız log'da sınır index 0'dır ve term 0 geçerlidir.
+    #[test]
+    fn term_at_zero_on_fresh_log() {
+        let mut log = RaftLog::new();
+        assert_eq!(log.term_at(0), Some(0), "boş log'da prev_index=0 geçerli");
+        log.append(3, b"a".to_vec());
+        assert_eq!(log.term_at(1), Some(3));
     }
 
     #[test]
