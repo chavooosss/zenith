@@ -97,15 +97,32 @@ function Resolve-Binary {
 # beklenmedik olur) ama bayat binary'yle sessizce devam da ETMEZ.
 function Assert-BinaryFresh($bin) {
     $binTime = (Get-Item $bin).LastWriteTime
-    $srcDirs = @((Join-Path $RepoRoot "crates"), (Join-Path $RepoRoot "Cargo.toml"))
 
+    # Sadece binary'ye giren kaynaklar: crates/*/src altindaki .rs ve
+    # Cargo.toml. tests/ ve benches/ HARIC - onlari degistirmek node
+    # binary'sini degistirmez, sayarsak yanlis alarm verir ve uyari
+    # ciddiye alinmaz hale gelir.
     $newest = $null
-    foreach ($d in $srcDirs) {
-        if (-not (Test-Path $d)) { continue }
-        $items = Get-ChildItem -Path $d -Recurse -File -Include "*.rs","Cargo.toml" -ErrorAction SilentlyContinue
-        foreach ($f in $items) {
-            if ($null -eq $newest -or $f.LastWriteTime -gt $newest.LastWriteTime) { $newest = $f }
+    $cratesDir = Join-Path $RepoRoot "crates"
+    if (Test-Path $cratesDir) {
+        foreach ($crate in Get-ChildItem -Path $cratesDir -Directory) {
+            $candidates = @()
+            $srcDir = Join-Path $crate.FullName "src"
+            if (Test-Path $srcDir) {
+                $candidates += Get-ChildItem -Path $srcDir -Recurse -File -Filter "*.rs" -ErrorAction SilentlyContinue
+            }
+            $manifest = Join-Path $crate.FullName "Cargo.toml"
+            if (Test-Path $manifest) { $candidates += Get-Item $manifest }
+
+            foreach ($f in $candidates) {
+                if ($null -eq $newest -or $f.LastWriteTime -gt $newest.LastWriteTime) { $newest = $f }
+            }
         }
+    }
+    $rootManifest = Join-Path $RepoRoot "Cargo.toml"
+    if (Test-Path $rootManifest) {
+        $f = Get-Item $rootManifest
+        if ($null -eq $newest -or $f.LastWriteTime -gt $newest.LastWriteTime) { $newest = $f }
     }
 
     if ($null -ne $newest -and $newest.LastWriteTime -gt $binTime) {
@@ -293,7 +310,13 @@ mode = "disabled"
         if ($h -eq $origHash) {
             Write-Ok "node${i}: dosya bit-perfect indirildi (SHA-256 birebir)"
         } else {
-            Write-Host "      node${i}: HASH UYUSMUYOR" -ForegroundColor Red
+            # Buraya dusuluyorsa indirme BASARILI oldu ama veri bozuk - bu iki
+            # ayri ariza; mesaj hangisi oldugunu net soylemeli.
+            $size = (Get-Item $out).Length
+            Write-Host "      node${i}: VERI BOZUK - indirme basarili ama hash farkli" -ForegroundColor Red
+            Write-Host "         beklenen: $origHash" -ForegroundColor Red
+            Write-Host "         gelen   : $h" -ForegroundColor Red
+            Write-Host "         boyut   : $size bayt" -ForegroundColor Red
             $failed = $true
         }
     }
