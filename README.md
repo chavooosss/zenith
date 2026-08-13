@@ -1,15 +1,15 @@
-# Zenith Grid OS
+﻿# Zenith Grid OS
 
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-414%20passing-brightgreen.svg)]()
-[![Lines](https://img.shields.io/badge/lines-~30K%20Rust-informational.svg)]()
+[![Tests](https://img.shields.io/badge/tests-426%20passing-brightgreen.svg)]()
+[![Lines](https://img.shields.io/badge/lines-~28K%20Rust-informational.svg)]()
 [🇹🇷 Türkçe README](README.tr.md) · [🚀 Başlangıç Kılavuzu](QUICKSTART.md)
 
 **Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
 
-**414 tests · 13 crates · ~27,141 lines of Rust · clippy clean**
+**426 tests · 13 crates · ~28,133 lines of Rust · clippy clean**
 
 ```bash
 # The 60-second proof — no Docker needed:
@@ -116,7 +116,7 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - Content-addressed chunk store (SHA-256 keyed)
 - Reed-Solomon RS(6,3) erasure coding — files split into 6 data + 3 parity shards, any 6 recover the file
 - Automatic shard replication to peers
-- Download gathers shards from local store or peers (HTTP peer-fetch), decodes, and verifies SHA-256
+- Download gathers shards from the local store or from peers over the encrypted node-to-node wire protocol, decodes, and verifies SHA-256
 - File upload up to 100MB
 - File metadata replicated via KV store (Raft consensus)
 
@@ -134,7 +134,7 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - Token generation endpoint (`POST /v1/auth/token`) — admin can issue viewer/operator tokens
 - Per-IP token bucket rate limiting (1000 burst, 200/sec refill)
 - HKDF grid key derivation for per-task fence tokens
-- mTLS for all node-to-node communication
+- All node-to-node traffic runs over the wire protocol; with TLS/QUIC configured it is encrypted and mutually authenticated (mTLS). The client-facing HTTP API has no TLS yet.
 - RBAC: Admin / Operator / Viewer roles
 - Audit logging (all endpoints, persistent, REST API)
 
@@ -337,7 +337,7 @@ grpcurl -plaintext -proto proto/zenith.proto \
 ## Testing
 
 ```bash
-# Run all 414 tests
+# Run all 426 tests
 cargo test --workspace
 
 # Clippy (zero warnings)
@@ -468,7 +468,7 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 - [x] Persistent Raft state (term/vote/log survive full-cluster restart)
 - [x] Reed-Solomon erasure coding
 - [x] Shard placement via consistent hashing (minimal disruption on membership change)
-- [x] File chunk (shard) distribution across nodes with peer-fetch download
+- [x] File chunk (shard) distribution across nodes, fetched over the encrypted wire protocol
 - [x] mTLS mutual authentication
 - [x] JWT auth + RBAC + audit logging
 - [x] WASM plugin sandbox (CPU + memory + filesystem isolation)

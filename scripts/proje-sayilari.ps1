@@ -36,12 +36,16 @@ try {
 Write-Host ""
 Write-Host "  Testler kosturuluyor (birkac dakika surebilir)..." -ForegroundColor DarkGray
 Push-Location $root
+# PS 5.1'de native komutun stderr'i ErrorRecord'a sarilir ve
+# ErrorActionPreference=Stop betigi dusurur. cargo derleme uyarilarini
+# stderr'e yazdigi icin bu cagri sirasinda tercihi gevsetiyoruz; test
+# sonuclari zaten stdout'ta.
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 try {
-    # 2>&1 KULLANMA: PS 5.1'de native komutun stderr'i ErrorRecord'a sarilir
-    # ve ErrorActionPreference=Stop ile betigi dusurur. cargo test sonuclari
-    # zaten stdout'a yaziliyor, stderr'e gerek yok.
     $out = (cargo test --workspace | Out-String)
 } finally {
+    $ErrorActionPreference = $prevEap
     Pop-Location
 }
 

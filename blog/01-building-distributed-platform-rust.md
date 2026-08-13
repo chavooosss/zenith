@@ -1,7 +1,7 @@
 ---
 title: "I Built a Distributed Computing Platform from Scratch in Rust — Here's What I Learned"
 published: false
-description: "28,000 lines of Rust, 263 tests, Raft consensus, NAT traversal, AI scheduling, WASM sandbox — all on a laptop with 4GB RAM."
+description: "28,000 lines of Rust, 426 tests, Raft consensus, NAT traversal, AI scheduling, WASM sandbox — all on a laptop with 4GB RAM."
 tags: rust, distributed-systems, programming, opensource
 cover_image: 
 ---
@@ -56,13 +56,13 @@ The paper describes the happy path well. But what about:
 - How do you handle log divergence after a network partition heals?
 - When do you compact the log, and how do you send snapshots to slow followers?
 
-My implementation supports leader election, log replication, batch proposals, snapshot + log compaction (auto-triggered after 1000 entries), and persistent state via SQLite. The key insight: **test the edge cases obsessively**. My Raft module alone has 28 tests including multi-node integration scenarios.
+My implementation supports leader election with PreVote, log replication, batch proposals, snapshot + chunked snapshot transfer, log compaction (auto-triggered after 1000 entries), and persistent state (term, vote and log are fsync'd to an append-only file). The key insight: **test the edge cases obsessively**.
 
-**Benchmark**: 19.49M log appends/sec, p99 latency of 280 nanoseconds.
+And even then, obsessive unit testing is not enough. My compaction tests called the compaction function *directly* — they proved the function worked but never exercised the trigger. In a real 3-node cluster, compaction turned out to never run at all: a violation of Raft §5.3 (truncating log entries that merely overlapped instead of genuinely conflicting) made every duplicate `AppendEntries` rewrite the whole log file, replication crawled at ~19 entries/sec instead of ~640, commit stalled, and the trigger never fired. Only running real nodes found it.
 
 ### 2. Erasure Coding — Better Than Simple Replication
 
-Most distributed systems replicate data 3x. That's 200% storage overhead. Zenith uses Reed-Solomon erasure coding (5 data + 4 parity shards). You can lose *any 4 of 9 shards* and still recover the original data — with only 80% overhead.
+Most distributed systems replicate data 3x. That's 200% storage overhead. Zenith uses Reed-Solomon erasure coding — RS(6,3): 6 data + 3 parity shards. You can lose *any 3 of 9 shards* and still recover the original data, with 50% overhead.
 
 The tricky part is getting the shard size alignment right. Reed-Solomon requires all shards to be equal size, so you need to pad the last data shard. I hit a subtle bug early on where the padding wasn't being stripped on decode, corrupting files by a few trailing bytes. A good test suite caught it.
 
@@ -109,21 +109,38 @@ Here's a subtle distributed systems bug: Node A is assigned a task, gets slow, t
 
 Zenith prevents this with cryptographic fence tokens. Each task assignment includes an HKDF-derived token tied to the task ID and generation number. When a result comes back, the fence token must match. Stale executors with old-generation tokens get rejected.
 
-## The Benchmark Numbers
+## The Benchmark Numbers — and What They Don't Mean
 
-All measured on an Intel i3-1005G1 with 4GB RAM:
+These are **single-process, in-memory microbenchmarks of isolated components**.
+No disk, no network, no consensus. Measured on an Intel i3-1005G1 with 4GB RAM:
 
 | Component | Operation | Throughput |
 |---|---|---|
 | Hash Ring | lookup | **6.13M ops/sec** |
-| KV Store | get | **3.98M ops/sec** |
-| KV Store | put | **2.77M ops/sec** |
-| Raft Log | append | **19.49M ops/sec** |
+| KV Store | get (in-memory) | **3.98M ops/sec** |
 | AI Scheduler | forecast | **42K ops/sec** |
 | Task Queue | push | **826K ops/sec** |
 | Erasure Coding | encode 1KB | **213K ops/sec** |
 
-The Raft log append at p99=280ns means consensus is never the bottleneck — network latency (typically 0.1-1ms on LAN) will be the limiting factor in practice.
+Two numbers I published earlier are gone from this table, and that's the more
+interesting story.
+
+**"Raft log append: 19.49M ops/sec, p99 280ns"** measured a `Vec` push. No
+persistence, no network, no quorum — nothing that makes a consensus write a
+consensus write. I had used it to claim "consensus is never the bottleneck",
+which is exactly backwards: the benchmark never touched consensus.
+
+**"KV store put: 2.77M ops/sec"** wrote the *same key* 50,000 times. That
+benchmarks overwriting one hash-map slot, not insert throughput. Corrected,
+it's roughly 4× slower.
+
+Both are still measured, now under labels that say what they actually are.
+A fast number that measures the wrong thing is worse than no number: it makes
+you stop looking exactly where the real cost is.
+
+Cluster behaviour is measured separately, with real nodes and injected network
+latency — that's where the interesting limits show up (see the scale-testing
+section in the repo).
 
 ## What I'd Do Differently
 
@@ -135,7 +152,7 @@ The Raft log append at p99=280ns means consensus is never the bottleneck — net
 
 ## What's Next
 
-- **Cross-platform**: Windows and Android support, so your phone can join the mesh
+- **Android support**, so your phone can join the mesh (Linux and Windows both work today)
 - **K8s operator**: Deploy Zenith clusters with `kubectl`
 - **ONNX runtime**: Replace exponential smoothing with learned models for scheduling
 - **Relay fallback**: For symmetric NATs that resist hole punching
@@ -146,7 +163,7 @@ The Raft log append at p99=280ns means consensus is never the bottleneck — net
 git clone https://github.com/chavooosss/zenith.git
 cd zenith
 
-# Run all 263 tests
+# Run all 426 tests
 cargo test --workspace
 
 # Run benchmarks

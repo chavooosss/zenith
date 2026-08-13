@@ -1,4 +1,4 @@
-# Sıradan Bilgisayarlardan Kurulan Kümelerde Consensus Kararlılığı
+﻿# Sıradan Bilgisayarlardan Kurulan Kümelerde Consensus Kararlılığı
 
 **Düğüm sayısı arttıkça bozulan lider seçimi ve oy hakkı sınırlamasının etkisi**
 
@@ -19,7 +19,7 @@ anlaşma süreci nasıl bozulur, ve bu bozulma küme büyüklüğünden
 ayrıştırılabilir mi?**
 
 Soruyu ölçebilmek için Rust dili ile sıfırdan dağıtık bir sistem yazılmış
-(27.141 satır, 13 modül, 414 otomatik test), içine denetimli gecikme
+(28.133 satır, 13 modül, 426 otomatik test), içine denetimli gecikme
 enjekte edilebilen bir ölçüm düzeneği eklenmiştir.
 
 **Temel bulgu:** Tüm düğümler oy kullandığında kararsızlık hem gecikmeyle hem
@@ -107,9 +107,9 @@ Geliştirilen sistemin özellikleri:
 | Özellik | Değer |
 |---|---|
 | Dil | Rust |
-| Kod boyutu | 27.141 satır |
+| Kod boyutu | 28.133 satır |
 | Modül sayısı | 13 |
-| Otomatik test | 414 |
+| Otomatik test | 426 |
 | Consensus | Raft (sıfırdan yazıldı) |
 | Veri dayanıklılığı | Reed–Solomon RS(6,3) silinti kodlaması |
 | Düğümler arası taşıma | QUIC / TLS, karşılıklı sertifika doğrulaması |
