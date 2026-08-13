@@ -903,14 +903,9 @@ async fn propose_kv_command(
     raft: &zenith_consensus::RaftHandle,
     cmd: &zenith_system::KvCommand,
 ) -> Result<u64, KvProposeError> {
-    // Önce KvCommand'i serialize et.
-    let payload = serde_json::to_vec(cmd)
-        .map_err(|e| KvProposeError::Internal(format!("kv serialize: {e}")))?;
-
-    // Wire format: tag (1 byte) + payload.
-    let mut wire = Vec::with_capacity(1 + payload.len());
-    wire.push(0x01u8); // KV komut tag'i
-    wire.extend_from_slice(&payload);
+    // Format zenith-system'de tek yerde tanımlı (KvCommand::encode) — apply
+    // tarafı aynı tanımın decode'unu kullanır, ikisi ayrışamaz.
+    let wire = cmd.encode();
 
     match tokio::time::timeout(std::time::Duration::from_secs(5), raft.propose(wire)).await {
         Ok(Ok(index)) => Ok(index),

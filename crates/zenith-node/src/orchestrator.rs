@@ -1150,24 +1150,18 @@ async fn apply_committed_entry(
         return;
     }
 
-    let tag = command[0];
-    let payload = &command[1..];
-
-    match tag {
-        0x01 => {
-            // KvCommand — JSON deserialize.
-            match serde_json::from_slice::<zenith_system::KvCommand>(payload) {
-                Ok(cmd) => {
-                    kv_store.apply(&cmd, index).await;
-                    tracing::debug!(index, "kv command applied via raft");
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, index, "kv command deserialize başarısız");
-                }
-            }
+    // Format zenith-system'de tek yerde tanımlı (KvCommand::encode/decode).
+    match zenith_system::KvCommand::decode(command) {
+        Some(cmd) => {
+            kv_store.apply(&cmd, index).await;
+            tracing::debug!(index, "kv command applied via raft");
         }
-        other => {
-            tracing::debug!(tag = other, index, "bilinmeyen komut tag — atlandı");
+        None => {
+            tracing::debug!(
+                tag = command[0],
+                index,
+                "kv komutu değil ya da çözülemedi — atlandı"
+            );
         }
     }
 }
