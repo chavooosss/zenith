@@ -13,7 +13,7 @@ bir sistemdir. Amaç, veri merkezi donanımı varsaymadan; birbirinden farklı,
 güvenilmez ve ev tipi ağların arkasındaki makinelerden dayanıklı bir küme
 kurmaktır.
 
-Sistem Rust ile sıfırdan yazılmıştır: 30.060 satır, 13 modül, 405 otomatik
+Sistem Rust ile sıfırdan yazılmıştır: 27.141 satır, 13 modül, 414 otomatik
 test. Harici hiçbir servise bağımlı değildir — veritabanı sunucusu, konteyner
 altyapısı veya bulut servisi gerektirmez. Tek bir çalıştırılabilir dosyadır.
 

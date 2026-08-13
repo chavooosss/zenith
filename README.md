@@ -3,13 +3,13 @@
 [![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-405%20passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-414%20passing-brightgreen.svg)]()
 [![Lines](https://img.shields.io/badge/lines-~30K%20Rust-informational.svg)]()
 [🇹🇷 Türkçe README](README.tr.md) · [🚀 Başlangıç Kılavuzu](QUICKSTART.md)
 
 **Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
 
-**405 tests · 13 crates · ~30,060 lines of Rust · clippy clean**
+**414 tests · 13 crates · ~27,141 lines of Rust · clippy clean**
 
 ```bash
 # The 60-second proof — no Docker needed:
@@ -337,7 +337,7 @@ grpcurl -plaintext -proto proto/zenith.proto \
 ## Testing
 
 ```bash
-# Run all 405 tests
+# Run all 414 tests
 cargo test --workspace
 
 # Clippy (zero warnings)
