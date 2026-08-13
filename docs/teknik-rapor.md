@@ -286,10 +286,14 @@ olduğunu bilmek kadar önemlidir.
   süreç, gerçek ağda 2 makine.
 - **Konteyner çalıştıramaz.** İş yükleri WASM modülü veya yerleşik fonksiyon
   olmalıdır; mevcut bir uygulama olduğu gibi taşınamaz.
-- **Bir iç API çağrısı hâlâ şifresizdir.** Düğüm-düğüm veri trafiği, parça
-  yazma ve parça okuma şifreli kanaldan (QUIC/TLS) gider. Ancak bir yazma
-  isteği lidere yönlendirilirken kullanılan KV forward çağrısı düz HTTP
-  kullanmaktadır.
+- **İstemci ile düğüm arasındaki API şifresizdir.** Düğümler arası trafiğin
+  tamamı (consensus, parça yazma, parça okuma, KV yönlendirme) tek bir wire
+  protokolünden gider ve TLS/QUIC yapılandırıldığında şifrelenir. Ancak
+  komut satırı aracı, ağ geçidi ve `curl` gibi istemcilerin konuştuğu HTTP
+  API'sinde TLS yoktur; bu bağlantılar düz metindir.
+- **Şifreleme yapılandırmaya bağlıdır.** `tls.mode = "disabled"` ile
+  düğümler arası taşıma da düz metindir. Gösteri betikleri bu modda çalışır;
+  şifreli yol ayrı testlerle (QUIC + mTLS) doğrulanmaktadır.
 - **Durum fotoğrafı 2 MB ile sınırlıdır.** Parçalı aktarım henüz yoktur.
 - **KV okumaları anlık tutarlı değildir.** Yazmalar consensus'tan geçer,
   okumalar yerel kopyadan yanıtlanır.
