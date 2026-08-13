@@ -176,6 +176,27 @@ impl MessageHandler for ComposedKeyHandler {
         }
     }
 
+    /// Sorulan parçalardan bu node'da bulunanları döner.
+    ///
+    /// Veriyi okumaz, yalnızca varlığa bakar. Dosya sağlığı göstergesi bunun
+    /// üstüne kuruluyor: "9 parçadan kaçı kümede yaşıyor" sorusunun cevabı
+    /// tahmin değil, gerçek sayım olmalı.
+    async fn have_chunks(
+        &self,
+        keys: Vec<zenith_core::ChunkKey>,
+    ) -> zenith_core::Result<Vec<zenith_core::ChunkKey>> {
+        let Some(storage) = &self.chunk_storage else {
+            return Ok(Vec::new());
+        };
+        let mut present = Vec::new();
+        for key in keys {
+            if storage.has(key).await {
+                present.push(key);
+            }
+        }
+        Ok(present)
+    }
+
     /// Peer'ın ilettiği KV yazmasını raft'a propose eder.
     ///
     /// Bu node lider değilse `Ok(None)` — çağıran sıradaki peer'ı dener.

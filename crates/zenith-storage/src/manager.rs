@@ -192,6 +192,14 @@ impl ChunkManager {
         self.store.list().await
     }
 
+    /// Bu parça bu node'da var mı?
+    ///
+    /// Veriyi okumaz — yalnızca metadata'ya bakar. Bir dosyanın kaç parçasının
+    /// kümede yaşadığını sayarken parça başına veri okumak israf olurdu.
+    pub async fn has(&self, key: ChunkKey) -> bool {
+        self.store.metadata(key).await.is_ok()
+    }
+
     #[must_use]
     pub fn node_id(&self) -> NodeId {
         self.node_id

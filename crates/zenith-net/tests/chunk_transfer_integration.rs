@@ -8,8 +8,8 @@ use tokio::time::sleep;
 
 use zenith_core::{ChunkKey, NodeId, NodeInfo};
 use zenith_net::{
-    fetch_chunk, forward_kv, push_chunk, serve, DefaultMessageHandler, MessageHandler, WireMessage,
-    WireTransport,
+    fetch_chunk, forward_kv, have_chunks, push_chunk, serve, DefaultMessageHandler, MessageHandler,
+    WireMessage, WireTransport,
 };
 
 /// Tek bir parçayı elinde tutan test handler'ı.
@@ -34,6 +34,10 @@ impl MessageHandler for ChunkHoldingHandler {
         } else {
             Ok(None)
         }
+    }
+
+    async fn have_chunks(&self, keys: Vec<ChunkKey>) -> zenith_core::Result<Vec<ChunkKey>> {
+        Ok(keys.into_iter().filter(|k| *k == self.key).collect())
     }
 }
 
@@ -283,6 +287,49 @@ async fn fetch_chunk_times_out_on_silent_peer() {
         elapsed < Duration::from_secs(15),
         "çağrı zaman aşımına düşmeliydi, {elapsed:?} sürdü"
     );
+}
+
+/// Varlık sorgusu: sorulanlardan yalnızca SAHİP OLUNANLAR dönmeli.
+///
+/// Dosya sağlığı göstergesi bunun üstüne kuruluyor; yanlış sayı,
+/// kullanıcıya olduğundan güvenli ya da olduğundan riskli bir tablo verir.
+#[tokio::test]
+async fn have_chunks_returns_only_present_keys() {
+    let addr = free_addr();
+    let server_info = node_info(addr, "server");
+    let (tx, rx) = watch::channel(false);
+
+    let owned = ChunkKey::new();
+    let missing = ChunkKey::new();
+
+    let handler = Arc::new(ChunkHoldingHandler {
+        key: owned,
+        data: b"var".to_vec(),
+    });
+
+    let server = tokio::spawn(async move {
+        serve(addr, server_info, WireTransport::Plain, handler, None, rx).await
+    });
+
+    sleep(Duration::from_millis(100)).await;
+
+    let client_info = node_info(free_addr(), "client");
+    let got = have_chunks(
+        addr,
+        vec![owned, missing],
+        client_info,
+        &WireTransport::Plain,
+    )
+    .await;
+
+    assert_eq!(
+        got.unwrap(),
+        vec![owned],
+        "yalnızca peer'da bulunan anahtar dönmeliydi"
+    );
+
+    tx.send(true).unwrap();
+    assert!(server.await.unwrap().is_ok());
 }
 
 #[tokio::test]

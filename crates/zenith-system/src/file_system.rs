@@ -37,8 +37,19 @@ pub struct FileMetadata {
     /// Dosya boyutu (bytes).
     pub size: u64,
 
-    /// Erasure coding sonrası oluşan parçaların ID'leri.
-    /// Her ID chunk store'daki bir parçaya karşılık gelir.
+    /// DİKKAT: bu alan gerçek parçalara İŞARET ETMEZ.
+    ///
+    /// Yükleme sırasında burada 9 rastgele UUID üretiliyor ama o
+    /// anahtarlarla hiçbir yere veri yazılmıyor; dosya SQLite'ta tek blok
+    /// hâlinde duruyor. Yani bunlar yer tutucudur.
+    ///
+    /// Gerçek RS(6,3) parçaları API katmanında chunk store'a yazılır ve
+    /// anahtarları KV'de `__file_meta__:{path}` altında `shard_keys` olarak
+    /// saklanır. Dosya kurtarma ve parça sağlığı sayımı ORAYI kullanır.
+    ///
+    /// Eskiden bu alanın dokümanı "erasure coding parçalarının ID'leri"
+    /// diyordu; parça sağlığı göstergesi buna güvenip her dosyayı
+    /// "0/9 parça yaşıyor" gösterdi. Alan bir gün kaldırılmalı.
     pub chunk_keys: Vec<String>,
 
     /// İçerik tipi (MIME type — tarayıcının dosyayı tanıması için).

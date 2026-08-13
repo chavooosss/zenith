@@ -1371,12 +1371,135 @@ pub async fn list_files(
 
     let total_size = fs.total_size().await;
 
+    // Her dosya için parça sağlığı: kaç parçası şu an kümede erişilebilir.
+    //
+    // Bu sayı arayüzün en iddialı göstergesi ("9 parçadan 8'i yaşıyor,
+    // 2 kayıp daha tolere edilir"), dolayısıyla TAHMİN EDİLMEMELİ.
+    // "9 eksi çevrimdışı node sayısı" gibi bir kestirim yanlış olurdu:
+    // parçalar tutarlı karma ile dağıldığı için çevrimdışı bir makine o
+    // dosyanın hiç parçasını da tutuyor olabilir, altısını da.
+    let alive = shard_liveness(&state, &files).await;
+
+    let files_json: Vec<serde_json::Value> = files
+        .iter()
+        .map(|f| {
+            let mut v = serde_json::json!(f);
+            if let (Some(obj), Some((n, total))) = (v.as_object_mut(), alive.get(&f.path)) {
+                obj.insert("shards_alive".into(), serde_json::json!(n));
+                obj.insert("shards_total".into(), serde_json::json!(total));
+            }
+            v
+        })
+        .collect();
+
     Json(serde_json::json!({
-        "files": files,
+        "files": files_json,
         "count": files.len(),
         "total_size_bytes": total_size,
     }))
     .into_response()
+}
+
+/// Dosya başına "kümede erişilebilir parça sayısı".
+///
+/// Peer başına TEK sorgu yapılır: tüm dosyaların parça anahtarları birleştirilip
+/// bir kerede sorulur. Dosya başına ya da parça başına sormak, 9 parçalı 100
+/// dosyada 900 istek ederdi.
+///
+/// Peer'lar eşzamanlı sorgulanır; cevap vermeyen biri diğerlerini bekletmez
+/// (wire çağrılarının kendi zaman aşımı var).
+async fn shard_liveness(
+    state: &ApiState,
+    files: &[zenith_system::FileMetadata],
+) -> HashMap<String, (usize, usize)> {
+    use std::collections::HashSet;
+
+    let mut result = HashMap::new();
+    if files.is_empty() {
+        return result;
+    }
+
+    // DİKKAT — doğru kaynak KV metadata'sındaki `shard_keys`.
+    //
+    // `FileMetadata.chunk_keys` kullanılmaz: dosya deposu orada 9 adet
+    // rastgele UUID üretiyor ama o anahtarlarla hiçbir yere parça yazmıyor
+    // (tüm blok SQLite'ta tek parça duruyor). Alanın dokümanı "erasure
+    // coding parçalarının ID'leri" dese de öyle değil; oradan sayarsak
+    // her dosya "0/9 parça yaşıyor" görünürdü.
+    //
+    // Gerçek RS(6,3) shard'ları yükleme sırasında chunk store'a yazılıp
+    // anahtarları KV'ye `__file_meta__:{path}` altında saklanıyor —
+    // indirmede kurtarma da bu listeyi kullanıyor.
+    let mut per_file: HashMap<String, Vec<ChunkKey>> = HashMap::new();
+    if let Some(kv) = state.kv_store() {
+        for f in files {
+            let meta_key = format!("__file_meta__:{}", f.path);
+            let Some(entry) = kv.get(&meta_key).await else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_slice::<serde_json::Value>(&entry.value) else {
+                continue;
+            };
+            let keys: Vec<ChunkKey> = val
+                .get("shard_keys")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .filter_map(|s| s.parse::<ChunkKey>().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !keys.is_empty() {
+                per_file.insert(f.path.clone(), keys);
+            }
+        }
+    }
+    if per_file.is_empty() {
+        return result;
+    }
+
+    // Tüm dosyaların parça anahtarlarını tekilleştir.
+    let mut all_keys: HashSet<ChunkKey> = HashSet::new();
+    for keys in per_file.values() {
+        all_keys.extend(keys.iter().copied());
+    }
+    let key_list: Vec<ChunkKey> = all_keys.into_iter().collect();
+
+    // Yerelde bulunanlar.
+    let mut reachable: HashSet<ChunkKey> = HashSet::new();
+    if let Some(chunks) = state.chunks() {
+        for key in &key_list {
+            if chunks.has(*key).await {
+                reachable.insert(*key);
+            }
+        }
+    }
+
+    // Peer'lara tek seferde sor.
+    if let (Some(peers), Some(transport)) = (state.peer_registry(), state.wire_transport()) {
+        let mut set = tokio::task::JoinSet::new();
+        for peer in peers.list().await {
+            let keys = key_list.clone();
+            let info = state.node_info.clone();
+            let tr = transport.clone();
+            set.spawn(async move { zenith_net::have_chunks(peer.addr, keys, info, &tr).await });
+        }
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok(Ok(present)) => reachable.extend(present),
+                Ok(Err(e)) => tracing::debug!(error = %e, "peer parça varlık sorgusu başarısız"),
+                Err(e) => tracing::debug!(error = %e, "parça varlık görevi düştü"),
+            }
+        }
+    }
+
+    for (path, keys) in per_file {
+        let alive = keys.iter().filter(|k| reachable.contains(k)).count();
+        let total = keys.len();
+        result.insert(path, (alive, total));
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------

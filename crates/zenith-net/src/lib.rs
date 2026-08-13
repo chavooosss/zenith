@@ -28,8 +28,8 @@ pub use quic::{
 pub use service::{NetworkConfig, NetworkHandle, NetworkService, DEFAULT_ANNOUNCE_INTERVAL};
 pub use stun::{discover_first, discover_on_socket, DEFAULT_STUN_SERVERS};
 pub use transport::{
-    connect_and_get_info, connect_handshake, fetch_chunk, forward_kv, ping, push_chunk,
-    send_wire_message, serve, DefaultMessageHandler, MessageHandler, WireTransport,
+    connect_and_get_info, connect_handshake, fetch_chunk, forward_kv, have_chunks, ping,
+    push_chunk, send_wire_message, serve, DefaultMessageHandler, MessageHandler, WireTransport,
 };
 
 mod message;
