@@ -743,11 +743,36 @@ pub async fn fetch_chunk(
     node_info: NodeInfo,
     transport: &WireTransport,
 ) -> Result<Option<Vec<u8>>> {
-    let stream = open_client_stream(peer, transport).await?;
-    match stream {
-        ClientStream::Plain(s) => fetch_chunk_on_stream(s, key, node_info).await,
-        ClientStream::Tls(s) => fetch_chunk_on_stream(*s, key, node_info).await,
-        ClientStream::Quic(s) => fetch_chunk_on_stream(*s, key, node_info).await,
+    with_peer_timeout(peer, "chunk fetch", async {
+        let stream = open_client_stream(peer, transport).await?;
+        match stream {
+            ClientStream::Plain(s) => fetch_chunk_on_stream(s, key, node_info).await,
+            ClientStream::Tls(s) => fetch_chunk_on_stream(*s, key, node_info).await,
+            ClientStream::Quic(s) => fetch_chunk_on_stream(*s, key, node_info).await,
+        }
+    })
+    .await
+}
+
+/// Peer'a yapılan tek seferlik istek/yanıt alışverişi için üst sınır.
+///
+/// Ölmüş ya da yanıt vermeyen bir peer çağıranı süresiz bloklamamalı:
+/// parça toplama sırayla tüm peer'ları dener, bir tanesinde asılı kalmak
+/// dosyanın hiç geri gelmemesi demektir. Bu yol eskiden HTTP'ydi ve
+/// reqwest'in 5 sn'lik timeout'u vardı; wire protokolüne taşınırken o
+/// koruma düşmüştü.
+const PEER_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn with_peer_timeout<T, F>(peer: SocketAddr, what: &str, fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    match tokio::time::timeout(PEER_RPC_TIMEOUT, fut).await {
+        Ok(res) => res,
+        Err(_) => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "{what} zaman aşımı ({peer}, {} sn)",
+            PEER_RPC_TIMEOUT.as_secs()
+        )))),
     }
 }
 
@@ -785,8 +810,20 @@ where
     // Yanıtı bekle.
     match read_frame(&mut reader).await? {
         WireMessage::ChunkResponse {
-            error: None, data, ..
-        } => Ok(Some(data)),
+            key: got_key,
+            error: None,
+            data,
+        } => {
+            // İstenen parça mı geldi? Yanlış parçayı kabul etmek, RS decode'a
+            // sessizce yanlış veri beslemek demektir — dosya "kurtarıldı"
+            // görünür ama bozuk çıkar.
+            if got_key != key {
+                return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                    "yanlış parça geldi: istenen {key}, gelen {got_key}"
+                ))));
+            }
+            Ok(Some(data))
+        }
         // Peer'da parça yok — bu beklenen bir durum, hata değil.
         WireMessage::ChunkResponse { error: Some(_), .. } => Ok(None),
         other => Err(ZenithError::Network(NetworkError::Protocol(format!(
@@ -834,12 +871,15 @@ pub async fn forward_kv(
     node_info: NodeInfo,
     transport: &WireTransport,
 ) -> Result<Option<u64>> {
-    let stream = open_client_stream(peer, transport).await?;
-    match stream {
-        ClientStream::Plain(s) => forward_kv_on_stream(s, command, node_info).await,
-        ClientStream::Tls(s) => forward_kv_on_stream(*s, command, node_info).await,
-        ClientStream::Quic(s) => forward_kv_on_stream(*s, command, node_info).await,
-    }
+    with_peer_timeout(peer, "kv forward", async {
+        let stream = open_client_stream(peer, transport).await?;
+        match stream {
+            ClientStream::Plain(s) => forward_kv_on_stream(s, command, node_info).await,
+            ClientStream::Tls(s) => forward_kv_on_stream(*s, command, node_info).await,
+            ClientStream::Quic(s) => forward_kv_on_stream(*s, command, node_info).await,
+        }
+    })
+    .await
 }
 
 async fn forward_kv_on_stream<S>(

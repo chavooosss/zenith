@@ -253,6 +253,38 @@ async fn forward_kv_to_non_leader_returns_none() {
     assert!(server.await.unwrap().is_ok());
 }
 
+/// Bağlantıyı kabul edip hiç cevap vermeyen bir peer çağıranı sonsuza
+/// kadar bloklamamalı.
+///
+/// Bu yol eskiden HTTP'ydi ve reqwest'in 5 sn timeout'u vardı; wire
+/// protokolüne taşınırken o koruma düşmüştü. Ölü bir peer'da asılı kalmak
+/// dosyanın hiç geri gelmemesi demektir — parça toplama peer'ları sırayla
+/// deniyor.
+#[tokio::test]
+async fn fetch_chunk_times_out_on_silent_peer() {
+    // Kabul eden ama tek bayt bile yazmayan sahte peer.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _sink = tokio::spawn(async move {
+        let mut held = Vec::new();
+        // Bağlantıyı açık tut, cevap verme.
+        while let Ok((s, _)) = listener.accept().await {
+            held.push(s);
+        }
+    });
+
+    let client_info = node_info(free_addr(), "client");
+    let started = std::time::Instant::now();
+    let got = fetch_chunk(addr, ChunkKey::new(), client_info, &WireTransport::Plain).await;
+    let elapsed = started.elapsed();
+
+    assert!(got.is_err(), "sessiz peer hata vermeliydi: {got:?}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "çağrı zaman aşımına düşmeliydi, {elapsed:?} sürdü"
+    );
+}
+
 #[tokio::test]
 async fn chunk_push_roundtrip_message() {
     let key = ChunkKey::new();
