@@ -653,7 +653,6 @@ pub async fn kv_get(
 pub async fn kv_put(
     State(state): State<ApiState>,
     axum::extract::Path(key): axum::extract::Path<String>,
-    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
     let Some(store) = state.kv_store() else {
@@ -704,14 +703,19 @@ pub async fn kv_put(
             Json(serde_json::json!({"status": "ok", "key": key, "replicated": state.raft_handle().is_some()})).into_response()
         }
         Err(KvProposeError::NotLeader) => {
-            // Lider değiliz — istek zaten forward edilmediyse lidere forward et.
-            if !headers.contains_key(KV_FORWARD_GUARD) {
-                if let Some(resp) =
-                    forward_kv_to_peers(&state, reqwest::Method::PUT, &key, Some(body.to_vec()))
-                        .await
-                {
-                    return resp;
-                }
+            // Lider değiliz — komutu şifreli kanaldan lidere ilet.
+            //
+            // Döngü koruması artık gerekmiyor: forward'ı alan node komutu
+            // doğrudan raft'a propose eder, HTTP handler'ına geri girmez.
+            // Eskiden bu yol HTTP olduğu için guard header'ı şarttı.
+            if forward_kv_to_peers(&state, &cmd).await.is_some() {
+                return Json(serde_json::json!({
+                    "status": "ok",
+                    "key": key,
+                    "replicated": true,
+                    "forwarded": true
+                }))
+                .into_response();
             }
             not_leader_response(&state).await
         }
@@ -735,7 +739,6 @@ pub async fn kv_put(
 pub async fn kv_delete(
     State(state): State<ApiState>,
     axum::extract::Path(key): axum::extract::Path<String>,
-    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     let Some(store) = state.kv_store() else {
         return (
@@ -770,12 +773,13 @@ pub async fn kv_delete(
             Json(serde_json::json!({"status": "ok", "deleted": key})).into_response()
         }
         Err(KvProposeError::NotLeader) => {
-            if !headers.contains_key(KV_FORWARD_GUARD) {
-                if let Some(resp) =
-                    forward_kv_to_peers(&state, reqwest::Method::DELETE, &key, None).await
-                {
-                    return resp;
-                }
+            if forward_kv_to_peers(&state, &cmd).await.is_some() {
+                return Json(serde_json::json!({
+                    "status": "ok",
+                    "deleted": key,
+                    "forwarded": true
+                }))
+                .into_response();
             }
             not_leader_response(&state).await
         }
@@ -803,8 +807,9 @@ enum KvProposeError {
     Internal(String),
 }
 
-/// Forward döngüsü koruması: bu header'ı taşıyan istek tekrar forward edilmez.
-const KV_FORWARD_GUARD: &str = "x-zenith-kv-forwarded";
+// KV_FORWARD_GUARD kaldırıldı: forward artık HTTP değil, node-to-node wire
+// mesajı. Forward'ı alan node komutu doğrudan raft'a propose eder ve HTTP
+// handler'ına geri girmez, dolayısıyla döngü oluşamaz.
 
 /// Yazma isteği lidere ulaşmadığında doğru yönlendirmeyi veren yanıt.
 ///
@@ -846,48 +851,42 @@ async fn not_leader_response(state: &ApiState) -> Response {
     }
 }
 
-/// NotLeader durumunda KV komutunu peer'lara forward et — biri liderdir.
-/// Follower peer'lar 503 döner ve (guard header sayesinde) kendileri forward
-/// etmez; lider kabul eder. Başarılı olan ilk peer'ın cevabı aynen döndürülür.
-async fn forward_kv_to_peers(
-    state: &ApiState,
-    method: reqwest::Method,
-    key: &str,
-    body: Option<Vec<u8>>,
-) -> Option<axum::response::Response> {
+/// NotLeader durumunda KV komutunu peer'lara şifreli kanaldan forward eder.
+///
+/// Sırayla her peer denenir; lider olmayanlar "lider değil" der, lider komutu
+/// raft'a propose eder ve log index'ini döner.
+///
+/// Eskiden bu, peer'ların `/v1/kv/{key}` HTTP endpoint'ine giden bir
+/// broadcast'ti: her peer'a `operator` yetkili bir JWT açıkça gönderiliyordu
+/// ve yazılan değer de düz metin akıyordu. Artık parça aktarımıyla aynı
+/// node-to-node kanalı kullanılıyor; token hiç üretilmiyor.
+///
+/// Taşıma bağlı değilse forward yapılmaz — sessizce HTTP'ye düşmek yerine
+/// çağrı başarısız sayılır.
+async fn forward_kv_to_peers(state: &ApiState, cmd: &zenith_system::KvCommand) -> Option<u64> {
     let peers = state.peer_registry()?;
-    let secret = state.jwt_secret()?;
-    // EN AZ YETKİ: KV yazma/silme için `operator` yeterli. `admin` göndermek,
-    // yolda ele geçirilen ya da hatalı bir peer'a ulaşan token'a shutdown ve
-    // audit erişimi de verirdi. Bu çağrılar düz HTTP üzerinden ve registry'deki
-    // TÜM peer'lara gidiyor; yetkiyi dar tutmak tek gerçek koruma.
-    let tok = crate::auth::generate_token("internal", vec!["operator".into()], 60, &secret).ok()?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
+    let transport = state.wire_transport()?;
+    let command = cmd.encode();
+
     for peer in peers.list().await {
-        let url = format!(
-            "http://{}:{}/v1/kv/{}",
-            peer.addr.ip(),
-            peer.info.api_port,
-            key
-        );
-        let mut req = client
-            .request(method.clone(), &url)
-            .bearer_auth(&tok)
-            .header(KV_FORWARD_GUARD, "1");
-        if let Some(b) = &body {
-            req = req.body(b.clone());
-        }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                tracing::info!(key = %key, peer = %peer.addr.ip(), "kv komutu lidere forward edildi");
-                let bytes = resp.bytes().await.unwrap_or_default();
-                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-                return Some(Json(json).into_response());
+        match zenith_net::forward_kv(
+            peer.addr,
+            command.clone(),
+            state.node_info.clone(),
+            transport,
+        )
+        .await
+        {
+            Ok(Some(index)) => {
+                tracing::info!(peer = %peer.addr, index, "kv komutu lidere forward edildi");
+                return Some(index);
             }
-            _ => continue,
+            // Bu peer lider değil — sıradakine geç.
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::debug!(peer = %peer.addr, error = %e, "kv forward başarısız");
+                continue;
+            }
         }
     }
     None
@@ -903,14 +902,9 @@ async fn propose_kv_command(
     raft: &zenith_consensus::RaftHandle,
     cmd: &zenith_system::KvCommand,
 ) -> Result<u64, KvProposeError> {
-    // Önce KvCommand'i serialize et.
-    let payload = serde_json::to_vec(cmd)
-        .map_err(|e| KvProposeError::Internal(format!("kv serialize: {e}")))?;
-
-    // Wire format: tag (1 byte) + payload.
-    let mut wire = Vec::with_capacity(1 + payload.len());
-    wire.push(0x01u8); // KV komut tag'i
-    wire.extend_from_slice(&payload);
+    // Format zenith-system'de tek yerde tanımlı (KvCommand::encode) — apply
+    // tarafı aynı tanımın decode'unu kullanır, ikisi ayrışamaz.
+    let wire = cmd.encode();
 
     match tokio::time::timeout(std::time::Duration::from_secs(5), raft.propose(wire)).await {
         Ok(Ok(index)) => Ok(index),
@@ -1049,47 +1043,15 @@ pub async fn upload_file(
                     }
                     Err(KvProposeError::NotLeader) => {
                         tracing::warn!(path = %path, "bu node lider degil, peer'lara denenecek");
-                        if let (Some(peers), Some(secret)) =
-                            (state.peer_registry(), state.jwt_secret())
-                        {
-                            let peer_list = peers.list().await;
-                            for peer in &peer_list {
-                                let peer_ip = peer.addr.ip();
-                                let api_url = format!(
-                                    "http://{}:{}/v1/kv/{}",
-                                    peer_ip, peer.info.api_port, meta_key
-                                );
-                                use crate::auth::generate_token;
-                                // EN AZ YETKİ: metadata yazmak için operator yeter.
-                                let tok = match generate_token(
-                                    "internal",
-                                    vec!["operator".into()],
-                                    60,
-                                    &secret,
-                                ) {
-                                    Ok(t) => t,
-                                    Err(_) => continue,
-                                };
-                                // kv_put ham body'yi value olarak saklar — metadata
-                                // JSON'ını sarmalamadan gönder, yoksa çift sarılır ve
-                                // download `chunk_key`'i bulamaz.
-                                let client = reqwest::Client::builder()
-                                    .timeout(std::time::Duration::from_secs(3))
-                                    .build()
-                                    .unwrap_or_default();
-                                match client
-                                    .put(&api_url)
-                                    .bearer_auth(&tok)
-                                    .body(meta_json.clone())
-                                    .send()
-                                    .await
-                                {
-                                    Ok(resp) if resp.status().is_success() => {
-                                        tracing::info!(path = %path, peer = %peer_ip, "file metadata peer uzerinden KV'ye yazildi");
-                                        break;
-                                    }
-                                    _ => continue,
-                                }
+                        // Aynı forward yolu: burada eskiden forward_kv_to_peers'ın
+                        // satır içi bir kopyası vardı (kendi HTTP client'ı, kendi
+                        // token üretimi). İki kopya ayrı ayrı bakım gerektiriyordu.
+                        match forward_kv_to_peers(&state, &cmd).await {
+                            Some(idx) => {
+                                tracing::info!(path = %path, idx, "file metadata peer uzerinden KV'ye yazildi");
+                            }
+                            None => {
+                                tracing::warn!(path = %path, "hicbir peer lider degil — metadata yazilamadi");
                             }
                         }
                     }

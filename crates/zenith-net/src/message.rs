@@ -111,6 +111,29 @@ pub enum WireMessage {
         error: Option<String>,
     },
 
+    /// Follower, bir KV yazmasını lidere iletir.
+    ///
+    /// Yazmalar consensus'tan geçmek zorunda ama sadece lider propose
+    /// edebilir. İsteği lider olmayan bir node alırsa komutu peer'lara
+    /// iletir; lider kabul eder, diğerleri `NotLeader` döner.
+    ///
+    /// `command` opaque: `KvCommand::encode()` çıktısı. zenith-net'in KV
+    /// semantiğini bilmesine gerek yok — raft payload'ında olduğu gibi.
+    KvForward {
+        from: NodeId,
+        #[serde(with = "serde_bytes")]
+        command: Vec<u8>,
+    },
+
+    /// `KvForward`'a verilen yanıt.
+    ///
+    /// `error` Some ise komut uygulanmadı (çoğunlukla "bu node lider değil").
+    KvForwardResponse {
+        /// Raft log index'i — başarılıysa.
+        index: Option<u64>,
+        error: Option<String>,
+    },
+
     /// Raft consensus RPC — payload, serde_json ile encode edilmiş RaftMessage'dır.
     /// zenith-net zenith-consensus'a bağımlı olmamak için payload opaque tutulur.
     RaftConsensus {

@@ -18,22 +18,37 @@ pub enum KvCommand {
     Delete { key: String },
 }
 
+/// Raft log entry'sinde KV komutunu işaretleyen etiket baytı.
+///
+/// Log formatı `[tag][payload]`. Farklı komut tipleri aynı log'da
+/// yaşayabilsin diye tag var; bilinmeyen tag'ler apply sırasında yok sayılır.
+pub const RAFT_TAG_KV: u8 = 0x01;
+
 impl KvCommand {
-    /// Raft propose için serialize et.
+    /// Raft propose için serialize et — `[0x01][json]`.
+    ///
+    /// DİKKAT: Bu fonksiyon Raft log formatının TEK tanımıdır. Eskiden burada
+    /// `"kv:"` metin öneki kullanılıyordu ama üretimdeki propose/apply yolu
+    /// 0x01 bayt etiketini yazıyordu; yani bu fonksiyon gerçekte hiç
+    /// kullanılmıyor, sadece kendi testleri onu doğruluyordu. Biri KV yazması
+    /// göndermek için bunu çağırsaydı apply tarafı etiketi tanımaz, komutu
+    /// sessizce atardı — yazma kaybolurdu. Format tek yere alındı.
     pub fn encode(&self) -> Vec<u8> {
-        // Prefix: "kv:" ile başlar — diğer Raft komutlarından ayırt etmek için.
-        let mut buf = b"kv:".to_vec();
-        buf.extend(serde_json::to_vec(self).unwrap_or_default());
+        let payload = serde_json::to_vec(self).unwrap_or_default();
+        let mut buf = Vec::with_capacity(1 + payload.len());
+        buf.push(RAFT_TAG_KV);
+        buf.extend(payload);
         buf
     }
 
     /// Raft commit'ten gelen veriyi decode et.
+    ///
+    /// KV komutu değilse (başka tag ya da bozuk payload) `None`.
     pub fn decode(data: &[u8]) -> Option<Self> {
-        let prefix = b"kv:";
-        if data.len() <= prefix.len() || &data[..prefix.len()] != prefix {
-            return None;
+        match data.split_first() {
+            Some((&RAFT_TAG_KV, payload)) => serde_json::from_slice(payload).ok(),
+            _ => None,
         }
-        serde_json::from_slice(&data[prefix.len()..]).ok()
     }
 }
 
@@ -404,6 +419,45 @@ mod tests {
     async fn non_kv_data_returns_none() {
         assert!(KvCommand::decode(b"task:something").is_none());
         assert!(KvCommand::decode(b"").is_none());
+    }
+
+    /// Raft log formatını çiviye bağlar.
+    ///
+    /// Bu test, encode()'un ürettiği baytların apply tarafının beklediğiyle
+    /// aynı olduğunu garanti eder. Eskiden encode() "kv:" öneki yazıyordu ama
+    /// apply 0x01 bekliyordu; ikisi sessizce ayrışmıştı ve bu fonksiyonla
+    /// gönderilen bir yazma kaybolurdu. Etiket değişirse burası kırılsın.
+    #[tokio::test]
+    async fn encode_uses_raft_kv_tag() {
+        let cmd = KvCommand::Delete { key: "k".into() };
+        let encoded = cmd.encode();
+
+        assert_eq!(
+            encoded[0], RAFT_TAG_KV,
+            "raft log formatı [0x01][json] olmalı — apply tarafı bunu bekliyor"
+        );
+        assert_eq!(encoded[0], 0x01, "etiket baytı 0x01 olarak sabittir");
+
+        // Apply tarafının yaptığı ayrıştırmanın aynısı.
+        let (tag, payload) = encoded.split_first().unwrap();
+        assert_eq!(*tag, 0x01);
+        assert!(serde_json::from_slice::<KvCommand>(payload).is_ok());
+    }
+
+    /// Başka bir tag taşıyan entry KV olarak yorumlanmamalı.
+    #[tokio::test]
+    async fn other_tag_is_not_decoded_as_kv() {
+        let cmd = KvCommand::Put {
+            key: "k".into(),
+            value: b"v".to_vec(),
+        };
+        let mut foreign = cmd.encode();
+        foreign[0] = 0x02; // başka bir komut tipi
+
+        assert!(
+            KvCommand::decode(&foreign).is_none(),
+            "yabancı tag KV komutu sayılmamalı"
+        );
     }
 
     #[tokio::test]

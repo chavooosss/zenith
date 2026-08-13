@@ -83,9 +83,59 @@ function Resolve-Binary {
     }
     $rel = Join-Path $RepoRoot "target\release\zenith-node.exe"
     $dbg = Join-Path $RepoRoot "target\debug\zenith-node.exe"
-    if (Test-Path $rel) { return $rel }
-    if (Test-Path $dbg) { return $dbg }
-    Fail "zenith-node bulunamadi. Once derleyin: cargo build --release -p zenith-node"
+    $bin = ""
+    if (Test-Path $rel) { $bin = $rel }
+    elseif (Test-Path $dbg) { $bin = $dbg }
+    else { Fail "zenith-node bulunamadi. Once derleyin: cargo build --release -p zenith-node" }
+
+    Assert-BinaryFresh $bin
+    return $bin
+}
+
+# Binary kaynak koddan eskiyse gosteri yaniltici olur: degisiklik test
+# edilmemis oldugu halde YESIL yanar. Bu betik derleme YAPMAZ (yavas ve
+# beklenmedik olur) ama bayat binary'yle sessizce devam da ETMEZ.
+function Assert-BinaryFresh($bin) {
+    $binTime = (Get-Item $bin).LastWriteTime
+
+    # Sadece binary'ye giren kaynaklar: crates/*/src altindaki .rs ve
+    # Cargo.toml. tests/ ve benches/ HARIC - onlari degistirmek node
+    # binary'sini degistirmez, sayarsak yanlis alarm verir ve uyari
+    # ciddiye alinmaz hale gelir.
+    $newest = $null
+    $cratesDir = Join-Path $RepoRoot "crates"
+    if (Test-Path $cratesDir) {
+        foreach ($crate in Get-ChildItem -Path $cratesDir -Directory) {
+            $candidates = @()
+            $srcDir = Join-Path $crate.FullName "src"
+            if (Test-Path $srcDir) {
+                $candidates += Get-ChildItem -Path $srcDir -Recurse -File -Filter "*.rs" -ErrorAction SilentlyContinue
+            }
+            $manifest = Join-Path $crate.FullName "Cargo.toml"
+            if (Test-Path $manifest) { $candidates += Get-Item $manifest }
+
+            foreach ($f in $candidates) {
+                if ($null -eq $newest -or $f.LastWriteTime -gt $newest.LastWriteTime) { $newest = $f }
+            }
+        }
+    }
+    $rootManifest = Join-Path $RepoRoot "Cargo.toml"
+    if (Test-Path $rootManifest) {
+        $f = Get-Item $rootManifest
+        if ($null -eq $newest -or $f.LastWriteTime -gt $newest.LastWriteTime) { $newest = $f }
+    }
+
+    if ($null -ne $newest -and $newest.LastWriteTime -gt $binTime) {
+        Write-Host ""
+        Write-Host "  BASARISIZ: binary kaynak koddan eski - gosteri yaniltici olurdu." -ForegroundColor Red
+        Write-Host "    binary : $($binTime.ToString('yyyy-MM-dd HH:mm:ss'))  $bin" -ForegroundColor Yellow
+        Write-Host "    kaynak : $($newest.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))  $($newest.FullName)" -ForegroundColor Yellow
+        Write-Host ""
+        Write-Host "  Once derleyin:" -ForegroundColor Yellow
+        Write-Host "    cargo build --release -p zenith-node" -ForegroundColor Yellow
+        Write-Host ""
+        exit 1
+    }
 }
 
 Write-Host ""
@@ -260,7 +310,13 @@ mode = "disabled"
         if ($h -eq $origHash) {
             Write-Ok "node${i}: dosya bit-perfect indirildi (SHA-256 birebir)"
         } else {
-            Write-Host "      node${i}: HASH UYUSMUYOR" -ForegroundColor Red
+            # Buraya dusuluyorsa indirme BASARILI oldu ama veri bozuk - bu iki
+            # ayri ariza; mesaj hangisi oldugunu net soylemeli.
+            $size = (Get-Item $out).Length
+            Write-Host "      node${i}: VERI BOZUK - indirme basarili ama hash farkli" -ForegroundColor Red
+            Write-Host "         beklenen: $origHash" -ForegroundColor Red
+            Write-Host "         gelen   : $h" -ForegroundColor Red
+            Write-Host "         boyut   : $size bayt" -ForegroundColor Red
             $failed = $true
         }
     }

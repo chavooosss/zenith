@@ -50,6 +50,29 @@ if [ -z "$BIN" ]; then
     BIN="$DBG"
 fi
 
+# En yenisini seçmek yetmez: iki binary de kaynaktan eski olabilir. O durumda
+# gösteri, test edilmemiş bir değişiklikle YEŞİL yanar — yanıltıcı sonuç.
+# Sadece binary'ye giren kaynaklar: crates/*/src altındaki .rs ve Cargo.toml.
+# tests/ ve benches/ hariç — onları değiştirmek node binary'sini değiştirmez,
+# sayarsak yanlış alarm verir ve uyarı ciddiye alınmaz hale gelir.
+NEWEST_SRC=$(find "$ROOT/crates" -type d \( -name tests -o -name benches \) -prune -o \
+                  -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$BIN" -print -quit \
+                  2>/dev/null || true)
+if [ -z "$NEWEST_SRC" ] && [ "$ROOT/Cargo.toml" -nt "$BIN" ]; then
+    NEWEST_SRC="$ROOT/Cargo.toml"
+fi
+if [ -n "$NEWEST_SRC" ]; then
+    echo ""
+    echo "BAŞARISIZ: binary kaynak koddan eski — gösteri yanıltıcı olurdu."
+    echo "  binary : $BIN"
+    echo "  kaynak : $NEWEST_SRC (daha yeni)"
+    echo ""
+    echo "Önce derleyin:"
+    echo "  cargo build --release -p zenith-node"
+    echo ""
+    exit 1
+fi
+
 echo -e "${BOLD}"
 echo "═══════════════════════════════════════════════════════════"
 echo "  Zenith Killer Demo (transport: $TRANSPORT)"
@@ -163,13 +186,32 @@ ok "öldürülen node'un tuttuğu $LOST shard yok oldu — cluster genelinde $AL
 step "5/5 — Dosya kalan node'lardan indiriliyor (6 shard'la RS decode)"
 FAIL=0
 for i in $SURV; do
-    H=$(curl -s -m 60 -H "Authorization: Bearer $TOKEN" \
+    OUT="$WORK/indirilen-node$i.bin"
+    # -f YOK ama HTTP kodunu ayrıca alıyoruz: curl'ü çıplak bırakırsak sunucu
+    # 404 + JSON hata gövdesi döndüğünde o gövdenin hash'i alınır ve sonuç
+    # "hash uyuşmuyor" diye görünür. Bu iki bambaşka arızayı (indirme
+    # başarısız / veri bozuk) aynı mesaja indirger ve teşhisi yanıltır.
+    CODE=$(curl -s -m 60 -o "$OUT" -w '%{http_code}' \
+        -H "Authorization: Bearer $TOKEN" \
         "http://127.0.0.1:$((API_BASE + i - 1))/v1/files/anilar.bin/download" \
-        | sha256sum | awk '{print $1}')
+        || echo "000")
+
+    if [ "$CODE" != "200" ]; then
+        echo -e "  ${RED}✗ node$i: indirme başarısız (HTTP $CODE)${NC}"
+        echo "      sunucu yanıtı: $(head -c 200 "$OUT" 2>/dev/null)"
+        FAIL=1
+        continue
+    fi
+
+    H=$(sha256sum "$OUT" | awk '{print $1}')
     if [ "$H" = "$ORIG" ]; then
         ok "node$i: dosya bit-perfect indirildi (SHA-256 birebir)"
     else
-        echo -e "  ${RED}✗ node$i: hash uyuşmuyor${NC}"; FAIL=1
+        echo -e "  ${RED}✗ node$i: VERİ BOZUK — indirme başarılı ama hash farklı${NC}"
+        echo "      beklenen: $ORIG"
+        echo "      gelen   : $H"
+        echo "      boyut   : $(wc -c < "$OUT") bayt"
+        FAIL=1
     fi
 done
 [ "$FAIL" -eq 0 ] || die "demo başarısız"

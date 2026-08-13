@@ -48,6 +48,14 @@ impl RaftMessageHandler {
     pub fn into_arc(self) -> Arc<Self> {
         Arc::new(self)
     }
+
+    /// Raft handle'ı — peer'dan gelen KV forward'ını propose etmek için.
+    ///
+    /// `handle` adı `MessageHandler::handle` ile çakıştığı için `raft_handle`.
+    #[must_use]
+    pub fn raft_handle(&self) -> &RaftHandle {
+        &self.raft
+    }
 }
 
 #[async_trait]

@@ -176,6 +176,37 @@ impl MessageHandler for ComposedKeyHandler {
         }
     }
 
+    /// Peer'ın ilettiği KV yazmasını raft'a propose eder.
+    ///
+    /// Bu node lider değilse `Ok(None)` — çağıran sıradaki peer'ı dener.
+    ///
+    /// Komut önce çözülerek doğrulanır. Taşıma katmanı payload'ı opaque
+    /// gördüğü için bu tek kontrol noktası: doğrulamadan propose etseydik
+    /// bir peer raft log'una istediği baytı yazdırabilirdi.
+    async fn forward_kv(&self, command: Vec<u8>) -> zenith_core::Result<Option<u64>> {
+        if zenith_system::KvCommand::decode(&command).is_none() {
+            return Err(zenith_core::ZenithError::Network(
+                zenith_core::NetworkError::Protocol("geçersiz kv komutu — propose edilmedi".into()),
+            ));
+        }
+
+        let propose = self.raft.raft_handle().propose(command);
+        match tokio::time::timeout(std::time::Duration::from_secs(5), propose).await {
+            Ok(Ok(index)) => {
+                tracing::info!(index, "peer'dan gelen kv yazması raft'a propose edildi");
+                Ok(Some(index))
+            }
+            // Lider değiliz — beklenen durum.
+            Ok(Err(zenith_consensus::ConsensusError::NotLeader { .. })) => Ok(None),
+            Ok(Err(e)) => Err(zenith_core::ZenithError::Internal(format!(
+                "kv forward propose: {e}"
+            ))),
+            Err(_elapsed) => Err(zenith_core::ZenithError::Internal(
+                "kv forward propose zaman aşımı".into(),
+            )),
+        }
+    }
+
     async fn handle(&self, peer: SocketAddr, message: WireMessage) -> zenith_core::Result<()> {
         // Mesaj alan peer'ın heartbeat'ini yenile — stale timeout'u sıfırla.
         let sender = match &message {

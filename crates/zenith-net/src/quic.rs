@@ -318,6 +318,69 @@ mod tests {
         );
     }
 
+    /// KV forward da şifreli kanaldan gitmeli.
+    ///
+    /// Parça okumada olduğu gibi: Plain taşımayla yapılan test bunun QUIC
+    /// üzerinde çalıştığını göstermez.
+    #[tokio::test]
+    async fn forward_kv_over_quic_mtls() {
+        use crate::transport::{forward_kv, MessageHandler, WireTransport};
+
+        /// Lider taklidi: gelen komutu kabul eder ve sabit bir index döner.
+        #[derive(Debug)]
+        struct FakeLeader {
+            seen: std::sync::Arc<tokio::sync::Mutex<Vec<Vec<u8>>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl MessageHandler for FakeLeader {
+            async fn handle(
+                &self,
+                _peer: SocketAddr,
+                _message: WireMessage,
+            ) -> zenith_core::Result<()> {
+                Ok(())
+            }
+
+            async fn forward_kv(&self, command: Vec<u8>) -> zenith_core::Result<Option<u64>> {
+                self.seen.lock().await.push(command);
+                Ok(Some(42))
+            }
+        }
+
+        let tls = dev_tls();
+        let secret = "kv-forward-grid-secret-32-karakterden-uzun";
+        let command = b"\x01{\"Put\":{\"key\":\"k\",\"value\":[1,2,3]}}".to_vec();
+
+        let seen = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let endpoint =
+            make_server_endpoint("127.0.0.1:0".parse().unwrap(), &tls, Some(secret)).unwrap();
+        let server_addr = endpoint.local_addr().unwrap();
+
+        let (_tx, rx) = watch::channel(false);
+        let handler: Arc<dyn MessageHandler> = Arc::new(FakeLeader {
+            seen: std::sync::Arc::clone(&seen),
+        });
+        tokio::spawn(serve_quic(endpoint, test_info("kv-srv"), handler, rx));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let transport = WireTransport::quic(&tls, Some(secret)).unwrap();
+        let got = forward_kv(
+            server_addr,
+            command.clone(),
+            test_info("kv-cli"),
+            &transport,
+        )
+        .await;
+
+        assert_eq!(got.unwrap(), Some(42), "lider index dönmeli");
+        assert_eq!(
+            seen.lock().await.as_slice(),
+            &[command],
+            "komut baytları bozulmadan iletilmeli"
+        );
+    }
+
     #[tokio::test]
     async fn quic_handshake_and_ping_pong() {
         let tls = dev_tls();

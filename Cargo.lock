@@ -4234,7 +4234,6 @@ dependencies = [
  "axum 0.8.9",
  "bytes",
  "jsonwebtoken",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
