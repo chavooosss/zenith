@@ -93,6 +93,11 @@ impl NodeOrchestrator {
         )
         .await?;
 
+        // Depolama metrikleri yalnızca yazma/silmede güncelleniyor; açılışta
+        // diskteki gerçek durumdan kurulmazsa yeniden başlatılan node
+        // "0 parça, 0 bayt" bildirir ve panelde boş görünür.
+        storage.refresh_metrics().await;
+
         let security = try_build(self.ctx.config().tls.clone())?.map(Arc::new);
         let tls_active = security.is_some();
         if let Some(ctx) = &security {

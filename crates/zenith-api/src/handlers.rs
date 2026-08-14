@@ -441,6 +441,45 @@ pub async fn dashboard() -> impl IntoResponse {
     axum::response::Html(include_str!("dashboard.html"))
 }
 
+/// `GET /dashboard/session` — panel için oturum token'ı.
+///
+/// Panel node'un KENDİSİ tarafından sunuluyor; kullanıcının kendi
+/// makinesindeki paneli açıp elle JWT yapıştırması gereksiz bir engel.
+/// Bu uç, token'ı otomatik verir.
+///
+/// GÜVENLİK: yalnızca LOOPBACK'ten gelen isteğe cevap verilir. Aksi hâlde
+/// porta erişen herkes tam yetkili olurdu — daha önce ağ geçidinde
+/// kapatılan açığın aynısı. Uzaktan bağlanan panel token'ı elle ister.
+pub async fn dashboard_session(
+    State(state): State<ApiState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "oturum token'ı yalnızca yerel bağlantıya verilir",
+                "hint": "uzaktan bağlanırken panelden token girin"
+            })),
+        )
+            .into_response();
+    }
+
+    let Some(secret) = state.jwt_secret() else {
+        // Auth kapalıysa token da gerekmiyor.
+        return Json(serde_json::json!({"token": "", "auth_disabled": true})).into_response();
+    };
+
+    match crate::auth::generate_token("dashboard", vec!["admin".into()], 43_200, &secret) {
+        Ok(token) => Json(serde_json::json!({"token": token})).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("token üretilemedi: {e}")})),
+        )
+            .into_response(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Functions handler
 // ---------------------------------------------------------------------------
@@ -1946,7 +1985,9 @@ pub fn router(state: ApiState) -> Router {
     let public = Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics))
-        .route("/dashboard", get(dashboard));
+        .route("/dashboard", get(dashboard))
+        // Yalnızca loopback'e token verir; kendi içinde kontrol eder.
+        .route("/dashboard/session", get(dashboard_session));
 
     // Protected: JWT gerekli + rate limited.
     let protected = Router::new()

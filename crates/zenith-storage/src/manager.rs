@@ -87,6 +87,16 @@ impl ChunkManager {
         })
     }
 
+    /// Depolama metriklerini diskteki gerçek durumdan yeniden kurar.
+    ///
+    /// AÇILIŞTA ÇAĞRILMALI. Metrikler yalnızca yazma/silme anında
+    /// güncelleniyordu; yeniden başlatılan bir node, diskinde parçalar
+    /// dururken "0 parça, 0 bayt" bildiriyordu. Panel de o node'u boş
+    /// gösteriyordu.
+    pub async fn refresh_metrics(&self) {
+        self.refresh_storage_metrics().await;
+    }
+
     async fn refresh_storage_metrics(&self) {
         let Some(metrics) = &self.metrics else {
             return;

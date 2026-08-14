@@ -60,10 +60,15 @@ impl ApiServer {
                 info!(%addr, "control-plane api shutting down");
             };
 
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal)
-                .await
-                .map_err(|e| ZenithError::Internal(format!("api server error: {e}")))?;
+            // ConnectInfo: dashboard oturum token'ı yalnızca loopback'ten
+            // gelen isteğe verilir, bunun için istemci adresi gerekiyor.
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown_signal)
+            .await
+            .map_err(|e| ZenithError::Internal(format!("api server error: {e}")))?;
             Ok(())
         })
     }
