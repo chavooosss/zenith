@@ -280,7 +280,18 @@ pub fn build_quic_client_config(
 }
 
 /// İstemci-node HTTP API'sinin duyurduğu ALPN protokolleri.
-const API_ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
+///
+/// **Yalnızca HTTP/1.1 — buraya `h2` EKLEMEYİN.** Sunucu axum'un varsayılan
+/// özellikleriyle derleniyor ve orada `http2` kapalı. ALPN'de `h2` duyurmak
+/// sunucunun konuşamadığı bir protokolü vaat etmek olur: tarayıcı HTTP/2'yi
+/// seçer, el sıkışma tamamlanır, sonra bağlantı sessizce kopar
+/// (Chrome'da `ERR_CONNECTION_ABORTED`).
+///
+/// Bu hata bir kez yaşandı ve `curl` ile yakalanamadı — Windows'un curl'ü
+/// HTTP/2 desteklemediği için ALPN'de hiç `h2` istemiyor, sorunu yalnızca
+/// gerçek tarayıcı gösterdi. HTTP/2 istenirse önce zenith-api'nin axum
+/// bağımlılığına `http2` özelliği eklenmeli.
+const API_ALPN: [&[u8]; 1] = [b"http/1.1"];
 
 /// Bu makineye ulaşmak için kullanılabilecek isim ve adreslerin listesi.
 ///
@@ -365,4 +376,31 @@ pub fn server_name(config: &TlsConfig) -> Result<ServerName<'static>> {
             "invalid server name: {e}"
         )))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_alpn_never_promises_http2() {
+        // Sunucu axum'un varsayilan ozellikleriyle derleniyor, orada http2
+        // kapali. ALPN'de `h2` duyurmak konusamadigimiz bir protokolu vaat
+        // etmek olur: tarayici onu secer, el sikisma biter, baglanti hemen
+        // kopar. Bu yasandi ve curl ile yakalanamadi.
+        let cfg = build_api_server_config("test-secret", "zenith.local").unwrap();
+        assert_eq!(
+            cfg.alpn_protocols,
+            vec![b"http/1.1".to_vec()],
+            "API ALPN'i yalnizca HTTP/1.1 duyurmali"
+        );
+    }
+
+    #[test]
+    fn api_san_names_include_loopback_and_given_name() {
+        let names = api_san_names("zenith.local");
+        assert!(names.contains(&"zenith.local".to_string()));
+        assert!(names.contains(&"localhost".to_string()));
+        assert!(names.contains(&"127.0.0.1".to_string()));
+    }
 }
