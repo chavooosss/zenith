@@ -29,10 +29,10 @@ pub const SNAPSHOT_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Bir durum fotoğrafının toplam azami boyutu (256 MiB).
 ///
-/// Fotoğraf artık parça parça aktarılıyor, dolayısıyla bu sınır çerçeve
-/// boyutuyla ilgili değil: alıcı taraf parçaları bellekte biriktirdiği için
-/// gerekli. Sınır olmasa bozuk ya da kötü niyetli bir lider follower'a
-/// sınırsız bellek ayırtabilirdi.
+/// Fotoğraf parça parça aktarılıyor ve alıcı taraf parçaları belleğe değil
+/// diske yazıyor, dolayısıyla bu sınır artık bellek için değil: bozuk ya da
+/// kötü niyetli bir liderin follower'ın diskini sınırsız doldurmasını
+/// engelliyor.
 pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
 /// Tek bir AppendEntries mesajındaki azami toplam komut baytı (4 MiB).

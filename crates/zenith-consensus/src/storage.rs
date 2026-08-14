@@ -124,6 +124,31 @@ pub trait RaftStorage: Send + Sync + 'static {
 
     /// Snapshot'tan önceki log entry'lerini sil (compaction).
     async fn compact_log(&mut self, through_index: u64) -> Result<()>;
+
+    // --- Gelen fotoğrafın parça parça yazılması -------------------------
+    //
+    // Follower parçaları bellekte biriktirmemeli: 256 MiB'a kadar izin
+    // verilen bir fotoğraf, aktarım boyunca (dakikalarca) bellekte dururdu.
+    // Aşağıdaki akış parçaları geldikçe kalıcı ortama yazar.
+    //
+    // Yazma `commit_snapshot_write` çağrılana kadar MEVCUT fotoğrafı
+    // değiştirmez: aktarım yarıda kesilirse node elindekiyle çalışmaya
+    // devam eder.
+
+    /// Yeni bir fotoğraf yazmaya başlar; yarım kalan önceki yazma atılır.
+    async fn begin_snapshot_write(&mut self) -> Result<()>;
+
+    /// Sıradaki parçayı ekler.
+    ///
+    /// `offset` o ana kadar yazılmış bayt sayısına eşit olmalıdır; değilse
+    /// hata döner (sessiz veri bozulmasını önler).
+    async fn append_snapshot_chunk(&mut self, offset: u64, chunk: &[u8]) -> Result<()>;
+
+    /// Yazılan fotoğrafı kalıcı hâle getirir (öncekinin yerine geçer).
+    async fn commit_snapshot_write(&mut self) -> Result<()>;
+
+    /// Yarım kalmış yazmayı atar. Hata durumunda sessizce geçilir.
+    async fn abort_snapshot_write(&mut self);
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +160,9 @@ pub trait RaftStorage: Send + Sync + 'static {
 pub struct MemoryStorage {
     state: PersistedRaftState,
     snapshot_data: Vec<u8>,
+    /// Süren fotoğraf yazması — commit edilene kadar `snapshot_data`'ya
+    /// dokunulmaz. `None` = süren yazma yok.
+    snapshot_staging: Option<Vec<u8>>,
 }
 
 impl MemoryStorage {
@@ -193,6 +221,39 @@ impl RaftStorage for MemoryStorage {
         self.state.log.retain(|e| e.index > through_index);
         Ok(())
     }
+
+    async fn begin_snapshot_write(&mut self) -> Result<()> {
+        self.snapshot_staging = Some(Vec::new());
+        Ok(())
+    }
+
+    async fn append_snapshot_chunk(&mut self, offset: u64, chunk: &[u8]) -> Result<()> {
+        let buf = self
+            .snapshot_staging
+            .as_mut()
+            .ok_or_else(|| ConsensusError::Storage("fotoğraf yazması başlatılmadı".into()))?;
+        if offset != buf.len() as u64 {
+            return Err(ConsensusError::Storage(format!(
+                "fotoğraf parçası sırasız: beklenen {}, gelen {offset}",
+                buf.len()
+            )));
+        }
+        buf.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    async fn commit_snapshot_write(&mut self) -> Result<()> {
+        let buf = self
+            .snapshot_staging
+            .take()
+            .ok_or_else(|| ConsensusError::Storage("fotoğraf yazması başlatılmadı".into()))?;
+        self.snapshot_data = buf;
+        Ok(())
+    }
+
+    async fn abort_snapshot_write(&mut self) {
+        self.snapshot_staging = None;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +295,16 @@ pub struct FileRaftStorage {
     log_path: PathBuf,
     /// Snapshot verisi dosyası.
     snapshot_path: PathBuf,
+    /// Aktarım hâlindeki fotoğrafın yazıldığı geçici dosya.
+    ///
+    /// Ayrı dosya olması şart: parçalar doğrudan `snapshot_path`'e
+    /// yazılsaydı yarıda kesilen bir aktarım, node'un elindeki geçerli
+    /// fotoğrafı bozuk bir yarımla değiştirirdi.
+    snapshot_staging_path: PathBuf,
+    /// Açık staging dosyası — `None` = süren yazma yok.
+    snapshot_staging: Option<fs::File>,
+    /// Staging dosyasına o ana kadar yazılmış bayt sayısı.
+    snapshot_staged_len: u64,
     /// Bellekteki kopya — her işlemde diskten okumamak için.
     hard_state: HardState,
     snapshot_meta: SnapshotMeta,
@@ -251,6 +322,15 @@ impl FileRaftStorage {
         let state_path = dir.join("raft-state.json");
         let log_path = dir.join("raft-log.jsonl");
         let snapshot_path = dir.join("raft-state.snapshot");
+        let snapshot_staging_path = dir.join("raft-state.snapshot.part");
+
+        // Önceki çalışmadan kalan yarım aktarım varsa temizle: yeni aktarım
+        // baştan başlayacak, eski parçalar yeni fotoğrafa karışmamalı.
+        if let Err(e) = fs::remove_file(&snapshot_staging_path).await {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                debug!(error = %e, "artık fotoğraf parçası silinemedi");
+            }
+        }
 
         let mut meta: PersistedMeta = if state_path.exists() {
             let bytes = fs::read(&state_path)
@@ -292,6 +372,9 @@ impl FileRaftStorage {
             state_path,
             log_path,
             snapshot_path,
+            snapshot_staging_path,
+            snapshot_staging: None,
+            snapshot_staged_len: 0,
             hard_state: meta.hard_state,
             snapshot_meta: meta.snapshot_meta,
             log,
@@ -537,6 +620,66 @@ impl RaftStorage for FileRaftStorage {
             return Ok(());
         }
         self.rewrite_log().await
+    }
+
+    async fn begin_snapshot_write(&mut self) -> Result<()> {
+        // Yarım kalan varsa üzerine yazılır (create + truncate).
+        let file = fs::File::create(&self.snapshot_staging_path)
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("fotoğraf staging açılamadı: {e}")))?;
+        self.snapshot_staging = Some(file);
+        self.snapshot_staged_len = 0;
+        Ok(())
+    }
+
+    async fn append_snapshot_chunk(&mut self, offset: u64, chunk: &[u8]) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        if offset != self.snapshot_staged_len {
+            return Err(ConsensusError::Storage(format!(
+                "fotoğraf parçası sırasız: beklenen {}, gelen {offset}",
+                self.snapshot_staged_len
+            )));
+        }
+        let file = self
+            .snapshot_staging
+            .as_mut()
+            .ok_or_else(|| ConsensusError::Storage("fotoğraf yazması başlatılmadı".into()))?;
+        file.write_all(chunk)
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("fotoğraf parçası yazılamadı: {e}")))?;
+        self.snapshot_staged_len += chunk.len() as u64;
+        Ok(())
+    }
+
+    async fn commit_snapshot_write(&mut self) -> Result<()> {
+        let file = self
+            .snapshot_staging
+            .take()
+            .ok_or_else(|| ConsensusError::Storage("fotoğraf yazması başlatılmadı".into()))?;
+
+        // Yer değiştirmeden ÖNCE fsync: aksi hâlde rename diske inip veri
+        // inmeyebilir ve çökme sonrası boş/yarım bir fotoğraf kalır.
+        file.sync_all()
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("fotoğraf fsync başarısız: {e}")))?;
+        drop(file);
+
+        fs::rename(&self.snapshot_staging_path, &self.snapshot_path)
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("fotoğraf yerine konamadı: {e}")))?;
+        self.snapshot_staged_len = 0;
+        Ok(())
+    }
+
+    async fn abort_snapshot_write(&mut self) {
+        self.snapshot_staging = None;
+        self.snapshot_staged_len = 0;
+        if let Err(e) = fs::remove_file(&self.snapshot_staging_path).await {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                debug!(error = %e, "yarım fotoğraf parçası silinemedi");
+            }
+        }
     }
 }
 
@@ -846,6 +989,97 @@ mod tests {
 
         // Tamamen sınır dışı: boş.
         assert!(s.load_snapshot_range(9000, 100).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn half_finished_transfer_does_not_touch_existing_snapshot() {
+        // En kritik güvence: aktarım yarıda kesilirse node elindeki geçerli
+        // fotoğrafla çalışmaya devam etmeli. Parçalar doğrudan asıl dosyaya
+        // yazılsaydı, yarım kalan bir aktarım onu bozuk bir yarımla
+        // değiştirirdi.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        s.save_snapshot_data(b"ESKI-GECERLI-FOTOGRAF")
+            .await
+            .unwrap();
+
+        s.begin_snapshot_write().await.unwrap();
+        s.append_snapshot_chunk(0, b"yarim-").await.unwrap();
+        s.append_snapshot_chunk(6, b"kalan").await.unwrap();
+
+        // Commit edilmedi: eski fotoğraf yerinde durmalı.
+        assert_eq!(
+            s.load_snapshot_data().await.unwrap(),
+            b"ESKI-GECERLI-FOTOGRAF"
+        );
+
+        s.abort_snapshot_write().await;
+        assert_eq!(
+            s.load_snapshot_data().await.unwrap(),
+            b"ESKI-GECERLI-FOTOGRAF",
+            "iptal sonrası da eski fotoğraf korunmalı"
+        );
+
+        // Şimdi tam bir aktarım: ancak commit'te yer değiştirmeli.
+        s.begin_snapshot_write().await.unwrap();
+        s.append_snapshot_chunk(0, b"YENI-").await.unwrap();
+        s.append_snapshot_chunk(5, b"FOTOGRAF").await.unwrap();
+        assert_eq!(
+            s.load_snapshot_data().await.unwrap(),
+            b"ESKI-GECERLI-FOTOGRAF",
+            "commit'ten önce değişmemeli"
+        );
+        s.commit_snapshot_write().await.unwrap();
+        assert_eq!(s.load_snapshot_data().await.unwrap(), b"YENI-FOTOGRAF");
+    }
+
+    #[tokio::test]
+    async fn out_of_order_chunk_is_refused_by_storage() {
+        // Sıra atlaması sessizce kabul edilirse dosyada delik kalır ve
+        // fotoğraf bozuk uygulanır.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        s.begin_snapshot_write().await.unwrap();
+        s.append_snapshot_chunk(0, b"bir").await.unwrap();
+
+        assert!(
+            s.append_snapshot_chunk(99, b"iki").await.is_err(),
+            "ileri atlayan parça reddedilmeli"
+        );
+        assert!(
+            s.append_snapshot_chunk(0, b"tekrar").await.is_err(),
+            "geriye giden parça reddedilmeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn writing_without_begin_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+        assert!(s.append_snapshot_chunk(0, b"x").await.is_err());
+        assert!(s.commit_snapshot_write().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn stale_staging_file_is_cleared_on_open() {
+        // Çökme sonrası kalan yarım parça dosyası yeni aktarıma karışmamalı.
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+            s.begin_snapshot_write().await.unwrap();
+            s.append_snapshot_chunk(0, b"cokme-aninda-yarim")
+                .await
+                .unwrap();
+            // commit yok — süreç öldü sayılıyor.
+        }
+
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+        s.begin_snapshot_write().await.unwrap();
+        s.append_snapshot_chunk(0, b"temiz").await.unwrap();
+        s.commit_snapshot_write().await.unwrap();
+        assert_eq!(s.load_snapshot_data().await.unwrap(), b"temiz");
     }
 
     #[tokio::test]
