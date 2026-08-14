@@ -23,7 +23,14 @@ Denetim sürüyor; tablo doldukça güncellenir.
 | 7 | Görevler çalışır ve uzak makineye gönderilir | ✅ doğrulandı |
 | 8 | Yük dengeleme ("en boş makinede çalışır") | ❌ **çalışmıyor** |
 | 9 | RAM kullanımı raporlanır | ❌ **boş geliyor** |
-| 10 | QUICKSTART adımları | ⏳ sırada |
+| 10 | `exec` varsayılan kapalı | ✅ doğrulandı |
+| 11 | Kimliksiz istek reddedilir | ✅ 401 |
+| 12 | KV 1 MB sınırı | ✅ 400 |
+| 13 | Pipeline 10 adım sınırı | ✅ 400 |
+| 14 | Audit logging | ✅ kayıt tutuyor |
+| 15 | RBAC — viewer kısıtlı | ✅ 403 (okur, yazamaz) |
+| 16 | RBAC — operator admin olamaz | ❌ **yetki yükseltme açığı** |
+| 17 | QUICKSTART adımları | ⏳ sırada |
 
 ---
 
@@ -210,6 +217,59 @@ geliyor. README "CPU, RAM ve depolamayı birleştirir" derken RAM tarafının
 Scheduler'a "bu makineye şu an kaç görev atadım" sayacı eklenmeli (in-flight
 task). Bu tek başına yığılmayı çözer ve bayat yük bilgisine bağımlılığı azaltır.
 Ayrıca `0.0%` raporlama incelenmeli — gerçek boşluk mu, ölçüm hatası mı.
+
+---
+
+## 10-16. Güvenlik ve sınırlar
+
+Tek düğümlü kurulumda ölçüldü.
+
+**Çalışanlar** ✅
+
+| iddia | sonuç |
+|---|---|
+| `exec` varsayılan kapalı (`ZENITH_ENABLE_EXEC=1` gerekir) | çıktı boş, çalışmadı |
+| Kimliksiz istek reddedilir | HTTP 401 |
+| KV değer sınırı 1 MB | 1 MB üzeri → HTTP 400 |
+| Pipeline en fazla 10 adım | 15 adım → HTTP 400 |
+| Audit logging | kayıt tutuyor |
+| RBAC — viewer okur, yazamaz | KV yazma, görev gönderme, token üretme → 403 |
+| RBAC — operator yazabilir | KV yazma başarılı |
+
+**Açık** ❌ — yetki yükseltme ([#19](https://github.com/chavooosss/zenith/issues/19))
+
+Operator rolündeki kullanıcı kendine **admin** scope'lu token üretebiliyor.
+Tek istekle operator → admin. RBAC'ın tamamı anlamsızlaşıyor.
+
+Kök sebep `handlers.rs:1760`:
+
+```rust
+// Güvenlik: admin scope'u olan token sadece admin üretebilir,
+// bu zaten RBAC middleware tarafından kontrol ediliyor.
+```
+
+Kontrol edilmiyor. RBAC katmanı POST isteklerini `Write` sayıyor, operator de
+`Write` yetkisine sahip. Handler çağıranın scope'una hiç bakmıyor. Güvenlik
+başka bir katmana devredilmiş, o katman bu özel durumu bilmiyor.
+
+---
+
+## Henüz test edilmeyenler
+
+Dürüstlük için: aşağıdaki iddialar bu denetimde **sınanmadı**. Çalışmadıkları
+anlamına gelmez — doğrulanmadıkları anlamına gelir.
+
+- QUIC taşıma (`transport = "quic"`) — yalnızca TCP ile test edildi
+- NAT traversal / STUN public adres keşfi
+- Phi accrual hata tespiti (uyarlanabilir, saniyeler içinde)
+- Öngörülü yerleşim (Holt smoothing, 5 dk ufuk, güven ≥ 0.3)
+- Python SDK (`sdk/python`)
+- Plugin sistemi (WASM yükleme/çalıştırma)
+- gRPC gateway
+- Kubernetes Helm chart
+- WASM sandbox sınırları (10 sn CPU, 64 MB) — birim testleri var, gerçek
+  yükle sınanmadı
+- Rate limiting'in gerçek sınırı (1000 burst) — 300 istek denendi, hepsi geçti
 
 ---
 
