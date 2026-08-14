@@ -20,7 +20,11 @@ services:
       - RUST_LOG=zenith_node=info,zenith_consensus=info,zenith_net=info
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      # https: node 0.0.0.0'a bagli, yani API'si TLS ile dinliyor.
+      # Sertifika grid secret'indan turetiliyor ve hicbir resmi otorite
+      # imzalamiyor -> healthcheck dogrulamayi atlar (amaci "ayakta mi",
+      # "sertifika gecerli mi" degil).
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://localhost:8080/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -46,7 +50,11 @@ services:
       - RUST_LOG=zenith_node=info,zenith_consensus=info,zenith_net=info
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      # https: node 0.0.0.0'a bagli, yani API'si TLS ile dinliyor.
+      # Sertifika grid secret'indan turetiliyor ve hicbir resmi otorite
+      # imzalamiyor -> healthcheck dogrulamayi atlar (amaci "ayakta mi",
+      # "sertifika gecerli mi" degil).
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://localhost:8080/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -75,7 +83,11 @@ services:
       - RUST_LOG=zenith_node=info,zenith_consensus=info,zenith_net=info
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      # https: node 0.0.0.0'a bagli, yani API'si TLS ile dinliyor.
+      # Sertifika grid secret'indan turetiliyor ve hicbir resmi otorite
+      # imzalamiyor -> healthcheck dogrulamayi atlar (amaci "ayakta mi",
+      # "sertifika gecerli mi" degil).
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://localhost:8080/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5

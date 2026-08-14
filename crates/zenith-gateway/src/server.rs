@@ -104,13 +104,26 @@ struct NodePool {
 
 impl NodePool {
     fn new(nodes: Vec<String>, jwt_secret: Option<String>, auth: GatewayAuth) -> Self {
+        // Node dış arayüze bağlıysa istemci API'si https konuşur ve
+        // sertifikasını grid secret'tan türetir. Gateway'in `jwt_secret`'i
+        // zaten o secret'tır, dolayısıyla aynı kökü türetip sunucuyu
+        // gerçekten doğrulayabiliriz. Node'lar düz http'deyse bu ayarın
+        // hiçbir etkisi olmaz.
+        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+        if let Some(secret) = jwt_secret.as_deref() {
+            match zenith_security::build_api_client_config(secret) {
+                Ok(tls) => builder = builder.use_preconfigured_tls((*tls).clone()),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "grid sertifika kökü türetilemedi — https node'lar doğrulanamayacak"
+                ),
+            }
+        }
+
         Self {
             nodes,
             counter: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .unwrap(),
+            client: builder.build().unwrap(),
             jwt_secret,
             token_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
             auth,

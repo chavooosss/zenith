@@ -279,6 +279,80 @@ pub fn build_quic_client_config(
     Ok(Arc::new(client))
 }
 
+/// İstemci-node HTTP API'sinin duyurduğu ALPN protokolleri.
+const API_ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
+
+/// Bu makineye ulaşmak için kullanılabilecek isim ve adreslerin listesi.
+///
+/// Sertifika SAN'ına hepsi girer: istemci node'a hangi adresle bağlanırsa
+/// bağlansın (`localhost`, LAN IP'si, grid adı) doğrulama isim
+/// uyuşmazlığına takılmasın. Arayüz adresleri okunamazsa sabit isimlerle
+/// devam edilir — sertifika üretimi bu yüzden başarısız olmamalı.
+#[must_use]
+pub fn api_san_names(server_name: &str) -> Vec<String> {
+    let mut names = vec![
+        server_name.to_string(),
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for iface in ifaces {
+            let ip = iface.ip().to_string();
+            if !names.contains(&ip) {
+                names.push(ip);
+            }
+        }
+    }
+    names
+}
+
+/// İstemci-node HTTP API'si (panel, CLI, curl) için rustls server config.
+///
+/// Peer transport'unun aksine burada **istemci sertifikası istenmez**:
+/// karşı taraf tarayıcı ya da `curl` olabilir, onlar grid sertifikası
+/// sunamaz. Kimlik doğrulama API'nin kendi JWT katmanında kalır; TLS'in
+/// buradaki işi operator token'ını ve dosya içeriğini ağda açıkta
+/// bırakmamak.
+///
+/// Sertifika `grid_secret`'tan türetilir, yani ayrıca dosya dağıtmak
+/// gerekmez: aynı secret'ı bilen istemci sunucuyu doğrulayabilir.
+pub fn build_api_server_config(grid_secret: &str, server_name: &str) -> Result<Arc<ServerConfig>> {
+    install_crypto_provider();
+
+    let ca = crate::grid_ca::GridCa::derive_api(grid_secret)?;
+    let (chain, key) = ca.issue_browser_cert(&api_san_names(server_name))?;
+
+    let mut server =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(map_tls_error)?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .map_err(map_tls_error)?;
+    server.alpn_protocols = API_ALPN.iter().map(|p| p.to_vec()).collect();
+
+    Ok(Arc::new(server))
+}
+
+/// İstemci-node API'sine bağlanan istemciler (CLI) için rustls client config.
+///
+/// Sunucuyu `grid_secret`'tan türetilen CA köküne karşı doğrular. İstemci
+/// sertifikası sunulmaz — sunucu da istemiyor.
+pub fn build_api_client_config(grid_secret: &str) -> Result<Arc<ClientConfig>> {
+    install_crypto_provider();
+
+    let ca = crate::grid_ca::GridCa::derive_api(grid_secret)?;
+    let client =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(map_tls_error)?
+            .with_root_certificates(ca.root_store()?)
+            .with_no_client_auth();
+
+    Ok(Arc::new(client))
+}
+
 /// Parses the configured server name for SNI.
 pub fn server_name(config: &TlsConfig) -> Result<ServerName<'static>> {
     if config.server_name.is_empty() {

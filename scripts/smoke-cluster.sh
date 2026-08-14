@@ -21,7 +21,7 @@ echo
 # --- 1. Health ---
 echo "─── Health check ─────────────────────────────────"
 for port in 9081 9082 9083; do
-    s=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${port}/health" 2>/dev/null || echo "000")
+    s=$(curl -sk -o /dev/null -w "%{http_code}" "https://localhost:${port}/health" 2>/dev/null || echo "000")
     if [ "$s" = "200" ]; then ok "node:${port} /health"; else fail "node:${port} /health ($s)"; fi
 done
 echo
@@ -29,7 +29,7 @@ echo
 # --- 2. Metrics ---
 echo "─── Metrics ────────────────────────────────────────"
 for port in 9081 9082 9083; do
-    s=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${port}/metrics" 2>/dev/null || echo "000")
+    s=$(curl -sk -o /dev/null -w "%{http_code}" "https://localhost:${port}/metrics" 2>/dev/null || echo "000")
     if [ "$s" = "200" ]; then ok "node:${port} /metrics"; else fail "node:${port} /metrics ($s)"; fi
 done
 echo
@@ -52,21 +52,21 @@ echo
 # --- Curl helpers ---
 acurl() {
     if [ -n "$TOKEN" ]; then
-        curl -s -H "Authorization: Bearer $TOKEN" "$@"
+        curl -sk -H "Authorization: Bearer $TOKEN" "$@"
     else
-        curl -s "$@"
+        curl -sk "$@"
     fi
 }
 
 acurl_code() {
     if [ -n "$TOKEN" ]; then
-        curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $TOKEN" "$@"
+        curl -sk -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $TOKEN" "$@"
     else
-        curl -s -o /dev/null -w "%{http_code}" "$@"
+        curl -sk -o /dev/null -w "%{http_code}" "$@"
     fi
 }
 
-NODE1="http://localhost:9081"
+NODE1="https://localhost:9081"
 
 # --- 4. Functions ---
 echo "─── Functions ──────────────────────────────────────"

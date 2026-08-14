@@ -8,7 +8,7 @@ use tracing::info;
 use zenith_infra::bootstrap;
 
 use crate::context::NodeContext;
-use crate::orchestrator::NodeOrchestrator;
+use crate::orchestrator::{decide_api_transport, NodeOrchestrator};
 
 use super::repl;
 
@@ -94,8 +94,12 @@ comm_port = 7000
 discovery_port = 5005
 
 # YEREL: yalnizca bu makineden erisilir.
-# Baska makinelerin katilmasini istiyorsaniz "0.0.0.0" yapin — ama o zaman
-# yonetim API'si yerel aginiza acilir; jwt_secret'i mutlaka koruyun.
+# Baska makinelerin katilmasini istiyorsaniz "0.0.0.0" yapin. O zaman
+# yonetim API'si otomatik olarak HTTPS'e gecer (panel adresi de
+# https:// olur) ve sertifikasini asagidaki jwt_secret'tan uretir:
+# secret'i bilmeyen ne baglanabilir ne de sunucuyu dogrulayabilir.
+# Tarayici sertifikayi taniyan bir otorite bulamayacagi icin bir kez
+# guvenlik uyarisi gosterir — beklenen durumdur.
 bind_addr = "127.0.0.1"
 
 # Kalici veri (parcalar, raft durumu, KV, dosya metadata).
@@ -117,13 +121,37 @@ mode = "disabled"
     Ok(true)
 }
 
+/// Panelin bu makineden açılabileceği adres.
+///
+/// İki incelik var:
+///
+/// - `bind_addr` `0.0.0.0` olabilir. Node her arayüzü dinler ama o adrese
+///   tarayıcıdan *bağlanılamaz*; yerel erişim için loopback göstermek gerekir.
+///   (Eskiden konsola olduğu gibi `http://0.0.0.0:9081` yazılıyordu.)
+/// - Node dış arayüze açıkken API TLS ile dinler, şema `https` olur.
+fn dashboard_url(config: &zenith_infra::NodeConfig) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let scheme = decide_api_transport(config.bind_addr, config.jwt_secret.is_some()).scheme();
+    let host = if config.bind_addr.is_unspecified() {
+        match config.bind_addr {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        }
+    } else {
+        config.bind_addr
+    };
+    // SocketAddr biçimlendirmesi IPv6'yı köşeli parantez içine alır.
+    let addr = SocketAddr::new(host, config.api_port);
+    format!("{scheme}://{addr}/dashboard")
+}
+
 /// Panelin adresini varsayılan tarayıcıda açar.
 ///
 /// API'nin dinlemeye başlamasını bekler (port açılana kadar), sonra açar.
 /// Beklemezsek tarayıcı "bağlanılamadı" sayfasına düşer.
-fn spawn_dashboard_opener(api_addr: std::net::SocketAddr) {
+fn spawn_dashboard_opener(api_addr: std::net::SocketAddr, url: String) {
     tokio::spawn(async move {
-        let url = format!("http://{api_addr}/dashboard");
         // En fazla ~20 sn bekle; node acilisi (bootstrap grace) surebilir.
         for _ in 0..100 {
             if tokio::net::TcpStream::connect(api_addr).await.is_ok() {
@@ -160,17 +188,26 @@ pub async fn run_start(config_path: &Path, repl: bool, open: bool) -> anyhow::Re
     persist_node_id(&mut config);
 
     let api_addr = config.api_addr();
+    let url = dashboard_url(&config);
+    let secure = url.starts_with("https://");
     println!();
     if created {
         println!("  Yapilandirma olusturuldu: {}", config_path.display());
     }
     println!("  Zenith calisiyor.");
-    println!("  Panel:  http://{api_addr}/dashboard");
+    println!("  Panel:  {url}");
+    if secure {
+        // Sertifika grid secret'indan uretiliyor, dolayisiyla hicbir
+        // resmi otorite imzalamiyor. Tarayici bunu "guvenli degil" diye
+        // gosterir; kullanici beklemiyorsa saldiri sanip vazgecebilir.
+        println!("          (Tarayici sertifika uyarisi gosterecek — beklenen durum,");
+        println!("           sertifika sizin jwt_secret'inizdan uretildi.)");
+    }
     println!("  Durdurmak icin: Ctrl+C");
     println!();
 
     if open {
-        spawn_dashboard_opener(api_addr);
+        spawn_dashboard_opener(api_addr, url);
     }
     let ctx = NodeContext::new(config);
     let orchestrator = NodeOrchestrator::new(Arc::clone(&ctx));

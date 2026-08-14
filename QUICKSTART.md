@@ -179,6 +179,18 @@ seed_peers = ["192.168.1.11:7000", "192.168.1.12:7000"]
 mode = "dev"
 ```
 
+> **`bind_addr = "0.0.0.0"` yaptığınız anda panel ve API `https`'e geçer.**
+> Tek makinede (`127.0.0.1`) düz HTTP kalır; dışarı açıldığında operator
+> token'ı ve dosya içeriği ağda açıkta gitmesin diye şifreleme zorunlu olur.
+> Sertifika `jwt_secret`'tan türetilir, ayrıca dosya dağıtmanız gerekmez:
+>
+> - **Panel:** `https://192.168.1.10:8080/dashboard` — tarayıcı bir kez
+>   "bağlantınız gizli değil" uyarısı gösterir. Sertifikayı tanıyan resmi bir
+>   otorite olmadığı için normaldir; *Gelişmiş → Devam et* deyin.
+> - **CLI:** `zenith --node https://192.168.1.10:8080 --grid-secret "<jwt_secret>" cluster`
+>   (secret'i verirseniz sunucu gerçekten doğrulanır; vermezseniz bağlanamazsınız.)
+> - **curl:** `curl -k https://...`
+
 **Makineler farklı ağlardaysa** (NAT arkası) şunu ekleyin:
 
 ```toml
@@ -220,7 +232,7 @@ sudo ufw allow 8080/tcp && sudo ufw allow 5005/udp
 Tüm node'ları başlattıktan sonra, herhangi birinde:
 
 ```bash
-curl -s http://127.0.0.1:8080/v1/cluster -H "Authorization: Bearer $TOKEN"
+curl -sk https://127.0.0.1:8080/v1/cluster -H "Authorization: Bearer $TOKEN"
 ```
 
 `alive_nodes` makine sayınıza eşit olmalı. Değilse → güvenlik duvarı ya da

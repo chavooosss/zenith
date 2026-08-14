@@ -18,7 +18,8 @@ pub use grid_ca::GridCa;
 pub use grid_key::{GridKey, GridKeyError, GridKeyStore, KeyDistributor};
 pub use identity::{load_certs, load_private_key};
 pub use tls::{
-    build_client_config, build_quic_client_config, build_quic_server_config, build_server_config,
+    api_san_names, build_api_client_config, build_api_server_config, build_client_config,
+    build_quic_client_config, build_quic_server_config, build_server_config,
     install_crypto_provider, server_name, QUIC_ALPN,
 };
 pub use traits::{RustlsAcceptor, RustlsConnector, SecureAcceptor, SecureConnector};

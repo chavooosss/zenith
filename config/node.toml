@@ -6,6 +6,13 @@ discovery_port = 5005
 # Dinlenecek adres. Varsayılan localhost — yalnızca bu makineden erişilir.
 # Başka makinelerin katılması için "0.0.0.0" yapın; o durumda AŞAĞIDAKİ
 # jwt_secret ZORUNLU hale gelir (node aksi hâlde başlamayı reddeder).
+#
+# "0.0.0.0" yapıldığında istemci API'si (panel, CLI, curl) otomatik olarak
+# HTTPS'e geçer — token'ın ve dosya içeriğinin ağda açıkta gitmemesi için.
+# Sertifika jwt_secret'tan türetilir; ayrıca dosya dağıtmanız gerekmez.
+#   * tarayıcı:  bir kez güvenlik uyarısı gösterir (beklenen)
+#   * CLI:       zenith --node https://... --grid-secret "<jwt_secret>"
+#   * curl:      curl -k https://...
 bind_addr = "127.0.0.1"
 
 # --- GRID ÜYELİĞİ ---------------------------------------------------------

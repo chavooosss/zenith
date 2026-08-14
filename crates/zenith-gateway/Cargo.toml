@@ -16,6 +16,7 @@ clap        = { version = "4", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 jsonwebtoken = "9"
 tokio-stream = "0.1"
+zenith-security = { version = "0.1.0", path = "../zenith-security" }
 
 [build-dependencies]
 tonic-build = "0.12"

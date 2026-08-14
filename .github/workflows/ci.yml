@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -116,9 +116,9 @@ jobs:
       - name: Build for Windows
         run: cargo build --release -p zenith-node -p zenith-cli
 
-      # Not: cargo test --workspace burada kaldırıldı — testler Linux Test
-      # job'ında koşuyor. Windows'ta sadece derlenebilirliği doğruluyoruz
-      # (cross-platform kanıtı). Bu, Windows job süresini yarıya indirir.
+      # Not: cargo test --workspace burada kaldÄ±rÄ±ldÄ± â€” testler Linux Test
+      # job'Ä±nda koÅŸuyor. Windows'ta sadece derlenebilirliÄŸi doÄŸruluyoruz
+      # (cross-platform kanÄ±tÄ±). Bu, Windows job sÃ¼resini yarÄ±ya indirir.
 
       - name: Verify binaries
         run: |
@@ -129,9 +129,9 @@ jobs:
     name: Killer Demo (E2E)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Projenin ana iddiası ("cihaz ölse bile dosya geri gelir") burada
-    # doğrulanıyor. Sadece main'e push'ta koşarsa, bozuk bir PR ancak
-    # merge edildikten SONRA yakalanır. Bu yüzden PR'larda da koşuyor.
+    # Projenin ana iddiasÄ± ("cihaz Ã¶lse bile dosya geri gelir") burada
+    # doÄŸrulanÄ±yor. Sadece main'e push'ta koÅŸarsa, bozuk bir PR ancak
+    # merge edildikten SONRA yakalanÄ±r. Bu yÃ¼zden PR'larda da koÅŸuyor.
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     steps:
       - uses: actions/checkout@v4
@@ -153,8 +153,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [test, clippy]
-    # Gerçek 3 düğümlü cluster testi; killer-demo ile aynı gerekçeyle
-    # PR'larda da koşuyor (develop push'larında değil — orada gereksiz).
+    # GerÃ§ek 3 dÃ¼ÄŸÃ¼mlÃ¼ cluster testi; killer-demo ile aynÄ± gerekÃ§eyle
+    # PR'larda da koÅŸuyor (develop push'larÄ±nda deÄŸil â€” orada gereksiz).
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     steps:
       - uses: actions/checkout@v4
@@ -167,15 +167,30 @@ jobs:
           docker compose up -d
           sleep 30
 
-      - name: Health check (public — no token needed)
+      # Node'lar 0.0.0.0'a bagli, yani istemci API'leri TLS ile dinliyor.
+      # Sertifika grid secret'indan turetildigi icin resmi bir otorite
+      # imzalamiyor -> curl'e -k veriyoruz. Burada test edilen sey TLS
+      # dogrulamasi degil, kumenin islevi; sertifika zincirinin kendisi
+      # zenith-security birim testlerinde dogrulaniyor.
+      - name: Health check (public â€” no token needed)
         run: |
-          curl -sf http://localhost:9081/health
-          curl -sf http://localhost:9082/health
-          curl -sf http://localhost:9083/health
+          curl -sfk https://localhost:9081/health
+          curl -sfk https://localhost:9082/health
+          curl -sfk https://localhost:9083/health
+
+      # TLS'in gercekten acik oldugunu kanitlar: duz http basarili olursa
+      # bir yerlerde sifresiz yola geri dusulmus demektir.
+      - name: Plain HTTP must be refused
+        run: |
+          if curl -sf --max-time 5 http://localhost:9081/health; then
+            echo "HATA: API duz HTTP'ye cevap verdi â€” TLS devrede degil"
+            exit 1
+          fi
+          echo "OK: duz HTTP reddedildi"
 
       - name: Extract JWT token from logs
         run: |
-          # ANSI renk kodlarını temizle, token=eyJ ile başlayan satırı al
+          # ANSI renk kodlarÄ±nÄ± temizle, token=eyJ ile baÅŸlayan satÄ±rÄ± al
           TOKEN=$(docker compose logs node1 2>&1 \
             | sed 's/\x1b\[[0-9;]*m//g' \
             | grep 'token=eyJ' \
@@ -194,8 +209,8 @@ jobs:
 
       - name: Cluster check (3 nodes alive)
         run: |
-          # Cluster response'unu debug için göster
-          RESPONSE=$(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9081/v1/cluster)
+          # Cluster response'unu debug iÃ§in gÃ¶ster
+          RESPONSE=$(curl -sk -H "Authorization: Bearer $TOKEN" https://localhost:9081/v1/cluster)
           echo "Cluster response: $RESPONSE"
 
           ALIVE=$(echo "$RESPONSE" | python3 -c "
@@ -213,13 +228,13 @@ jobs:
       - name: KV replication check
         run: |
           # Node 1'e yaz
-          PUT_RESP=$(curl -s -X PUT http://localhost:9081/v1/kv/ci-test \
+          PUT_RESP=$(curl -sk -X PUT https://localhost:9081/v1/kv/ci-test \
             -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"value": "ci-replication-ok"}')
           echo "PUT response: $PUT_RESP"
 
-          # Replication için bekle — CI ortamında daha yavaş
+          # Replication iÃ§in bekle â€” CI ortamÄ±nda daha yavaÅŸ
           sleep 15
 
           # Node 2 ve 3'ten oku (3 retry, 5'er saniye ara ile)
@@ -246,7 +261,7 @@ jobs:
           
       - name: Submit and verify task
         run: |
-          TASK_RESP=$(curl -s -X POST http://localhost:9081/v1/tasks \
+          TASK_RESP=$(curl -sk -X POST https://localhost:9081/v1/tasks \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $TOKEN" \
             -d '{"command": "ping ci"}')
@@ -264,7 +279,7 @@ jobs:
           sleep 3
 
           STATUS=$(curl -s -H "Authorization: Bearer $TOKEN" \
-            http://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
+            https://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
           import sys, json
           t = json.load(sys.stdin)
           s = list(t['status'].keys())[0] if isinstance(t['status'], dict) else t['status']

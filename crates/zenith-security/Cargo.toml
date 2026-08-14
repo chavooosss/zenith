@@ -16,6 +16,8 @@ rcgen = "0.13"
 thiserror.workspace = true
 getrandom = "0.2"
 ring = "0.17"
+if-addrs = "0.15.0"
+p256 = "0.14.0"
 
 [dev-dependencies]
 toml = "0.8"

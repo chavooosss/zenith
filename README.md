@@ -227,7 +227,7 @@ docker compose up --build
 
 ```bash
 # Health check (no auth needed)
-curl http://localhost:9081/health
+curl -k https://localhost:9081/health
 
 # Get JWT token from node logs
 TOKEN=$(docker compose logs node1 2>&1 \
@@ -238,32 +238,32 @@ TOKEN=$(docker compose logs node1 2>&1 \
   | tail -1)
 
 # Check cluster (3 nodes alive)
-curl -s http://localhost:9081/v1/cluster \
+curl -sk https://localhost:9081/v1/cluster \
   -H "Authorization: Bearer $TOKEN" | jq .alive_nodes
 
 # KV store — write to node 1, read from node 2
-curl -s -X PUT http://localhost:9081/v1/kv/hello \
+curl -sk -X PUT https://localhost:9081/v1/kv/hello \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value": "world"}'
 
-curl -s http://localhost:9082/v1/kv/hello \
+curl -sk https://localhost:9082/v1/kv/hello \
   -H "Authorization: Bearer $TOKEN" | jq .
 
 # Submit a task
-curl -s -X POST http://localhost:9081/v1/tasks \
+curl -sk -X POST https://localhost:9081/v1/tasks \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"command": "ping hello"}' | jq .
 
 # Pipeline
-curl -s -X POST http://localhost:9081/v1/pipelines \
+curl -sk -X POST https://localhost:9081/v1/pipelines \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"steps": ["echo hello world", "upcase", "sha256"]}' | jq .
 
 # Generate operator token
-curl -s -X POST http://localhost:9081/v1/auth/token \
+curl -sk -X POST https://localhost:9081/v1/auth/token \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"subject": "my-service", "scopes": ["operator"], "expires_in_secs": 3600}' | jq .
@@ -320,7 +320,7 @@ mode = "dev"
 
 ```bash
 ./target/release/zenith-gateway \
-  --nodes http://192.168.1.10:8080,http://192.168.1.11:8080 \
+  --nodes https://192.168.1.10:8080,https://192.168.1.11:8080 \
   --grpc-port 9090 \
   --jwt-secret "your-shared-secret-min-32-chars"   # or env ZENITH_JWT_SECRET
 
@@ -348,9 +348,9 @@ cargo fmt --all -- --check
 
 # Docker 3-node cluster smoke test
 docker compose up -d && sleep 30
-curl -sf http://localhost:9081/health
-curl -sf http://localhost:9082/health
-curl -sf http://localhost:9083/health
+curl -sfk https://localhost:9081/health
+curl -sfk https://localhost:9082/health
+curl -sfk https://localhost:9083/health
 ```
 
 ---

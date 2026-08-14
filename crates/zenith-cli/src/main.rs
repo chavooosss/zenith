@@ -12,6 +12,7 @@
 use clap::{Parser, Subcommand};
 use std::io::Read;
 use std::process;
+use std::sync::OnceLock;
 
 /// Zenith Grid OS — distributed computing CLI
 #[derive(Parser)]
@@ -24,6 +25,10 @@ struct Cli {
     /// JWT auth token (Bearer)
     #[arg(long, global = true, env = "ZENITH_TOKEN")]
     token: Option<String>,
+
+    /// Grid secret (node config'indeki jwt_secret) — https sunucusunu doğrulamak için
+    #[arg(long, global = true, env = "ZENITH_GRID_SECRET")]
+    grid_secret: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -86,6 +91,25 @@ fn main() {
     let node = cli.node.trim_end_matches('/');
     let token = cli.token.as_deref();
 
+    match build_agent(cli.grid_secret.as_deref()) {
+        Ok(agent) => {
+            let _ = AGENT.set(agent);
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+    }
+
+    // Grid sertifikasını hiçbir resmi otorite imzalamaz; secret olmadan
+    // doğrulama "UnknownIssuer" ile düşer ve bu mesaj nedenini söylemez.
+    if node.starts_with("https://") && cli.grid_secret.is_none() {
+        eprintln!(
+            "not: sunucu sertifikasi grid secret'inizdan uretilir. Dogrulama icin \
+             --grid-secret verin (ya da ZENITH_GRID_SECRET)."
+        );
+    }
+
     let result = match cli.command {
         Commands::Submit {
             command,
@@ -109,6 +133,39 @@ fn main() {
         eprintln!("error: {e}");
         process::exit(1);
     }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP istemcisi
+// ---------------------------------------------------------------------------
+
+/// Tüm isteklerin geçtiği istemci.
+///
+/// Global tutuluyor çünkü her komut fonksiyonuna ayrıca geçirmek imzaların
+/// tamamını değiştirmeyi gerektirirdi; CLI tek işlem, tek yapılandırma.
+static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn agent() -> &'static ureq::Agent {
+    AGENT.get().expect("agent main icinde kurulur")
+}
+
+/// Grid secret verilirse sunucuyu grid CA'sına karşı doğrulayan istemci kurar.
+///
+/// Node dış arayüze bağlıyken API'si https konuşur ve sertifikasını
+/// `jwt_secret`'tan türetir. Aynı secret'ı bilen istemci o sertifikayı
+/// doğrulayabilir; secret yoksa ureq'in kendi kök listesi kalır (düz http
+/// için zaten fark etmez).
+fn build_agent(grid_secret: Option<&str>) -> Result<ureq::Agent, String> {
+    let builder = ureq::AgentBuilder::new();
+    let builder = match grid_secret {
+        Some(secret) => {
+            let config = zenith_security::build_api_client_config(secret)
+                .map_err(|e| format!("grid sertifika koku turetilemedi: {e}"))?;
+            builder.tls_config(config)
+        }
+        None => builder,
+    };
+    Ok(builder.build())
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +417,8 @@ fn cmd_functions(node: &str, token: Option<&str>) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn cmd_metrics(node: &str) -> Result<(), String> {
-    let body = ureq::get(&format!("{node}/metrics"))
+    let body = agent()
+        .get(&format!("{node}/metrics"))
         .call()
         .map_err(|e| format!("request failed: {e}"))?
         .into_string()
@@ -422,8 +480,9 @@ fn cmd_upload(node: &str, file_path: &str, token: Option<&str>) -> Result<(), St
         .and_then(|n| n.to_str())
         .unwrap_or("unknown");
 
-    let mut req =
-        ureq::post(&format!("{node}/v1/chunks")).set("Content-Type", "application/octet-stream");
+    let mut req = agent()
+        .post(&format!("{node}/v1/chunks"))
+        .set("Content-Type", "application/octet-stream");
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
@@ -454,7 +513,7 @@ fn cmd_download(
     output: Option<&str>,
     token: Option<&str>,
 ) -> Result<(), String> {
-    let mut req = ureq::get(&format!("{node}/v1/chunks/{key}/data"));
+    let mut req = agent().get(&format!("{node}/v1/chunks/{key}/data"));
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
@@ -537,7 +596,7 @@ fn cmd_pipeline(node: &str, steps: &[String], token: Option<&str>) -> Result<(),
 // ---------------------------------------------------------------------------
 
 fn fetch_json<T: serde::de::DeserializeOwned>(url: &str, token: Option<&str>) -> Result<T, String> {
-    let mut req = ureq::get(url);
+    let mut req = agent().get(url);
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
@@ -552,7 +611,7 @@ fn post_json(
     body: &serde_json::Value,
     token: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    let mut req = ureq::post(url).set("Content-Type", "application/json");
+    let mut req = agent().post(url).set("Content-Type", "application/json");
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
