@@ -6,6 +6,10 @@
 **Öğrenci:** Veli Ercan
 **Tarih:** Ağustos 2026
 
+> **Poster:** Bu raporun poster hâli [`tubitak-2204a-poster.html`](tubitak-2204a-poster.html)
+> dosyasındadır. Tarayıcıda açılır, Ctrl+P ile 70×100 cm dikey poster olarak
+> yazdırılır. Rapordaki sayılar değişirse poster de güncellenmelidir.
+
 ---
 
 ## 1. Özet
