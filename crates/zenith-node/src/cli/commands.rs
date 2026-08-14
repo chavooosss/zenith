@@ -41,9 +41,137 @@ fn persist_node_id(config: &mut zenith_infra::NodeConfig) {
     }
 }
 
-pub async fn run_start(config_path: &Path, repl: bool) -> anyhow::Result<()> {
+/// Yapılandırma yoksa güvenli varsayılanlarla oluşturur.
+///
+/// Amaç: exe'ye çift tıklayan biri hiçbir dosya hazırlamadan çalışan bir
+/// node elde etsin. Dosya diske yazılır ki kullanıcı sonradan düzenleyebilsin
+/// (ve node kimliği ile secret kalıcı olsun).
+///
+/// `bind_addr` bilerek 127.0.0.1: ilk çalıştırma yönetim API'sini yerel ağa
+/// AÇMAMALI. Kümeyi büyütmek isteyen dosyadaki açıklamayı okuyup değiştirir.
+fn ensure_config(path: &Path) -> anyhow::Result<bool> {
+    if path.exists() {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("config dizini oluşturulamadı: {}", parent.display()))?;
+    }
+
+    // Makine adı varsa onu kullan — kümede node'ları ayırt etmeyi kolaylaştırır.
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+    let host = host.trim().to_lowercase();
+    let name = if host.is_empty() {
+        format!("zenith-{}", &zenith_core::NodeId::new().to_string()[..8])
+    } else {
+        host.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    };
+
+    // Auth varsayılan olarak AÇIK — secret üretiliyor.
+    let secret = format!(
+        "{}{}",
+        zenith_core::NodeId::new(),
+        zenith_core::NodeId::new()
+    )
+    .replace('-', "");
+
+    let body = format!(
+        r#"# Zenith node yapilandirmasi - ilk calistirmada otomatik olusturuldu.
+#
+# Bu dosyayi duzenleyip node'u yeniden baslatabilirsiniz.
+
+node_name = "{name}"
+
+# Yonetim API'si (panel bu portta): http://127.0.0.1:8080/dashboard
+api_port = 8080
+# Node'lar arasi trafik.
+comm_port = 7000
+# Ayni agdaki node'lari otomatik bulma.
+discovery_port = 5005
+
+# YEREL: yalnizca bu makineden erisilir.
+# Baska makinelerin katilmasini istiyorsaniz "0.0.0.0" yapin — ama o zaman
+# yonetim API'si yerel aginiza acilir; jwt_secret'i mutlaka koruyun.
+bind_addr = "127.0.0.1"
+
+# Kalici veri (parcalar, raft durumu, KV, dosya metadata).
+data_dir = "data"
+
+# API kimlik dogrulama anahtari. Ayni kumedeki TUM node'larda AYNI olmali.
+jwt_secret = "{secret}"
+
+# Baska node'lara baglanmak icin: seed_peers = ["192.168.1.50:7000"]
+seed_peers = []
+
+[tls]
+# Tek makinede gerek yok. Gercek aga acarken "dev" ya da "strict" yapin.
+mode = "disabled"
+"#
+    );
+
+    std::fs::write(path, body).with_context(|| format!("config yazilamadi: {}", path.display()))?;
+    Ok(true)
+}
+
+/// Panelin adresini varsayılan tarayıcıda açar.
+///
+/// API'nin dinlemeye başlamasını bekler (port açılana kadar), sonra açar.
+/// Beklemezsek tarayıcı "bağlanılamadı" sayfasına düşer.
+fn spawn_dashboard_opener(api_addr: std::net::SocketAddr) {
+    tokio::spawn(async move {
+        let url = format!("http://{api_addr}/dashboard");
+        // En fazla ~20 sn bekle; node acilisi (bootstrap grace) surebilir.
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(api_addr).await.is_ok() {
+                open_url(&url);
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        tracing::warn!(%url, "panel acilamadi — API zamaninda dinlemeye baslamadi");
+    });
+}
+
+fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+
+    match r {
+        Ok(_) => info!(%url, "panel tarayicida acildi"),
+        // Tarayici acilamamasi calismayi engellemez; adres yine de yazili.
+        Err(e) => tracing::warn!(error = %e, %url, "tarayici acilamadi — adresi elle acin"),
+    }
+}
+
+pub async fn run_start(config_path: &Path, repl: bool, open: bool) -> anyhow::Result<()> {
+    let created = ensure_config(config_path)?;
+
     let mut config = bootstrap(config_path).await?;
     persist_node_id(&mut config);
+
+    let api_addr = config.api_addr();
+    println!();
+    if created {
+        println!("  Yapilandirma olusturuldu: {}", config_path.display());
+    }
+    println!("  Zenith calisiyor.");
+    println!("  Panel:  http://{api_addr}/dashboard");
+    println!("  Durdurmak icin: Ctrl+C");
+    println!();
+
+    if open {
+        spawn_dashboard_opener(api_addr);
+    }
     let ctx = NodeContext::new(config);
     let orchestrator = NodeOrchestrator::new(Arc::clone(&ctx));
 

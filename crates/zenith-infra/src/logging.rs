@@ -10,6 +10,12 @@ pub struct LogConfig {
     pub filter: String,
     /// When true, emit JSON log lines instead of plain text.
     pub json: bool,
+    /// Ek olarak bu dosyaya da yaz (`ZENITH_LOG_FILE`).
+    ///
+    /// Masaüstünden çift tıklanarak açıldığında konsol penceresi
+    /// gizleniyor; log yalnızca ekrana giderse bir sorun çıktığında
+    /// kullanıcının elinde hiçbir iz kalmaz.
+    pub file: Option<std::path::PathBuf>,
 }
 
 impl Default for LogConfig {
@@ -17,6 +23,7 @@ impl Default for LogConfig {
         Self {
             filter: "info".into(),
             json: false,
+            file: None,
         }
     }
 }
@@ -32,6 +39,10 @@ impl LogConfig {
             json: std::env::var("ZENITH_LOG_JSON")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
+            file: std::env::var("ZENITH_LOG_FILE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
         }
     }
 }
@@ -45,16 +56,39 @@ pub fn init_logging(config: &LogConfig) -> Result<()> {
     let filter = EnvFilter::try_new(&config.filter)
         .map_err(|e| ZenithError::Config(format!("invalid log filter `{}`: {e}", config.filter)))?;
 
+    // İstenirse dosyaya da yaz. Dosya açılamazsa loglama TAMAMEN
+    // düşmemeli — ekrana yazmaya devam edilir, sebep de bildirilir.
+    let file_layer = match &config.file {
+        None => None,
+        Some(path) => match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            Ok(f) => Some(
+                fmt::layer()
+                    .with_target(true)
+                    .with_ansi(false) // dosyada renk kaçış dizileri okunmaz
+                    .with_writer(std::sync::Mutex::new(f)),
+            ),
+            Err(e) => {
+                eprintln!("uyari: log dosyasi acilamadi ({}): {e}", path.display());
+                None
+            }
+        },
+    };
+
+    // Dosya katmanı ekran katmanından ÖNCE ekleniyor: böylece iki dalda
+    // (json / düz metin) da aynı tipe sahip olur ve tek değişkende
+    // tutulabilir.
+    let base = tracing_subscriber::registry().with(filter).with(file_layer);
+
     if config.json {
-        tracing_subscriber::registry()
-            .with(filter)
-            .with(fmt::layer().json())
+        base.with(fmt::layer().json())
             .try_init()
             .map_err(|e| ZenithError::Config(format!("failed to init tracing: {e}")))?;
     } else {
-        tracing_subscriber::registry()
-            .with(filter)
-            .with(fmt::layer().with_target(true))
+        base.with(fmt::layer().with_target(true))
             .try_init()
             .map_err(|e| ZenithError::Config(format!("failed to init tracing: {e}")))?;
     }

@@ -6,6 +6,7 @@ pub mod anti_entropy;
 pub mod cli;
 pub mod cluster_watcher;
 pub mod consensus_transport;
+pub mod console;
 pub mod context;
 pub mod heartbeat_monitor;
 pub mod key_transport;
