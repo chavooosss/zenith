@@ -83,6 +83,33 @@ jobs:
           cp "target/${{ matrix.target }}/release/zenith${{ matrix.ext }}" "$DIR/"
           cp QUICKSTART.md LICENSE "$DIR/"
           cp config/node.toml "$DIR/node.toml.example"
+          # Arsivi acan kisi once bunu gorsun: tek adim var.
+          cat > "$DIR/BASLA.txt" <<'EOF'
+ZENITH - BASLARKEN / GETTING STARTED
+
+TR
+--
+1. zenith-node dosyasini calistirin (Windows'ta zenith-node.exe'ye cift tiklayin).
+2. Tarayici kendiliginden acilir: http://127.0.0.1:8080/dashboard
+
+Baska bir sey yapmaniza gerek yok. Yapilandirma dosyasi ve veri klasoru
+ilk calistirmada yaninda olusturulur; token otomatik verilir.
+
+Kumeyi buyutmek (baska makineleri katmak) icin config/node.toml dosyasini
+acin: bind_addr degerini "0.0.0.0" yapin ve ayni jwt_secret'i diger
+makinelerde de kullanin.
+
+EN
+--
+1. Run zenith-node (on Windows, double-click zenith-node.exe).
+2. Your browser opens at http://127.0.0.1:8080/dashboard
+
+Nothing else to set up. The config file and data folder are created next to
+the binary on first run, and the dashboard authenticates itself locally.
+
+To grow the cluster, edit config/node.toml: set bind_addr to "0.0.0.0" and
+use the same jwt_secret on every machine.
+EOF
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             7z a "$DIR.zip" "$DIR"
           else

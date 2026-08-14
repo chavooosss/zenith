@@ -27,26 +27,30 @@ harici servis yok.
 
 ---
 
-## 1. Tek node (2 dakika)
+## 1. Tek node (30 saniye)
 
-Boş bir klasör açın ve içine `node.toml` koyun:
-
-```toml
-node_name = "deneme"
-api_port = 8080
-comm_port = 7000
-discovery_port = 5005
-bind_addr = "127.0.0.1"
-
-[tls]
-mode = "disabled"
-```
-
-Çalıştırın:
+Boş bir klasöre `zenith-node` dosyasını koyup **çalıştırın**. Windows'ta
+çift tıklamak yeter:
 
 ```bash
-/yol/target/release/zenith-node --config node.toml start
+./zenith-node
 ```
+
+Başka hiçbir şey hazırlamanıza gerek yok:
+
+- `config/node.toml` ilk çalıştırmada **kendiliğinden oluşturulur** (makine
+  adınız, güvenli bir `jwt_secret`, yerel dinleme)
+- `data/` klasörü oluşturulur
+- **Panel varsayılan tarayıcınızda açılır:** http://127.0.0.1:8080/dashboard
+- Panel kendi node'una otomatik bağlanır — token yapıştırmanız gerekmez
+
+Tarayıcının açılmasını istemiyorsanız `--no-open` ekleyin. Hazır bir
+yapılandırma dosyanız varsa `--config yol/node.toml` ile gösterebilirsiniz.
+
+> **Not — panel neden token istemiyor?** Node, oturum anahtarını yalnızca
+> **aynı makineden** (loopback) gelen isteğe verir. Başka bir bilgisayardan
+> panele bağlanırsanız anahtar sorulur; bu bilinçli, aksi hâlde porta erişen
+> herkes tam yetkili olurdu.
 
 ### ⚠️ İlk 15 saniye
 
