@@ -60,6 +60,12 @@
   --shadow:0 1px 1px oklch(0% 0 0 / .3), 0 6px 18px oklch(0% 0 0 / .22);
 }
 *{box-sizing:border-box}
+/* `hidden` niteliği HER ZAMAN gizlemeli.
+   Tarayıcının [hidden] -> display:none kuralı UA seviyesindedir; bir sınıf
+   `display:` verdiği anda ezilir. `.chip{display:inline-flex}` yüzünden
+   "örnek veri" rozeti gerçek veriyle bağlıyken bile ekranda kalıyordu.
+   Aşağıdaki kural bu hatayı sınıf sınıf yamamak yerine kökten kapatır. */
+[hidden]{display:none!important}
 html,body{margin:0;padding:0}
 body{
   background:var(--bg);color:var(--text);
