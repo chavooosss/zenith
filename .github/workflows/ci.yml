@@ -278,7 +278,7 @@ jobs:
 
           sleep 3
 
-          STATUS=$(curl -s -H "Authorization: Bearer $TOKEN" \
+          STATUS=$(curl -sk -H "Authorization: Bearer $TOKEN" \
             https://localhost:9081/v1/tasks/$TASK_ID | python3 -c "
           import sys, json
           t = json.load(sys.stdin)
