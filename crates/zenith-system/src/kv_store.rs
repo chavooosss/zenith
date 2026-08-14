@@ -77,6 +77,85 @@ pub enum KvEvent {
     },
 }
 
+/// Akış hâlinde gelen fotoğrafı biriktiren yapı.
+///
+/// Kayıtlar satır satır eklenir; fotoğrafın metin hâli hiçbir zaman bütün
+/// olarak bellekte durmaz. Doldurulduktan sonra
+/// [`KvStore::apply_restore`] ile uygulanır.
+///
+/// **Eski biçim uyumluluğu:** bu sürümden önceki fotoğraflar tek bir JSON
+/// dizisiydi. İlk anlamlı karakter `[` ise girdi o biçimde kabul edilir ve
+/// bütün olarak çözülür (o durumda akış kazancı yoktur ama fotoğraf
+/// okunabilir kalır).
+#[derive(Debug, Default)]
+pub struct KvRestore {
+    entries: HashMap<String, KvEntry>,
+    /// Eski biçim algılandıysa ham girdi burada birikir.
+    legacy_buf: Option<Vec<u8>>,
+    /// Henüz satır sonu görmemiş kısmi veri.
+    partial: Vec<u8>,
+}
+
+impl KvRestore {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fotoğraf akışından gelen bir parçayı işler.
+    ///
+    /// Parça sınırları satır sınırlarıyla hizalı olmak zorunda değildir;
+    /// yarım kalan satır bir sonraki parçayla tamamlanır.
+    pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<(), String> {
+        // Biçim tespiti: ilk anlamlı karakter.
+        if self.legacy_buf.is_none() && self.entries.is_empty() && self.partial.is_empty() {
+            if let Some(&first) = chunk.iter().find(|b| !b.is_ascii_whitespace()) {
+                if first == b'[' {
+                    self.legacy_buf = Some(Vec::new());
+                }
+            }
+        }
+        if let Some(buf) = &mut self.legacy_buf {
+            buf.extend_from_slice(chunk);
+            return Ok(());
+        }
+
+        self.partial.extend_from_slice(chunk);
+        while let Some(pos) = self.partial.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.partial.drain(..=pos).collect();
+            self.push_line(&line[..line.len() - 1])?;
+        }
+        Ok(())
+    }
+
+    fn push_line(&mut self, line: &[u8]) -> Result<(), String> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        let entry: KvEntry = serde_json::from_slice(line)
+            .map_err(|e| format!("kv fotoğraf satırı çözülemedi: {e}"))?;
+        self.entries.insert(entry.key.clone(), entry);
+        Ok(())
+    }
+
+    /// Akışın bittiğini bildirir — yarım kalan satır varsa işler.
+    pub fn finish(&mut self) -> Result<usize, String> {
+        if let Some(buf) = self.legacy_buf.take() {
+            let entries: Vec<KvEntry> = serde_json::from_slice(&buf)
+                .map_err(|e| format!("kv fotoğrafı (eski biçim) çözülemedi: {e}"))?;
+            for entry in entries {
+                self.entries.insert(entry.key.clone(), entry);
+            }
+            return Ok(self.entries.len());
+        }
+        if !self.partial.is_empty() {
+            let tail = std::mem::take(&mut self.partial);
+            self.push_line(&tail)?;
+        }
+        Ok(self.entries.len())
+    }
+}
+
 /// Distributed key-value store.
 ///
 /// İki modda çalışır:
@@ -263,10 +342,64 @@ impl KvStore {
         })
     }
 
+    /// Fotoğrafı **satır başına bir kayıt** olarak üretir (JSON Lines).
+    ///
+    /// Tek bir dev JSON dizisi yerine bu biçim, hem yazarken hem okurken
+    /// akış hâlinde işlenebilir: bellekte aynı anda yalnızca bir kayıt
+    /// durur, durumun tamamının ikinci bir kopyası oluşmaz.
+    ///
+    /// `emit` her satır için çağrılır; hata dönerse üretim durur.
+    pub async fn snapshot_lines<F, E>(&self, mut emit: F) -> Result<usize, E>
+    where
+        F: FnMut(&[u8]) -> Result<(), E>,
+    {
+        let data = self.data.read().await;
+        let mut count = 0;
+        let mut line = Vec::with_capacity(256);
+        for entry in data.values() {
+            line.clear();
+            match serde_json::to_writer(&mut line, entry) {
+                Ok(()) => {}
+                Err(e) => {
+                    tracing::error!(key = %entry.key, error = %e, "kv kaydı serileştirilemedi — atlanıyor");
+                    continue;
+                }
+            }
+            line.push(b'\n');
+            emit(&line)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Akış hâlinde gelen fotoğrafı uygular.
+    ///
+    /// `builder` satır satır doldurulmuş olmalıdır; burada yalnızca mevcut
+    /// durumun yerine geçer. Ayrı adım olması akışın anlamı: kayıtlar
+    /// geldikçe biriktirilir, fotoğrafın metin hâli hiçbir zaman bütün
+    /// olarak bellekte durmaz.
+    pub async fn apply_restore(&self, builder: KvRestore) -> usize {
+        let entries: Vec<KvEntry> = builder.entries.into_values().collect();
+
+        let mut data = self.data.write().await;
+        data.clear();
+        for entry in &entries {
+            data.insert(entry.key.clone(), entry.clone());
+        }
+
+        if self.db.is_some() {
+            self.persist_replace_all(&entries);
+        }
+        entries.len()
+    }
+
     /// Fotoğrafı uygular — mevcut durumun TAMAMEN yerine geçer.
     ///
     /// Fotoğraf, gönderen liderin o andaki durumudur; bu node'da fazladan
     /// kalmış anahtarlar da silinmelidir, aksi hâlde durum makineleri ayrışır.
+    ///
+    /// Not: bu yol fotoğrafın tamamını bellekte ister. Akış hâlinde
+    /// uygulama için [`KvRestore`] + [`KvStore::apply_restore`] kullanın.
     pub async fn restore_snapshot(&self, bytes: &[u8]) -> Result<usize, String> {
         let entries: Vec<KvEntry> =
             serde_json::from_slice(bytes).map_err(|e| format!("kv fotoğrafı çözülemedi: {e}"))?;
@@ -482,5 +615,129 @@ mod tests {
             }
             _ => panic!("expected Put event"),
         }
+    }
+}
+
+// --- Akis halinde fotograf (JSONL) ---
+
+#[cfg(test)]
+mod snapshot_stream_tests {
+    use super::*;
+
+    async fn store_with(pairs: &[(&str, &str)]) -> Arc<KvStore> {
+        let s = KvStore::new();
+        for (k, v) in pairs {
+            s.apply(
+                &KvCommand::Put {
+                    key: (*k).to_string(),
+                    value: v.as_bytes().to_vec(),
+                },
+                1,
+            )
+            .await;
+        }
+        s
+    }
+
+    /// Uretilen satirlari tek tampona toplar (aktarim taklidi).
+    async fn capture_bytes(s: &KvStore) -> Vec<u8> {
+        let mut out = Vec::new();
+        s.snapshot_lines(|line| -> Result<(), std::convert::Infallible> {
+            out.extend_from_slice(line);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn stream_roundtrip_preserves_all_entries() {
+        let src = store_with(&[("a", "1"), ("b", "2"), ("c", "3")]).await;
+        let bytes = capture_bytes(&src).await;
+
+        let mut r = KvRestore::new();
+        r.push_bytes(&bytes).unwrap();
+        r.finish().unwrap();
+
+        let dst = KvStore::new();
+        assert_eq!(dst.apply_restore(r).await, 3);
+        assert_eq!(dst.get("b").await.unwrap().value, b"2");
+    }
+
+    #[tokio::test]
+    async fn chunk_boundaries_may_split_lines() {
+        // Aktarim parcalari 1 MiB sinirlarinda kesilir; satir ortasina
+        // denk gelmesi olagan. Yarim satir bir sonraki parcayla
+        // tamamlanmazsa kayit sessizce kaybolurdu.
+        let src = store_with(&[("bir", "111"), ("iki", "222"), ("uc", "333")]).await;
+        let bytes = capture_bytes(&src).await;
+
+        for size in [1usize, 3, 7, 16, 64] {
+            let mut r = KvRestore::new();
+            for piece in bytes.chunks(size) {
+                r.push_bytes(piece).unwrap();
+            }
+            r.finish().unwrap();
+            let dst = KvStore::new();
+            assert_eq!(
+                dst.apply_restore(r).await,
+                3,
+                "parca boyutu {size} ile kayit kayboldu"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_replaces_existing_state() {
+        // Fotograf liderin durumudur; bu node'da fazladan kalan anahtar
+        // silinmeli, yoksa durum makineleri ayrisir.
+        let src = store_with(&[("kalan", "yeni")]).await;
+        let bytes = capture_bytes(&src).await;
+
+        let dst = store_with(&[("kalan", "eski"), ("fazlalik", "silinmeli")]).await;
+        let mut r = KvRestore::new();
+        r.push_bytes(&bytes).unwrap();
+        r.finish().unwrap();
+        dst.apply_restore(r).await;
+
+        assert_eq!(dst.get("kalan").await.unwrap().value, b"yeni");
+        assert!(
+            dst.get("fazlalik").await.is_none(),
+            "fazla anahtar silinmeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_json_array_snapshot_is_still_readable() {
+        // Bu surumden onceki fotograflar tek bir JSON diziydi. Surum
+        // gecisinde liderin elinde eski bicimde bir fotograf kalabilir.
+        let src = store_with(&[("x", "1"), ("y", "2")]).await;
+        let legacy = src.snapshot().await;
+        assert_eq!(legacy[0], b'[', "eski bicim JSON dizi olmali");
+
+        let mut r = KvRestore::new();
+        r.push_bytes(&legacy).unwrap();
+        r.finish().unwrap();
+
+        let dst = KvStore::new();
+        assert_eq!(dst.apply_restore(r).await, 2);
+        assert_eq!(dst.get("y").await.unwrap().value, b"2");
+    }
+
+    #[tokio::test]
+    async fn corrupt_line_is_reported_not_silently_skipped() {
+        let mut r = KvRestore::new();
+        assert!(r.push_bytes(b"{bu gecerli json degil}\n").is_err());
+    }
+
+    #[tokio::test]
+    async fn empty_snapshot_restores_to_empty_state() {
+        let dst = store_with(&[("silinecek", "v")]).await;
+        let mut r = KvRestore::new();
+        r.push_bytes(b"").unwrap();
+        r.finish().unwrap();
+        assert_eq!(dst.apply_restore(r).await, 0);
+        assert!(dst.get("silinecek").await.is_none());
     }
 }

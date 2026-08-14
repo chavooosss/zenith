@@ -37,12 +37,33 @@ pub enum ConsensusEvent {
 /// Bu arayüz olmadan compaction sonrası geride kalan bir node kümeye bir daha
 /// asla yetişemez: ihtiyaç duyduğu entry'ler silinmiştir ve yerine koyacak
 /// bir durum fotoğrafı yoktur.
+/// Fotoğrafın yazıldığı hedef.
+///
+/// Durum makinesi tamamını belleğe toplamak yerine parça parça buraya
+/// yazar; parçalar doğrudan diske iner.
+#[async_trait::async_trait]
+pub trait SnapshotSink: Send {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<()>;
+}
+
+/// Fotoğrafın okunduğu kaynak.
+///
+/// `None` dönene kadar çağrılır — dosya sonu.
+#[async_trait::async_trait]
+pub trait SnapshotSource: Send {
+    async fn read_chunk(&mut self) -> Result<Option<Vec<u8>>>;
+}
+
 #[async_trait::async_trait]
 pub trait StateSnapshot: Send + Sync + 'static {
-    /// Durum makinesinin o anki hâlini serileştirir.
-    async fn capture(&self) -> Vec<u8>;
-    /// Alınan fotoğrafı uygular — mevcut durumun YERİNE geçer.
-    async fn restore(&self, data: &[u8]);
+    /// Durum makinesinin o anki hâlini `sink`'e yazar.
+    ///
+    /// Parça parça yazmak esas: eskiden `Vec<u8>` dönüyordu ve durumun
+    /// tamamının ikinci bir kopyası bellekte oluşuyordu.
+    async fn capture_into(&self, sink: &mut dyn SnapshotSink) -> Result<()>;
+
+    /// Fotoğrafı `src`'den okuyup uygular — mevcut durumun YERİNE geçer.
+    async fn restore_from(&self, src: &mut dyn SnapshotSource) -> Result<()>;
 }
 
 /// Raft node'una gönderilen komutlar.
@@ -209,12 +230,58 @@ pub struct RaftNode {
     snapshot_progress: HashMap<NodeId, SnapshotProgress>,
 }
 
-/// Follower tarafında biriken fotoğraf parçaları.
+/// Fotoğrafı storage'ın staging akışına yazan sink.
+///
+/// Ömrü kısa tutulur: yazma bitince düşürülür ve `commit_snapshot_write`
+/// çağrılır (storage'ı aynı anda iki kez ödünç almamak için).
+struct StorageSink<'a> {
+    storage: &'a mut Box<dyn RaftStorage>,
+    written: u64,
+}
+
+#[async_trait::async_trait]
+impl SnapshotSink for StorageSink<'_> {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<()> {
+        self.storage
+            .append_snapshot_chunk(self.written, chunk)
+            .await?;
+        self.written += chunk.len() as u64;
+        Ok(())
+    }
+}
+
+/// Kayıtlı fotoğrafı parça parça okuyan kaynak.
+struct StorageSource<'a> {
+    storage: &'a dyn RaftStorage,
+    offset: u64,
+}
+
+#[async_trait::async_trait]
+impl SnapshotSource for StorageSource<'_> {
+    async fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        let chunk = self
+            .storage
+            .load_snapshot_range(self.offset, crate::timer::SNAPSHOT_CHUNK_BYTES)
+            .await?;
+        if chunk.is_empty() {
+            return Ok(None);
+        }
+        self.offset += chunk.len() as u64;
+        Ok(Some(chunk))
+    }
+}
+
+/// Follower tarafında süren fotoğraf aktarımının durumu.
+///
+/// Parçaların kendisi burada DEĞİL: geldikçe storage'a yazılıyor. Eskiden
+/// hepsi bir `Vec<u8>`'te birikiyordu ve 256 MiB'a kadar bir fotoğraf
+/// aktarım boyunca bellekte duruyordu.
 #[derive(Debug)]
 struct PendingSnapshot {
     last_included_index: u64,
     last_included_term: u64,
-    buf: Vec<u8>,
+    /// Storage'a o ana kadar yazılmış bayt sayısı.
+    written: u64,
 }
 
 /// Lider tarafında bir follower'a yapılan fotoğraf aktarımının durumu.
@@ -592,23 +659,29 @@ impl RaftNode {
             if offset != 0 {
                 // Elimizde başlangıç yokken ortadan parça geldi.
                 debug!(id = %self.id, offset, "fotoğraf ortadan başlayamaz, baştan isteniyor");
-                self.pending_snapshot = None;
+                self.discard_pending_snapshot().await;
+                self.reply_install_snapshot(leader_id, 0).await;
+                return;
+            }
+            if let Err(e) = self.storage.begin_snapshot_write().await {
+                warn!(id = %self.id, error = %e, "fotoğraf yazması başlatılamadı");
+                self.discard_pending_snapshot().await;
                 self.reply_install_snapshot(leader_id, 0).await;
                 return;
             }
             self.pending_snapshot = Some(PendingSnapshot {
                 last_included_index,
                 last_included_term,
-                buf: Vec::with_capacity(chunk.len()),
+                written: 0,
             });
         }
 
-        let Some(pending) = self.pending_snapshot.as_mut() else {
+        let Some(pending) = self.pending_snapshot.as_ref() else {
             return;
         };
-        let have = pending.buf.len() as u64;
+        let have = pending.written;
 
-        // Geride kalmış (yinelenmiş) parça — tampona DOKUNMA, sadece gerçekte
+        // Geride kalmış (yinelenmiş) parça — yazılana DOKUNMA, sadece gerçekte
         // nerede olduğumuzu bildir ki lider oradan devam etsin.
         if offset < have {
             self.reply_install_snapshot(leader_id, have).await;
@@ -627,19 +700,28 @@ impl RaftNode {
             return;
         }
 
-        if pending.buf.len() + chunk.len() > crate::timer::MAX_SNAPSHOT_BYTES {
+        if have.saturating_add(chunk.len() as u64) > crate::timer::MAX_SNAPSHOT_BYTES as u64 {
             warn!(
                 id = %self.id,
                 limit = crate::timer::MAX_SNAPSHOT_BYTES,
                 "fotoğraf üst sınırı aşıldı — aktarım iptal"
             );
-            self.pending_snapshot = None;
+            self.discard_pending_snapshot().await;
             self.reply_install_snapshot(leader_id, 0).await;
             return;
         }
 
-        pending.buf.extend_from_slice(&chunk);
-        let received = pending.buf.len() as u64;
+        // Parçayı doğrudan storage'a yaz — bellekte biriktirme yok.
+        if let Err(e) = self.storage.append_snapshot_chunk(offset, &chunk).await {
+            warn!(id = %self.id, error = %e, "fotoğraf parçası yazılamadı — aktarım baştan");
+            self.discard_pending_snapshot().await;
+            self.reply_install_snapshot(leader_id, 0).await;
+            return;
+        }
+        let received = have.saturating_add(chunk.len() as u64);
+        if let Some(p) = self.pending_snapshot.as_mut() {
+            p.written = received;
+        }
 
         // Son parça değilse sadece nerede olduğumuzu bildir.
         if !done {
@@ -656,7 +738,6 @@ impl RaftNode {
         let Some(pending) = self.pending_snapshot.take() else {
             return;
         };
-        let data = pending.buf;
         let last_included_index = pending.last_included_index;
         let last_included_term = pending.last_included_term;
 
@@ -664,15 +745,18 @@ impl RaftNode {
             .log
             .install_snapshot(last_included_index, last_included_term)
         {
-            // Zaten bu kadarına sahibiz — yine de bulunduğumuz yeri bildir.
+            // Zaten bu kadarına sahibiz — yazılanı at, elimizdeki geçerli
+            // fotoğrafın üzerine yazma.
             debug!(
                 id = %self.id,
                 last_included_index,
                 "fotoğraf zaten kapsanıyor, atlandı"
             );
+            self.storage.abort_snapshot_write().await;
         } else {
-            // Diske yaz: restart sonrası bu sınır geri yüklenmeli.
-            if let Err(e) = self.storage.save_snapshot_data(&data).await {
+            // Staging dosyasını kalıcı hâle getir: restart sonrası bu sınır
+            // geri yüklenmeli.
+            if let Err(e) = self.storage.commit_snapshot_write().await {
                 warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi");
             }
             let meta = crate::storage::SnapshotMeta {
@@ -686,15 +770,27 @@ impl RaftNode {
                 warn!(id = %self.id, error = %e, "fotoğraf sonrası log kırpılamadı");
             }
 
-            // Durum makinesine uygula.
-            if let Some(sm) = &self.state_snapshot {
-                sm.restore(&data).await;
-                info!(
-                    id = %self.id,
-                    last_included_index,
-                    bytes = data.len(),
-                    "durum fotoğrafı uygulandı — kümeye yetişildi"
-                );
+            // Durum makinesine uygula — diskten parça parça okuyarak.
+            if let Some(sm) = self.state_snapshot.clone() {
+                let bytes = self.storage.snapshot_len().await.unwrap_or(0);
+                let restored = {
+                    let mut src = StorageSource {
+                        storage: self.storage.as_ref(),
+                        offset: 0,
+                    };
+                    sm.restore_from(&mut src).await
+                };
+                match restored {
+                    Ok(()) => info!(
+                        id = %self.id,
+                        last_included_index,
+                        bytes,
+                        "durum fotoğrafı uygulandı — kümeye yetişildi"
+                    ),
+                    Err(e) => {
+                        warn!(id = %self.id, error = %e, "fotoğraf uygulanamadı");
+                    }
+                }
             } else {
                 warn!(
                     id = %self.id,
@@ -704,9 +800,13 @@ impl RaftNode {
             }
         }
 
-        // Aktarım bitti — bir sonraki fotoğraf için tampon temiz.
-        let received = data.len() as u64;
         self.reply_install_snapshot(leader_id, received).await;
+    }
+
+    /// Yarım kalmış fotoğraf aktarımını atar (bellek + storage staging).
+    async fn discard_pending_snapshot(&mut self) {
+        self.pending_snapshot = None;
+        self.storage.abort_snapshot_write().await;
     }
 
     /// Lidere fotoğraf aktarımının neresinde olduğumuzu bildirir.
@@ -1252,102 +1352,129 @@ impl RaftNode {
                 .collect()
         };
 
-        // Fotoğrafı bir kez oku — birden çok geride kalan peer aynısını alır.
-        let snapshot_data = if needs_snapshot.is_empty() {
-            None
+        // Yalnızca BOYUTU öğren — veriyi değil.
+        //
+        // Burada eskiden `load_snapshot_data()` vardı: geride kalan bir peer
+        // olduğu sürece her heartbeat'te (100 ms) fotoğrafın tamamı diskten
+        // belleğe okunuyor, sonra yalnızca 1 MiB'lık dilimi gönderilip
+        // gerisi atılıyordu. 8 MB'lık bir fotoğrafta saniyede ~80 MB boşuna
+        // okuma demekti. Artık her peer kendi dilimini ayrıca okuyor.
+        let snapshot_total = if needs_snapshot.is_empty() {
+            0
         } else {
-            match self.storage.load_snapshot_data().await {
-                Ok(d) if d.is_empty() => {
+            match self.storage.snapshot_len().await {
+                Ok(0) => {
                     warn!(
                         id = %self.id,
                         peers = needs_snapshot.len(),
                         "peer geride kaldı ama kayıtlı fotoğraf yok — yetişemez"
                     );
-                    None
+                    0
                 }
-                Ok(d) if d.len() > crate::timer::MAX_SNAPSHOT_BYTES => {
+                Ok(n) if n > crate::timer::MAX_SNAPSHOT_BYTES as u64 => {
                     warn!(
                         id = %self.id,
-                        bytes = d.len(),
+                        bytes = n,
                         limit = crate::timer::MAX_SNAPSHOT_BYTES,
                         "fotoğraf üst sınırdan büyük — gönderilemiyor"
                     );
-                    None
+                    0
                 }
-                Ok(d) => Some(d),
+                Ok(n) => n,
                 Err(e) => {
-                    warn!(id = %self.id, error = %e, "fotoğraf okunamadı");
-                    None
+                    warn!(id = %self.id, error = %e, "fotoğraf boyutu okunamadı");
+                    0
                 }
             }
         };
 
         for peer in peers {
             // Geride kalan peer'a entry yerine fotoğraf gönder.
-            if needs_snapshot.contains(&peer) {
-                if let Some(data) = &snapshot_data {
-                    // Aktarım nerede kaldı? Fotoğraf yenilendiyse baştan başla.
-                    let progress = self
-                        .snapshot_progress
-                        .entry(peer)
-                        .and_modify(|p| {
-                            if p.snapshot_index != snapshot_index {
-                                p.snapshot_index = snapshot_index;
-                                p.acked_bytes = 0;
-                                p.sent_upto = 0;
-                                p.waiting_ticks = 0;
-                            }
-                        })
-                        .or_insert(SnapshotProgress {
-                            snapshot_index,
-                            acked_bytes: 0,
-                            sent_upto: 0,
-                            waiting_ticks: 0,
-                        });
-
-                    // Önceki parça hâlâ onaylanmadıysa bekle — yolda tek parça.
-                    if progress.sent_upto > progress.acked_bytes {
-                        if progress.waiting_ticks < SNAPSHOT_RETRY_TICKS {
-                            progress.waiting_ticks += 1;
-                            continue;
+            // Fotoğraf yoksa (snapshot_total == 0) normal akışa düşülür:
+            // AppendEntries başarısız olacak ama sessiz kalmaktansa follower
+            // reddederek durumu belli eder.
+            if needs_snapshot.contains(&peer) && snapshot_total > 0 {
+                // Aktarım nerede kaldı? Fotoğraf yenilendiyse baştan başla.
+                let progress = self
+                    .snapshot_progress
+                    .entry(peer)
+                    .and_modify(|p| {
+                        if p.snapshot_index != snapshot_index {
+                            p.snapshot_index = snapshot_index;
+                            p.acked_bytes = 0;
+                            p.sent_upto = 0;
+                            p.waiting_ticks = 0;
                         }
-                        // Onay gelmedi, parça kaybolmuş olabilir: baştan dene.
-                        debug!(%peer, "fotoğraf parçası onaylanmadı, yeniden gönderiliyor");
-                        progress.sent_upto = progress.acked_bytes;
-                        progress.waiting_ticks = 0;
-                    }
-
-                    let offset = (progress.acked_bytes as usize).min(data.len());
-                    let end = offset
-                        .saturating_add(crate::timer::SNAPSHOT_CHUNK_BYTES)
-                        .min(data.len());
-                    let done = end >= data.len();
-                    progress.sent_upto = end as u64;
-                    progress.waiting_ticks = 0;
-
-                    let msg = RaftMessage::InstallSnapshot {
-                        term: self.persistent.current_term,
-                        leader_id: self.id,
-                        last_included_index: snapshot_index,
-                        last_included_term: self.log.snapshot_term(),
-                        offset: offset as u64,
-                        data: data[offset..end].to_vec(),
-                        done,
-                    };
-                    debug!(
-                        %peer,
+                    })
+                    .or_insert(SnapshotProgress {
                         snapshot_index,
-                        offset,
-                        chunk = end - offset,
-                        total = data.len(),
-                        done,
-                        "fotoğraf parçası gönderiliyor"
-                    );
-                    self.send(peer, msg).await;
+                        acked_bytes: 0,
+                        sent_upto: 0,
+                        waiting_ticks: 0,
+                    });
+
+                // Önceki parça hâlâ onaylanmadıysa bekle — yolda tek parça.
+                if progress.sent_upto > progress.acked_bytes {
+                    if progress.waiting_ticks < SNAPSHOT_RETRY_TICKS {
+                        progress.waiting_ticks += 1;
+                        continue;
+                    }
+                    // Onay gelmedi, parça kaybolmuş olabilir: baştan dene.
+                    debug!(%peer, "fotoğraf parçası onaylanmadı, yeniden gönderiliyor");
+                    progress.sent_upto = progress.acked_bytes;
+                    progress.waiting_ticks = 0;
+                }
+
+                // Diski okumadan önce ihtiyaç duyulan değerleri kopyala:
+                // `progress` ödünç alınmış hâlde await geçilemez.
+                let offset = progress.acked_bytes.min(snapshot_total);
+                let want = crate::timer::SNAPSHOT_CHUNK_BYTES
+                    .min(snapshot_total.saturating_sub(offset) as usize);
+
+                let chunk = match self.storage.load_snapshot_range(offset, want).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        warn!(id = %self.id, %peer, error = %e, "fotoğraf parçası okunamadı");
+                        continue;
+                    }
+                };
+                if chunk.is_empty() {
+                    // Fotoğraf küçüldü ya da silindi; ilerleme sıfırlanıp
+                    // sonraki turda yeniden değerlendirilir.
+                    warn!(id = %self.id, %peer, offset, "fotoğraf parçası boş döndü");
+                    self.snapshot_progress.remove(&peer);
                     continue;
                 }
-                // Fotoğraf yoksa normal akışa düş — başarısız olacak ama
-                // sessiz kalmaktansa follower reddederek durumu belli eder.
+
+                let end = offset.saturating_add(chunk.len() as u64);
+                let done = end >= snapshot_total;
+                let chunk_len = chunk.len();
+
+                if let Some(p) = self.snapshot_progress.get_mut(&peer) {
+                    p.sent_upto = end;
+                    p.waiting_ticks = 0;
+                }
+
+                let msg = RaftMessage::InstallSnapshot {
+                    term: self.persistent.current_term,
+                    leader_id: self.id,
+                    last_included_index: snapshot_index,
+                    last_included_term: self.log.snapshot_term(),
+                    offset,
+                    data: chunk,
+                    done,
+                };
+                debug!(
+                    %peer,
+                    snapshot_index,
+                    offset,
+                    chunk = chunk_len,
+                    total = snapshot_total,
+                    done,
+                    "fotoğraf parçası gönderiliyor"
+                );
+                self.send(peer, msg).await;
+                continue;
             }
             let Some(ls) = &self.leader_state else { break };
             let next = ls.next_index.get(&peer).copied().unwrap_or(1);
@@ -1499,8 +1626,25 @@ impl RaftNode {
             return;
         };
 
-        let data = sm.capture().await;
-        if let Err(e) = self.storage.save_snapshot_data(&data).await {
+        // Fotoğrafı doğrudan staging dosyasına yazdır — durumun tamamının
+        // ikinci bir kopyası bellekte oluşmasın.
+        if let Err(e) = self.storage.begin_snapshot_write().await {
+            warn!(id = %self.id, error = %e, "fotoğraf yazması başlatılamadı — compaction iptal");
+            return;
+        }
+        let capture = {
+            let mut sink = StorageSink {
+                storage: &mut self.storage,
+                written: 0,
+            };
+            sm.capture_into(&mut sink).await
+        };
+        if let Err(e) = capture {
+            warn!(id = %self.id, error = %e, "fotoğraf alınamadı — compaction iptal");
+            self.storage.abort_snapshot_write().await;
+            return;
+        }
+        if let Err(e) = self.storage.commit_snapshot_write().await {
             warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi — compaction iptal");
             return;
         }
@@ -1979,6 +2123,18 @@ mod tests {
         async fn compact_log(&mut self, through: u64) -> Result<()> {
             self.inner.compact_log(through).await
         }
+        async fn begin_snapshot_write(&mut self) -> Result<()> {
+            self.inner.begin_snapshot_write().await
+        }
+        async fn append_snapshot_chunk(&mut self, offset: u64, chunk: &[u8]) -> Result<()> {
+            self.inner.append_snapshot_chunk(offset, chunk).await
+        }
+        async fn commit_snapshot_write(&mut self) -> Result<()> {
+            self.inner.commit_snapshot_write().await
+        }
+        async fn abort_snapshot_write(&mut self) {
+            self.inner.abort_snapshot_write().await;
+        }
     }
 
     fn failing_node(peers: Vec<NodeId>) -> (RaftNode, mpsc::Receiver<(NodeId, RaftMessage)>) {
@@ -2112,11 +2268,17 @@ mod tests {
 
     #[async_trait::async_trait]
     impl StateSnapshot for FakeState {
-        async fn capture(&self) -> Vec<u8> {
-            self.captured.lock().await.clone()
+        async fn capture_into(&self, sink: &mut dyn SnapshotSink) -> Result<()> {
+            let data = self.captured.lock().await.clone();
+            sink.write_chunk(&data).await
         }
-        async fn restore(&self, data: &[u8]) {
-            *self.restored.lock().await = Some(data.to_vec());
+        async fn restore_from(&self, src: &mut dyn SnapshotSource) -> Result<()> {
+            let mut all = Vec::new();
+            while let Some(chunk) = src.read_chunk().await? {
+                all.extend_from_slice(&chunk);
+            }
+            *self.restored.lock().await = Some(all);
+            Ok(())
         }
     }
 
@@ -2164,6 +2326,137 @@ mod tests {
         assert!(
             snap.is_some(),
             "geride kalan follower'a fotoğraf gönderilmeliydi: {sent:?}"
+        );
+    }
+
+    /// Hangi okuma yolunun kullanıldığını sayan storage.
+    #[derive(Debug, Default)]
+    struct CountingStorage {
+        inner: MemoryStorage,
+        full_reads: Arc<std::sync::atomic::AtomicUsize>,
+        range_reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl RaftStorage for CountingStorage {
+        async fn load_hard_state(&self) -> Result<HardState> {
+            self.inner.load_hard_state().await
+        }
+        async fn save_hard_state(&mut self, hs: &HardState) -> Result<()> {
+            self.inner.save_hard_state(hs).await
+        }
+        async fn load_log(&self) -> Result<Vec<LogEntry>> {
+            self.inner.load_log().await
+        }
+        async fn append_log_entries(&mut self, e: &[LogEntry]) -> Result<()> {
+            self.inner.append_log_entries(e).await
+        }
+        async fn truncate_log(&mut self, from: u64) -> Result<()> {
+            self.inner.truncate_log(from).await
+        }
+        async fn load_snapshot_meta(&self) -> Result<crate::storage::SnapshotMeta> {
+            self.inner.load_snapshot_meta().await
+        }
+        async fn save_snapshot_meta(&mut self, m: &crate::storage::SnapshotMeta) -> Result<()> {
+            self.inner.save_snapshot_meta(m).await
+        }
+        async fn save_snapshot_data(&mut self, d: &[u8]) -> Result<()> {
+            self.inner.save_snapshot_data(d).await
+        }
+        async fn load_snapshot_data(&self) -> Result<Vec<u8>> {
+            self.full_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.load_snapshot_data().await
+        }
+        async fn load_snapshot_range(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+            self.range_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.load_snapshot_range(offset, len).await
+        }
+        /// Boyut sorgusu sayaca girmemeli: ölçtüğümüz şey node.rs'in hangi
+        /// yolu seçtiği. `FileStorage` bunu zaten dosya metadata'sından
+        /// yanıtlıyor, veriyi hiç okumadan.
+        async fn snapshot_len(&self) -> Result<u64> {
+            Ok(self.inner.load_snapshot_data().await?.len() as u64)
+        }
+        async fn compact_log(&mut self, through: u64) -> Result<()> {
+            self.inner.compact_log(through).await
+        }
+        async fn begin_snapshot_write(&mut self) -> Result<()> {
+            self.inner.begin_snapshot_write().await
+        }
+        async fn append_snapshot_chunk(&mut self, offset: u64, chunk: &[u8]) -> Result<()> {
+            self.inner.append_snapshot_chunk(offset, chunk).await
+        }
+        async fn commit_snapshot_write(&mut self) -> Result<()> {
+            self.inner.commit_snapshot_write().await
+        }
+        async fn abort_snapshot_write(&mut self) {
+            self.inner.abort_snapshot_write().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn leader_never_reads_whole_snapshot_when_sending_chunks() {
+        // Eskiden lider, geride kalan bir peer olduğu SÜRECE her heartbeat'te
+        // fotoğrafın tamamını belleğe okuyup yalnızca 1 MiB'lık dilimini
+        // gönderiyordu. Bu test tetikleyiciyi gerçekten sürüyor: üst üste
+        // heartbeat atıyor ve tam okuma yolunun hiç kullanılmadığını
+        // doğruluyor.
+        use std::sync::atomic::Ordering;
+
+        let behind = NodeId::new();
+        let (mut node, mut msgs) = test_node_with_msgs(vec![behind]);
+
+        let full_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let range_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut storage = CountingStorage {
+            inner: MemoryStorage::default(),
+            full_reads: Arc::clone(&full_reads),
+            range_reads: Arc::clone(&range_reads),
+        };
+        storage.save_snapshot_data(&vec![7u8; 4096]).await.unwrap();
+        node.storage = Box::new(storage);
+
+        node.persistent.current_term = 5;
+        for i in 1..=50u64 {
+            node.log.append(5, format!("cmd-{i}").into_bytes());
+        }
+        node.log.commit(50);
+        let _ = node.log.drain_applied();
+        node.log.compact(40);
+
+        node.role = Role::Leader;
+        node.leader_state = Some(LeaderState::new(&[behind], 50));
+        if let Some(ls) = &mut node.leader_state {
+            ls.next_index.insert(behind, 5);
+        }
+
+        // Sayaçları kurulum okumalarından arındır.
+        full_reads.store(0, Ordering::SeqCst);
+        range_reads.store(0, Ordering::SeqCst);
+
+        for _ in 0..5 {
+            node.send_heartbeats().await;
+            // Parça onaylanmış say ki sonraki tur yenisini göndersin.
+            let acked = node
+                .snapshot_progress
+                .get(&behind)
+                .map_or(0, |p| p.sent_upto);
+            if let Some(p) = node.snapshot_progress.get_mut(&behind) {
+                p.acked_bytes = acked;
+            }
+        }
+        let _ = drain_msgs(&mut msgs);
+
+        assert_eq!(
+            full_reads.load(Ordering::SeqCst),
+            0,
+            "parça gönderirken fotoğrafın tamamı okunmamalı"
+        );
+        assert!(
+            range_reads.load(Ordering::SeqCst) > 0,
+            "parçalar aralık okumasıyla alınmalı"
         );
     }
 

@@ -11,7 +11,9 @@ pub mod timer;
 pub use errors::{ConsensusError, Result};
 pub use log::{LogEntry, RaftLog};
 pub use message::RaftMessage;
-pub use node::{ConsensusEvent, RaftCommand, RaftHandle, RaftNode, StateSnapshot};
+pub use node::{
+    ConsensusEvent, RaftCommand, RaftHandle, RaftNode, SnapshotSink, SnapshotSource, StateSnapshot,
+};
 pub use state::Role;
 pub use storage::{FileRaftStorage, HardState, MemoryStorage, RaftStorage, SnapshotMeta};
 pub use timer::{

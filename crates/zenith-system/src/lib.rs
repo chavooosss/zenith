@@ -28,7 +28,7 @@ pub use config::MonitorConfig;
 pub use file_system::{FileError, FileMetadata, FileStore, FileUploadResult};
 pub use hash_ring::HashRing;
 pub use health::{HealthEvaluator, HealthReport};
-pub use kv_store::{KvCommand, KvEntry, KvStore};
+pub use kv_store::{KvCommand, KvEntry, KvRestore, KvStore};
 pub use metrics::{MetricsSnapshot, SystemMetrics};
 pub use monitor::SystemMonitor;
 pub use phi_detector::{PhiDetector, SuspicionLevel};
