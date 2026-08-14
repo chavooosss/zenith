@@ -1,0 +1,225 @@
+# İddia Denetimi — Ağustos 2026
+
+Bu belge, Zenith'in kullanıcıya ve jüriye **söylediği** şeylerin gerçekten
+yapılıp yapılmadığını kayıt altına alır. Yöntem tek kural üzerine kurulu:
+
+> Hiçbir iddia "herhalde çalışıyordur" diye geçilmez. Ya çalıştırılıp
+> gösterilir, ya "doğrulanmadı" diye işaretlenir.
+
+Denetim sürüyor; tablo doldukça güncellenir.
+
+---
+
+## Özet
+
+| # | İddia | Durum |
+|---|---|---|
+| 1 | Bir cihaz ölse bile dosya kurtulur | ❌ **çürütüldü** — koşullu doğru |
+| 2 | Onarım kuyruğu kayıp parçaları yeniden üretir | ❌ **mekanizma yok** |
+| 3 | Belgelerdeki sayılar (test/satır/crate) | ⚠️ **eski** |
+| 4 | Windows'ta çalışır | ✅ doğrulandı |
+| 5 | Linux'ta çalışır | ✅ CI'da doğrulanıyor |
+| 6 | Karışık işletim sistemi kümesi | ⚠️ **doğrulanmadı** |
+| 7 | Görevler çalışır ve uzak makineye gönderilir | ✅ doğrulandı |
+| 8 | Yük dengeleme ("en boş makinede çalışır") | ❌ **çalışmıyor** |
+| 9 | RAM kullanımı raporlanır | ❌ **boş geliyor** |
+| 10 | QUICKSTART adımları | ⏳ sırada |
+
+---
+
+## 1. "Bir cihaz ölse bile dosya kurtulur" — ÇÜRÜTÜLDÜ
+
+**Nerede iddia ediliyor**
+
+- `docs/tubitak-2204a-proje-raporu.md`: *"bir makine tamamen kaybolsa dahi
+  dosya kalan parçalardan bit düzeyinde aynı şekilde geri getirilmiştir"*
+- `README.md`: *"lose a node, delete shards, the data survives"*
+- `README.tr.md`, `blog/`, panel metinleri
+
+**Gerçek**
+
+Dosya RS(6,3) ile 9 parçaya bölünüyor ve kurtarmak için **en az 6 parça**
+gerekiyor — yani en fazla 3 parça kaybı tolere edilebilir.
+
+Ama parça yerleşimi bunu gözetmiyor. `crates/zenith-node/src/replicator.rs`
+içindeki `select_owner`, **her parçayı bağımsız olarak** hash ring'e sorup bir
+sahibe atıyor. Aynı dosyanın parçalarının düğümlere dengeli dağılacağına dair
+hiçbir garanti yok.
+
+Ölçüm — 3 düğümlü küme, 2 MB dosya, 6 bağımsız koşum:
+
+| koşum | dağılım | en çok parçalı düğüm ölürse kalan |
+|---|---|---|
+| 1 | 4/1/4 | 5 → kurtarılamaz |
+| 2 | 4/4/1 | 5 → kurtarılamaz |
+| 3 | 3/4/2 | 5 → kurtarılamaz |
+| 4 | 4/3/2 | 5 → kurtarılamaz |
+| 5 | 2/3/4 | 5 → kurtarılamaz |
+| 6 | 1/8/0 | 1 → kurtarılamaz |
+
+**6 koşumun 6'sı riskli.** Hiçbirinde dengeli 3/3/3 çıkmadı.
+
+Doğrudan kanıt (`scratchpad/kanit-testi.ps1`): dağılım 2/4/3, 4 parçalı düğüm
+öldürüldü, geriye 5 parça kaldı ve dosya **hiçbir düğümden indirilemedi (404)**.
+
+**killer-demo bunu neden yakalamıyor**
+
+`scripts/killer-demo.ps1` (ve `.sh`) öldüreceği düğümü **seçiyor**:
+
+```powershell
+# RS(6,3) tam 3 parca kaybina dayanir. Oldurulecek node en fazla 3 parca
+# tutmali; origin (node2, dosyayi yukleyen) uygunsa en carpici senaryo odur.
+if ($shards[2] -le 3) { $kill = 2 } else { en az parçalıyı seç }
+...
+if ($alive -lt 6) { Fail "6'dan az parca kaldi - kurtarilamaz (beklenmedik dagilim)" }
+```
+
+Yani gösteri "bir cihaz ölse bile" değil, **"uygun cihaz ölse bile"** diyor.
+Her CI koşusunda geçiyor ama gerçek senaryoyu sınamıyor.
+
+**Düzeltme yönü**
+
+Kural basit: hiçbir düğüm 3'ten fazla parça tutmamalı (RS(6,3)'te parity
+sayısı kadar). 3 düğümde tam 3/3/3 → herhangi biri ölse 6 parça kalır ve
+iddia gerçekten garanti olur.
+
+Bunun için yerleşim parça bazından **dosya bazına** taşınmalı: bir dosyanın 9
+parçası birlikte planlanmalı, tek tek hash'lenmemeli.
+
+Ayrıca `killer-demo` dürüstleşmeli — rastgele (ya da en kötü) düğümü öldürmeli.
+
+---
+
+## 2. Onarım kuyruğu — MEKANİZMA YOK
+
+**Nerede iddia ediliyor**
+
+Panel (`crates/zenith-api/src/dashboard.html`), "Onarım" sekmesi:
+
+> *"Kayıp parçalar kalan parçalardan yeniden üretilip başka bir makineye
+> yazılır. Dosya bu süreçte okunabilir kalır."*
+
+**Gerçek**
+
+Kodda onarım/yeniden üretim mekanizması yok. `zenith-storage` ve
+`zenith-node` içinde RS `reconstruct` yalnızca **indirme sırasında** bellekte
+kullanılıyor; kayıp parçayı yeniden üretip başka düğüme yazan bir yol yok.
+
+Panelin kendi kodu bunu zaten söylüyor (`dashboard.html:1457`):
+
+```js
+/* Yalnız örnek veride ilerler; gerçek modda API onarım durumunu
+   bildirene kadar "beklemede" */
+if (!S.demo || document.hidden) return;
+```
+
+İlerleme çubuğu yalnızca örnek veri modunda hareket ediyor. Gerçek kullanımda
+onarım kuyruğu dolar ve sonsuza kadar "beklemede" kalır.
+
+**Sonucu**
+
+Bir makine kaybedildiğinde sistem yedek payını geri kazanmıyor. İlk kayıp
+tolere edilse bile ikinci kayıp dosyayı götürür ve arada onarım olmaz.
+
+**Düzeltme yönü**
+
+Ya onarım gerçekten yazılmalı (kayıp parçayı kalanlardan üret → sağlam bir
+düğüme yaz), ya da panel bu vaadi vermemeli. İkisinin arasında bir yer yok.
+
+---
+
+## 3. Belgelerdeki sayılar — ESKİ
+
+| iddia | belgede | ölçülen |
+|---|---|---|
+| Otomatik test | 426 | **449** |
+| Rust satırı | 28.133 | **29.550** |
+| Crate | 13 | 12 crate + 1 araç |
+
+Geçtiği yerler: `README.md`, `README.tr.md`, `docs/teknik-rapor.md`,
+`docs/tubitak-2204a-proje-raporu.md`, `blog/01-...md`.
+
+Sayılar her kod değişikliğinde kayıyor. Ya ölçüm betiğine bağlanmalı ya da
+belgede kesin sayı yerine aralık verilmeli.
+
+---
+
+## 4-6. Platform desteği
+
+**Windows** ✅ — bu oturumda gerçek çalıştırma ile doğrulandı: exe çalışıyor,
+panel açılıyor, 3 düğümlü küme kuruluyor, dosya yükleme/indirme çalışıyor.
+
+**Linux** ✅ — CI'da her koşuda: `docker compose` ile 3 düğümlü gerçek küme,
+KV replikasyonu, görev çalıştırma, killer-demo.
+
+**Karışık küme (Windows + Linux aynı grid'de)** ⚠️ — **doğrulanmadı.**
+`README.md` *"heterogeneous OSes and architectures"* diyor. Kod her iki
+platformda derleniyor ve protokol platformdan bağımsız (MessagePack + TCP/QUIC),
+ama Windows ve Linux düğümlerinin **aynı kümede** konuştuğu hiç test edilmedi.
+Test için bu makinede WSL de Docker da yok; okulda karışık makinelerle
+yapılabilir.
+
+Aynı şekilde ARM64 yalnızca **çapraz derleniyor** (CI), gerçek ARM donanımda
+çalıştırılmadı.
+
+---
+
+## 7-9. Hesaplama dağıtımı
+
+**Nerede iddia ediliyor**
+
+- `README.md`: *"merges the CPU, RAM, and storage of your old laptops and
+  desktops into a single grid… heavy tasks run on whichever node is most idle"*
+- `README.md`: *"distribute tasks across the cluster based on real-time
+  capability and predicted future load"*
+
+**Çalışan kısım** ✅
+
+3 düğümlü kümede 15 görev gönderildi:
+
+- 15/15 tamamlandı, çıktılar doğru
+- Görevler **uzak makinede** çalıştı: `origin` ile `assigned_to` farklı
+- Yani görev gönderme, atama, uzak çalıştırma ve sonuç toplama işliyor
+
+**Çalışmayan kısım** ❌ — yük dengeleme
+
+| ölçüm | sonuç |
+|---|---|
+| 15 kısa görev (`sha256`) | **15'i de aynı makinede** |
+| 6 uzun görev (`sleep 4000`) | **6'sı da aynı makinede** |
+| kullanılan makine sayısı | **1 / 3** |
+
+Scheduler'ın mantığı doğru yazılmış (`task_scheduler.rs:250`, en düşük
+`cpu_percent`'i seçiyor) ama pratikte tek makineye yığıyor. Üç sebep:
+
+1. **Yük bilgisi bayat.** Gossip ile yayılan CPU değeri, görev atama hızından
+   çok daha yavaş güncelleniyor. Arka arkaya gelen görevler aynı eski
+   bilgiyle atanıyor.
+2. **Bekleyen görevler sayılmıyor.** Scheduler az önce kendi atadığı görevleri
+   hesaba katmıyor; 6 görevi de "en boş" gördüğü makineye veriyor.
+3. **Bazı makineler `0.0%` raporluyor.** Ölçüm sırasında sıfır gösteren makine
+   değişti (`n3=0.0` → sonra `n2=0.0`). Sıfır raporlayan makine her zaman
+   "en boş" kazandığı için görevleri o topluyor.
+
+**RAM raporlanmıyor** ❌ — `/v1/cluster` yanıtında `load.ram_percent` boş
+geliyor. README "CPU, RAM ve depolamayı birleştirir" derken RAM tarafının
+ölçümü hiç görünmüyor.
+
+**Düzeltme yönü**
+
+Scheduler'a "bu makineye şu an kaç görev atadım" sayacı eklenmeli (in-flight
+task). Bu tek başına yığılmayı çözer ve bayat yük bilgisine bağımlılığı azaltır.
+Ayrıca `0.0%` raporlama incelenmeli — gerçek boşluk mu, ölçüm hatası mı.
+
+---
+
+## Yöntem notu
+
+Ölçüm betikleri geçici çalışma alanındadır (`scratchpad/`), depoya
+alınmamıştır:
+
+- `dagilim-testi.ps1` — parça dağılımını 6 bağımsız koşumda ölçer
+- `kanit-testi.ps1` — en çok parçalı düğümü öldürüp indirmeyi dener
+
+Kalıcı hâle getirilmeleri, düzeltme yapıldıktan sonra regresyon testi olarak
+anlamlı olur.
