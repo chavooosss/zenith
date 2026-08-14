@@ -37,6 +37,13 @@ Denetim sürüyor; tablo doldukça güncellenir.
 | 21 | 100 MB dosya sınırı | ✅ 413 |
 | 22 | Dosya listesi tüm düğümlerde görünür | ❌ **sadece yükleyende** |
 | 23 | Python SDK | ✅ 7/7 |
+| 24 | Phi accrual hata tespiti (saniyeler içinde) | ✅ 6 saniye |
+| 25 | Ölü düğüm 2 dk'da kayıttan silinir | ❌ **150 sn sonra hâlâ listede** |
+| 26 | Rate limiting (1000 burst) — korumalı uçlar | ✅ ilk 429 → 1036. istek |
+| 27 | Rate limiting — public uçlar | ❌ **hiç yok** |
+| 28 | Plugin listeleme + geçersiz WASM reddi | ✅ |
+| 29 | gRPC gateway ayağa kalkıyor | ✅ (proxy'leme sınanmadı) |
+| 30 | Helm chart sağlık kontrolü | ❌ **bugünkü TLS değişikliği kırdı** (düzeltildi) |
 
 ---
 
@@ -311,27 +318,75 @@ path traversal koruması çalışıyor.
 
 ---
 
+## 24-30. Hata tespiti, sınırlar, dağıtım
+
+**Phi accrual hata tespiti** ✅ — node3 öldürüldü, **6 saniyede** tespit edildi
+(`alive_nodes` düştü). İddia "saniyeler içinde, 120 sn hard-timeout" —
+doğrulandı.
+
+**Ölü düğüm temizliği** ❌ ([#22](https://github.com/chavooosss/zenith/issues/22))
+— 150 saniye sonra düğüm hâlâ `nodes` listesinde. İddia "2 dakika sonra
+silinir". Veri/görev yolu etkilenmiyor (alive sayısı doğru), yalnızca liste
+yanıltıcı.
+
+**Rate limiting** — kısmen ✅ / ❌ ([#21](https://github.com/chavooosss/zenith/issues/21))
+
+| uç | 1500 istek (~7.800/sn) | sonuç |
+|---|---|---|
+| `/v1/cluster` (korumalı) | 1050 OK / 450 × 429 | ✅ ilk 429 → 1036. istek |
+| `/health` (public) | 1500 OK / 0 × 429 | ❌ sınır yok |
+
+Korumalı uçta davranış iddiayla birebir (1000 burst). Ama middleware yalnızca
+`protected` router'a bağlı; `/health`, `/metrics`, `/dashboard` kimlik de
+istemediği için sınırsız.
+
+**Plugin sistemi** ✅ — listeleme çalışıyor, geçersiz WASM HTTP 400 ile
+reddediliyor. (Geçerli bir WASM ile uçtan uca çalıştırma sınanmadı.)
+
+**gRPC gateway** ✅ kısmi — süreç ayağa kalkıyor, gRPC portunu dinliyor,
+hatasız başlıyor. Gerçek bir gRPC çağrısıyla proxy'leme **sınanmadı**
+(`grpcurl` yok).
+
+**Helm chart** ❌ → düzeltildi
+
+Denetim sırasında bulundu ve **bugünkü TLS değişikliğinin kaçırılmış bir
+etkisiydi**: `configmap.yaml` `bind_addr = "0.0.0.0"` + `jwt_secret` üretiyor,
+yani API HTTPS dinliyor. Ama `statefulset.yaml` sağlık kontrolleri şema
+belirtmiyordu; Kubernetes varsayılanı HTTP olduğu için probe'lar TLS portuna
+düz istek atacak, sürekli başarısız olacak ve pod'lar sonsuz yeniden
+başlayacaktı.
+
+Docker Compose healthcheck'i aynı gün düzeltilmişti; Helm tarafı gözden
+kaçmıştı ve Kubernetes kurulu olmadığı için hiç ortaya çıkmayacaktı.
+`scheme: HTTPS` eklendi.
+
+---
+
 ## Henüz test edilmeyenler
 
 Dürüstlük için: aşağıdaki iddialar bu denetimde **sınanmadı**. Çalışmadıkları
 anlamına gelmez — doğrulanmadıkları anlamına gelir.
 
-- NAT traversal / STUN public adres keşfi — gerçek NAT ortamı gerekiyor
-- Phi accrual hata tespiti (uyarlanabilir, saniyeler içinde)
-- Öngörülü yerleşim (Holt smoothing, 5 dk ufuk, güven ≥ 0.3) — yük dengeleme
-  zaten çalışmadığı için ([#15](https://github.com/chavooosss/zenith/issues/15))
-  bu katman ayrıca sınanmadı
-- Plugin sistemi (WASM yükleme/çalıştırma) — uçtan uca denenmedi
-- gRPC gateway
-- Kubernetes Helm chart
-- WASM sandbox sınırları (10 sn CPU, 64 MB) — birim testleri gerçek wasmtime
-  ile çalışıyor (`epoch_limit_kills_infinite_loop`,
-  `memory_cap_blocks_oversized_module`), ama uçtan uca sınanmadı
-- Rate limiting'in gerçek sınırı (1000 burst) — 300 istek denendi, hepsi geçti;
-  sınırın kendisi zorlanmadı
-- Dead node cleanup (2 dakika) — süre uzun olduğu için beklenmedi
-- Karışık işletim sistemi kümesi
-  ([#18](https://github.com/chavooosss/zenith/issues/18))
+Denetim sonunda geriye **dört** doğrulanmamış iddia kaldı. Üçü ortam
+kısıtından, biri bağımlılıktan sınanamadı:
+
+| iddia | neden sınanmadı |
+|---|---|
+| NAT traversal / STUN public adres keşfi | iki ayrı ev ağı gerekiyor, tek makinede simüle edilemez |
+| Kubernetes Helm chart (uçtan uca) | Kubernetes/helm kurulu değil — yalnızca dosya incelemesi yapıldı (ve bir hata bulundu) |
+| Öngörülü yerleşim (Holt, 5 dk ufuk, güven ≥ 0.3) | yük dengeleme zaten çalışmıyor ([#15](https://github.com/chavooosss/zenith/issues/15)); o düzelmeden bu katman anlamlı ölçülemez |
+| gRPC proxy'leme (çağrı düzeyinde) | `grpcurl` yok; gateway'in ayağa kalktığı doğrulandı, çağrı iletimi değil |
+
+Kısmen sınananlar:
+
+- **WASM sandbox sınırları** (10 sn CPU, 64 MB) — birim testleri gerçek
+  wasmtime ile koşuyor (`epoch_limit_kills_infinite_loop`,
+  `memory_cap_blocks_oversized_module`) ve geçiyor; uçtan uca plugin
+  çalıştırmayla sınanmadı.
+- **Plugin sistemi** — listeleme ve geçersiz WASM reddi doğrulandı; geçerli
+  bir WASM modülünün yüklenip çalıştırılması sınanmadı.
+- **Karışık işletim sistemi kümesi** — ortam yok
+  ([#18](https://github.com/chavooosss/zenith/issues/18)).
 
 ---
 
