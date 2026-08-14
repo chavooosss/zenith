@@ -441,6 +441,45 @@ pub async fn dashboard() -> impl IntoResponse {
     axum::response::Html(include_str!("dashboard.html"))
 }
 
+/// `GET /dashboard/session` — panel için oturum token'ı.
+///
+/// Panel node'un KENDİSİ tarafından sunuluyor; kullanıcının kendi
+/// makinesindeki paneli açıp elle JWT yapıştırması gereksiz bir engel.
+/// Bu uç, token'ı otomatik verir.
+///
+/// GÜVENLİK: yalnızca LOOPBACK'ten gelen isteğe cevap verilir. Aksi hâlde
+/// porta erişen herkes tam yetkili olurdu — daha önce ağ geçidinde
+/// kapatılan açığın aynısı. Uzaktan bağlanan panel token'ı elle ister.
+pub async fn dashboard_session(
+    State(state): State<ApiState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "oturum token'ı yalnızca yerel bağlantıya verilir",
+                "hint": "uzaktan bağlanırken panelden token girin"
+            })),
+        )
+            .into_response();
+    }
+
+    let Some(secret) = state.jwt_secret() else {
+        // Auth kapalıysa token da gerekmiyor.
+        return Json(serde_json::json!({"token": "", "auth_disabled": true})).into_response();
+    };
+
+    match crate::auth::generate_token("dashboard", vec!["admin".into()], 43_200, &secret) {
+        Ok(token) => Json(serde_json::json!({"token": token})).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("token üretilemedi: {e}")})),
+        )
+            .into_response(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Functions handler
 // ---------------------------------------------------------------------------
@@ -466,6 +505,12 @@ struct ClusterNodeInfo {
     capability: Option<zenith_core::NodeCapability>,
     load: zenith_core::NodeLoad,
     last_updated: u64,
+    /// Makinenin okunabilir adı — peer kaydından gelir, bilinmiyorsa `None`.
+    name: Option<String>,
+    /// Node-to-node adresi.
+    addr: Option<String>,
+    /// Raft lideri bu makine mi?
+    leader: bool,
 }
 
 pub async fn cluster_status(State(state): State<ApiState>) -> impl IntoResponse {
@@ -477,15 +522,47 @@ pub async fn cluster_status(State(state): State<ApiState>) -> impl IntoResponse 
             .into_response();
     };
 
+    // Ad ve adres peer kaydında duruyor; küme kaydında yok. Arayüz makineyi
+    // UUID yerine adıyla gösterebilsin diye birleştiriliyor.
+    let mut names: HashMap<zenith_core::NodeId, (String, String)> = HashMap::new();
+    if let Some(peers) = state.peer_registry() {
+        for p in peers.list().await {
+            names.insert(p.info.id, (p.info.name.to_string(), p.addr.to_string()));
+        }
+    }
+    // Bu makinenin kendi adı/adresi peer listesinde yok.
+    names.insert(
+        state.node_id(),
+        (
+            state.node_info.name.to_string(),
+            state.node_info.listen_addr.to_string(),
+        ),
+    );
+
+    // Lider HERHANGİ bir node'dan sorulabilmeli: follower'lar da lideri bilir.
+    let leader = match state.raft_handle() {
+        Some(raft) => raft.leader().await,
+        None => None,
+    };
+
     let nodes = registry.snapshot().await;
     let cluster: Vec<ClusterNodeInfo> = nodes
         .into_iter()
-        .map(|n| ClusterNodeInfo {
-            node_id: n.node_id,
-            alive: n.alive,
-            capability: n.capability,
-            load: n.load,
-            last_updated: n.last_updated,
+        .map(|n| {
+            let (name, addr) = names
+                .get(&n.node_id)
+                .cloned()
+                .map_or((None, None), |(nm, ad)| (Some(nm), Some(ad)));
+            ClusterNodeInfo {
+                leader: leader == Some(n.node_id),
+                node_id: n.node_id,
+                alive: n.alive,
+                capability: n.capability,
+                load: n.load,
+                last_updated: n.last_updated,
+                name,
+                addr,
+            }
         })
         .collect();
 
@@ -1371,12 +1448,186 @@ pub async fn list_files(
 
     let total_size = fs.total_size().await;
 
+    // Her dosya için parça sağlığı: kaç parçası şu an kümede erişilebilir.
+    //
+    // Bu sayı arayüzün en iddialı göstergesi ("9 parçadan 8'i yaşıyor,
+    // 2 kayıp daha tolere edilir"), dolayısıyla TAHMİN EDİLMEMELİ.
+    // "9 eksi çevrimdışı node sayısı" gibi bir kestirim yanlış olurdu:
+    // parçalar tutarlı karma ile dağıldığı için çevrimdışı bir makine o
+    // dosyanın hiç parçasını da tutuyor olabilir, altısını da.
+    let alive = shard_liveness(&state, &files).await;
+
+    let files_json: Vec<serde_json::Value> = files
+        .iter()
+        .map(|f| {
+            let mut v = serde_json::json!(f);
+            if let (Some(obj), Some(placement)) = (v.as_object_mut(), alive.get(&f.path)) {
+                let live = placement.iter().filter(|s| s.alive).count();
+                obj.insert("shards_alive".into(), serde_json::json!(live));
+                obj.insert("shards_total".into(), serde_json::json!(placement.len()));
+                obj.insert("shards".into(), serde_json::json!(placement));
+            }
+            v
+        })
+        .collect();
+
     Json(serde_json::json!({
-        "files": files,
+        "files": files_json,
         "count": files.len(),
         "total_size_bytes": total_size,
     }))
     .into_response()
+}
+
+/// Bir parçanın kümedeki yeri.
+///
+/// `node_id` = parçayı elinde tutan makine; `None` ise parça hiçbir
+/// erişilebilir makinede bulunamadı (kayıp ya da sahibi çevrimdışı).
+#[derive(Serialize)]
+struct ShardPlacement {
+    /// Dosyanın parça listesindeki sıra — 0..K-1 veri, K..N-1 eşlik.
+    index: usize,
+    key: String,
+    /// Parçanın bulunduğu makine (bulunamadıysa `None`).
+    node_id: Option<String>,
+    alive: bool,
+    /// Eşlik (parity) parçası mı? İlk `DATA_SHARDS` tanesi veri.
+    parity: bool,
+}
+
+/// Dosya başına parça yerleşimi ve canlılığı.
+///
+/// Peer başına TEK sorgu yapılır: tüm dosyaların parça anahtarları birleştirilip
+/// bir kerede sorulur. Dosya başına ya da parça başına sormak, 9 parçalı 100
+/// dosyada 900 istek ederdi.
+///
+/// Peer'lar eşzamanlı sorgulanır; cevap vermeyen biri diğerlerini bekletmez
+/// (wire çağrılarının kendi zaman aşımı var).
+async fn shard_liveness(
+    state: &ApiState,
+    files: &[zenith_system::FileMetadata],
+) -> HashMap<String, Vec<ShardPlacement>> {
+    use std::collections::HashSet;
+
+    let mut result = HashMap::new();
+    if files.is_empty() {
+        return result;
+    }
+
+    // DİKKAT — doğru kaynak KV metadata'sındaki `shard_keys`.
+    //
+    // `FileMetadata.chunk_keys` kullanılmaz: dosya deposu orada 9 adet
+    // rastgele UUID üretiyor ama o anahtarlarla hiçbir yere parça yazmıyor
+    // (tüm blok SQLite'ta tek parça duruyor). Alanın dokümanı "erasure
+    // coding parçalarının ID'leri" dese de öyle değil; oradan sayarsak
+    // her dosya "0/9 parça yaşıyor" görünürdü.
+    //
+    // Gerçek RS(6,3) shard'ları yükleme sırasında chunk store'a yazılıp
+    // anahtarları KV'ye `__file_meta__:{path}` altında saklanıyor —
+    // indirmede kurtarma da bu listeyi kullanıyor.
+    let mut per_file: HashMap<String, Vec<ChunkKey>> = HashMap::new();
+    if let Some(kv) = state.kv_store() {
+        for f in files {
+            let meta_key = format!("__file_meta__:{}", f.path);
+            let Some(entry) = kv.get(&meta_key).await else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_slice::<serde_json::Value>(&entry.value) else {
+                continue;
+            };
+            let keys: Vec<ChunkKey> = val
+                .get("shard_keys")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .filter_map(|s| s.parse::<ChunkKey>().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !keys.is_empty() {
+                per_file.insert(f.path.clone(), keys);
+            }
+        }
+    }
+    if per_file.is_empty() {
+        return result;
+    }
+
+    // Tüm dosyaların parça anahtarlarını tekilleştir.
+    let mut all_keys: HashSet<ChunkKey> = HashSet::new();
+    for keys in per_file.values() {
+        all_keys.extend(keys.iter().copied());
+    }
+    let key_list: Vec<ChunkKey> = all_keys.into_iter().collect();
+
+    // Anahtar -> parçayı tutan makine. Yerleşim TAHMİN EDİLMEZ: her makineye
+    // gerçekten sorulur. (Arayüz eskiden dosya yolunu hash'leyip sırayla
+    // dağıtarak "hangi parça hangi makinede" haritası çiziyordu; Zenith
+    // parçaları dosya yoluna göre değil chunk anahtarına göre dağıttığı için
+    // o harita hayalîydi.)
+    let mut owner: HashMap<ChunkKey, String> = HashMap::new();
+
+    // Yerelde bulunanlar.
+    if let Some(chunks) = state.chunks() {
+        let me = state.node_id().to_string();
+        for key in &key_list {
+            if chunks.has(*key).await {
+                owner.insert(*key, me.clone());
+            }
+        }
+    }
+
+    // Peer'lara tek seferde sor — hangi peer'ın hangi anahtarı verdiğini koru.
+    if let (Some(peers), Some(transport)) = (state.peer_registry(), state.wire_transport()) {
+        let mut set = tokio::task::JoinSet::new();
+        for peer in peers.list().await {
+            let keys = key_list.clone();
+            let info = state.node_info.clone();
+            let tr = transport.clone();
+            let pid = peer.info.id.to_string();
+            set.spawn(async move {
+                (
+                    pid,
+                    zenith_net::have_chunks(peer.addr, keys, info, &tr).await,
+                )
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok((pid, Ok(present))) => {
+                    for k in present {
+                        // Yerel kopya önceliklidir; tek-sahip modelinde zaten
+                        // çakışma beklenmez ama ilk cevap kazanır.
+                        owner.entry(k).or_insert_with(|| pid.clone());
+                    }
+                }
+                Ok((_, Err(e))) => {
+                    tracing::debug!(error = %e, "peer parça varlık sorgusu başarısız");
+                }
+                Err(e) => tracing::debug!(error = %e, "parça varlık görevi düştü"),
+            }
+        }
+    }
+
+    for (path, keys) in per_file {
+        let placement: Vec<ShardPlacement> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let node_id = owner.get(k).cloned();
+                ShardPlacement {
+                    index: i,
+                    key: k.to_string(),
+                    alive: node_id.is_some(),
+                    node_id,
+                    parity: i >= zenith_storage::DATA_SHARDS,
+                }
+            })
+            .collect();
+        result.insert(path, placement);
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -1734,7 +1985,9 @@ pub fn router(state: ApiState) -> Router {
     let public = Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics))
-        .route("/dashboard", get(dashboard));
+        .route("/dashboard", get(dashboard))
+        // Yalnızca loopback'e token verir; kendi içinde kontrol eder.
+        .route("/dashboard/session", get(dashboard_session));
 
     // Protected: JWT gerekli + rate limited.
     let protected = Router::new()

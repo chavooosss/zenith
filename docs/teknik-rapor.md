@@ -1,4 +1,4 @@
-# Zenith Grid OS — Teknik Rapor
+﻿# Zenith Grid OS — Teknik Rapor
 
 **Sürüm:** 0.2.0 (yayınlanmadı) · **Tarih:** Ağustos 2026
 **Geliştirici:** Veli Ercan · **Dil:** Rust · **Lisans:** Apache 2.0
@@ -13,7 +13,7 @@ bir sistemdir. Amaç, veri merkezi donanımı varsaymadan; birbirinden farklı,
 güvenilmez ve ev tipi ağların arkasındaki makinelerden dayanıklı bir küme
 kurmaktır.
 
-Sistem Rust ile sıfırdan yazılmıştır: 27.141 satır, 13 modül, 414 otomatik
+Sistem Rust ile sıfırdan yazılmıştır: 28.133 satır, 13 modül, 426 otomatik
 test. Harici hiçbir servise bağımlı değildir — veritabanı sunucusu, konteyner
 altyapısı veya bulut servisi gerektirmez. Tek bir çalıştırılabilir dosyadır.
 

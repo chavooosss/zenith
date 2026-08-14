@@ -111,6 +111,24 @@ pub enum WireMessage {
         error: Option<String>,
     },
 
+    /// "Bu parçalardan hangileri sende var?"
+    ///
+    /// Bir dosyanın kaç parçasının kümede yaşadığını saymak için kullanılır.
+    /// Parça başına ayrı soru sormak yerine tek mesajda toplu sorulur; peer
+    /// başına tek gidiş-dönüş yeter.
+    ChunkHaveRequest {
+        from: NodeId,
+        keys: Vec<ChunkKey>,
+    },
+
+    /// `ChunkHaveRequest`'e yanıt: sorulanlardan SAHİP OLUNANLAR.
+    ///
+    /// Yalnızca var olanlar döner (boolean dizisi yerine); hem daha küçük hem
+    /// de sıra kaymasına karşı bağışık.
+    ChunkHaveResponse {
+        present: Vec<ChunkKey>,
+    },
+
     /// Follower, bir KV yazmasını lidere iletir.
     ///
     /// Yazmalar consensus'tan geçmek zorunda ama sadece lider propose

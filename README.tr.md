@@ -1,8 +1,8 @@
-# Zenith Grid OS
+﻿# Zenith Grid OS
 
 **Zaten sahip olduğun cihazları tek bir dayanıklı kişisel bulut'a dönüştür.** Zenith, eski laptop ve masaüstü bilgisayarlarının CPU, RAM ve depolamasını tek bir grid'de birleştirir: dosyalar erasure coding ile cihazlara dağılır — bir makine ölse hiçbir şey kaybolmaz — ve ağır işler en boştaki node'da çalışır.
 
-**414 test · 13 crate · ~27.141 satır Rust · clippy temiz**
+**426 test · 13 crate · ~28.133 satır Rust · clippy temiz**
 
 👉 İlk kez mi kuruyorsunuz? [Başlangıç Kılavuzu](QUICKSTART.md)
 
@@ -32,7 +32,7 @@ Datacenter orkestratörlerinin (Kubernetes, Nomad) aksine Zenith, insanların ev
 
 ### Gelecek Vizyon
 
-Zenith şu anda Linux üzerinde çalışmaktadır. İlerleyen fazlarda **Windows** ve **Android** desteği eklenerek tam çapraz platform (cross-platform) mesh ağı kurulacaktır. Ev bilgisayarı + telefon + sunucu = tek birleşik grid.
+Zenith bugün **Linux ve Windows** üzerinde çalışıyor; her ikisi de sürekli tümleştirmede (CI) derleniyor ve gösteri betikleri iki platformda da koşuyor. ARM64 için çapraz derleme yapılıyor. Sırada **Android** var: ev bilgisayarı + telefon + sunucu = tek birleşik grid.
 
 ---
 
@@ -105,7 +105,7 @@ Ayrıca `sdk/python` altında sıfır bağımlılıklı **Python SDK** var (gör
 ### Depolama
 - İçerik adresli chunk deposu (SHA-256 anahtarlı)
 - Reed-Solomon RS(6,3) erasure coding (6 veri + 3 parite shard'ı, herhangi 6'sı yeterli)
-- İndirmede shard'lar lokal store'dan veya peer'lardan toplanır (HTTP peer-fetch), decode edilir, SHA-256 doğrulanır
+- İndirmede shard'lar lokal store'dan ya da peer'lardan şifreli node-to-node protokolüyle toplanır, decode edilir, SHA-256 doğrulanır
 - Eşlere otomatik shard replikasyonu
 - Dosya transfer protokolü (chunk gönder/al)
 
@@ -121,7 +121,7 @@ Ayrıca `sdk/python` altında sıfır bağımlılıklı **Python SDK** var (gör
 - Kapsam tabanlı yetkilendirme ile JWT kimlik doğrulama
 - IP başına token bucket hız sınırlama (1000 patlama, 200/sn yenileme)
 - Görev başına fence token'lar için HKDF grid anahtar türetme
-- Tüm node-to-node iletişim için mTLS
+- Node'lar arası tüm trafik wire protokolünden gider; TLS/QUIC yapılandırıldığında şifreli ve karşılıklı doğrulanmış (mTLS) olur. İstemci-node HTTP API'sinde henüz TLS yok.
 
 ### Yapay Zeka ve Tahmin
 - Metrik halka tamponu (360 örnek, 10sn aralıkla 1 saat)
@@ -201,7 +201,7 @@ curl http://localhost:9082/v1/kv/merhaba -H "Authorization: Bearer $TOKEN"
 ## Test
 
 ```bash
-# Tüm 414 testi çalıştır
+# Tüm 426 testi çalıştır
 cargo test --workspace
 
 # Clippy (sıfır uyarı)
@@ -242,7 +242,8 @@ GitHub Actions ile `ubuntu-latest` üzerinde 7 iş (+ Windows):
 - [x] **Faz 8.5** — QUIC taşıma + gerçek mTLS (grid-secret CA) + RFC 5389 STUN + PreVote + HMAC'li discovery
 - [x] İki-laptop LAN doğrulandı (QUIC + mTLS + dosya + fault tolerance, gerçek WiFi)
 - [~] İki ayrı NAT arası hole punching (paketler geçiyor; uçtan uca NAT tipine bağlı — sürüyor)
-- [ ] **Faz 9** — Çapraz platform (Windows + Android desteği, evrensel mesh)
+- [x] Windows desteği (CI'da derleniyor, killer-demo.ps1 çalışıyor)
+- [ ] **Faz 9** — Android desteği (evrensel mesh)
 
 ---
 
@@ -258,7 +259,7 @@ GitHub Actions ile `ubuntu-latest` üzerinde 7 iş (+ Windows):
 - **Kimlik Doğrulama:** JWT (jsonwebtoken) + HMAC
 - **Erasure Coding:** reed-solomon-erasure
 - **Kripto:** sha2 + HKDF anahtar türetme
-- **Platform:** Şu anda Linux — ileride Windows + Android
+- **Platform:** Linux ve Windows (ikisi de CI'da derleniyor), ARM64 çapraz derleme — ileride Android
 
 ---
 

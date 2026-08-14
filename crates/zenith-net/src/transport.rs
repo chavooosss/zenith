@@ -111,6 +111,14 @@ pub trait MessageHandler: Send + Sync + std::fmt::Debug {
         Ok(None)
     }
 
+    /// Peer "şu parçalar sende var mı?" diye sorduğunda çağrılır.
+    ///
+    /// Sorulanlardan sahip olunanları döner. Varsayılan boş liste — parça
+    /// deposuna erişimi olmayan handler'lar için doğru cevap budur.
+    async fn have_chunks(&self, _keys: Vec<ChunkKey>) -> Result<Vec<ChunkKey>> {
+        Ok(Vec::new())
+    }
+
     /// Peer bir KV yazmasını lidere iletmek istediğinde (`KvForward`) çağrılır.
     ///
     /// `Ok(Some(index))` = kabul edildi, raft'a propose edildi.
@@ -169,6 +177,12 @@ impl MessageHandler for DefaultMessageHandler {
             }
             WireMessage::KvForwardResponse { index, error } => {
                 debug!(%peer, ?index, ?error, "kv forward response received");
+            }
+            WireMessage::ChunkHaveRequest { from, keys } => {
+                debug!(%peer, %from, sorulan = keys.len(), "parça varlık sorgusu (handler yok)");
+            }
+            WireMessage::ChunkHaveResponse { present } => {
+                debug!(%peer, mevcut = present.len(), "parça varlık yanıtı");
             }
             WireMessage::RaftConsensus { from, payload } => {
                 debug!(%peer, %from, bytes = payload.len(), "raft consensus message received (no handler registered)");
@@ -433,6 +447,16 @@ where
                 continue;
             }
 
+            WireMessage::ChunkHaveRequest { from, keys } => {
+                debug!(%peer, %from, sorulan = keys.len(), "parça varlık sorgusu");
+                let present = handler.have_chunks(keys.clone()).await.unwrap_or_else(|e| {
+                    warn!(%peer, error = %e, "parça varlık sorgusu başarısız");
+                    Vec::new()
+                });
+                write_frame(&mut writer, &WireMessage::ChunkHaveResponse { present }).await?;
+                continue;
+            }
+
             WireMessage::ChunkPushAck { key, error } => {
                 if let Some(e) = error {
                     warn!(%peer, %key, error = %e, "chunk push rejected by peer");
@@ -450,6 +474,10 @@ where
 
             WireMessage::KvForwardResponse { .. } => {
                 warn!(%peer, "sunucu döngüsünde beklenmeyen kv forward response");
+            }
+
+            WireMessage::ChunkHaveResponse { .. } => {
+                warn!(%peer, "sunucu döngüsünde beklenmeyen parça varlık yanıtı");
             }
 
             WireMessage::RaftConsensus { .. } => {
@@ -856,6 +884,65 @@ pub(crate) async fn build_chunk_response(
             data: Vec::new(),
             error: Some(e.to_string()),
         },
+    }
+}
+
+/// Peer'a "şu parçalardan hangileri sende var?" diye sorar.
+///
+/// Dönen liste, sorulanların peer'da BULUNAN alt kümesidir. Parça başına
+/// ayrı çağrı yerine tek gidiş-dönüş; bir dosyanın 9 parçası için 9 değil
+/// 1 istek gider.
+pub async fn have_chunks(
+    peer: SocketAddr,
+    keys: Vec<zenith_core::ChunkKey>,
+    node_info: NodeInfo,
+    transport: &WireTransport,
+) -> Result<Vec<zenith_core::ChunkKey>> {
+    with_peer_timeout(peer, "parça varlık sorgusu", async {
+        let stream = open_client_stream(peer, transport).await?;
+        match stream {
+            ClientStream::Plain(s) => have_chunks_on_stream(s, keys, node_info).await,
+            ClientStream::Tls(s) => have_chunks_on_stream(*s, keys, node_info).await,
+            ClientStream::Quic(s) => have_chunks_on_stream(*s, keys, node_info).await,
+        }
+    })
+    .await
+}
+
+async fn have_chunks_on_stream<S>(
+    stream: S,
+    keys: Vec<zenith_core::ChunkKey>,
+    node_info: NodeInfo,
+) -> Result<Vec<zenith_core::ChunkKey>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = split(stream);
+
+    write_frame(&mut writer, &WireMessage::handshake(node_info.clone())).await?;
+    match read_frame(&mut reader).await? {
+        WireMessage::Handshake { .. } => {}
+        other => {
+            return Err(ZenithError::Network(NetworkError::Protocol(format!(
+                "expected handshake response, got {other:?}"
+            ))))
+        }
+    }
+
+    write_frame(
+        &mut writer,
+        &WireMessage::ChunkHaveRequest {
+            from: node_info.id,
+            keys,
+        },
+    )
+    .await?;
+
+    match read_frame(&mut reader).await? {
+        WireMessage::ChunkHaveResponse { present } => Ok(present),
+        other => Err(ZenithError::Network(NetworkError::Protocol(format!(
+            "expected chunk have response, got {other:?}"
+        )))),
     }
 }
 

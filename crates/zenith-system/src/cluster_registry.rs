@@ -321,6 +321,7 @@ mod tests {
             active_tasks: 3,
             active_connections: 10,
             measured_at: 0,
+            ..Default::default()
         };
         reg.update_load(id, load.clone()).await;
 
