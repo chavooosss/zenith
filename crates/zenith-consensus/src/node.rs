@@ -37,12 +37,33 @@ pub enum ConsensusEvent {
 /// Bu arayüz olmadan compaction sonrası geride kalan bir node kümeye bir daha
 /// asla yetişemez: ihtiyaç duyduğu entry'ler silinmiştir ve yerine koyacak
 /// bir durum fotoğrafı yoktur.
+/// Fotoğrafın yazıldığı hedef.
+///
+/// Durum makinesi tamamını belleğe toplamak yerine parça parça buraya
+/// yazar; parçalar doğrudan diske iner.
+#[async_trait::async_trait]
+pub trait SnapshotSink: Send {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<()>;
+}
+
+/// Fotoğrafın okunduğu kaynak.
+///
+/// `None` dönene kadar çağrılır — dosya sonu.
+#[async_trait::async_trait]
+pub trait SnapshotSource: Send {
+    async fn read_chunk(&mut self) -> Result<Option<Vec<u8>>>;
+}
+
 #[async_trait::async_trait]
 pub trait StateSnapshot: Send + Sync + 'static {
-    /// Durum makinesinin o anki hâlini serileştirir.
-    async fn capture(&self) -> Vec<u8>;
-    /// Alınan fotoğrafı uygular — mevcut durumun YERİNE geçer.
-    async fn restore(&self, data: &[u8]);
+    /// Durum makinesinin o anki hâlini `sink`'e yazar.
+    ///
+    /// Parça parça yazmak esas: eskiden `Vec<u8>` dönüyordu ve durumun
+    /// tamamının ikinci bir kopyası bellekte oluşuyordu.
+    async fn capture_into(&self, sink: &mut dyn SnapshotSink) -> Result<()>;
+
+    /// Fotoğrafı `src`'den okuyup uygular — mevcut durumun YERİNE geçer.
+    async fn restore_from(&self, src: &mut dyn SnapshotSource) -> Result<()>;
 }
 
 /// Raft node'una gönderilen komutlar.
@@ -207,6 +228,47 @@ pub struct RaftNode {
     /// Lider: her follower'a gönderilecek bir sonraki fotoğraf parçasının
     /// konumu. Fotoğraf değişirse (yeni index) baştan başlanır.
     snapshot_progress: HashMap<NodeId, SnapshotProgress>,
+}
+
+/// Fotoğrafı storage'ın staging akışına yazan sink.
+///
+/// Ömrü kısa tutulur: yazma bitince düşürülür ve `commit_snapshot_write`
+/// çağrılır (storage'ı aynı anda iki kez ödünç almamak için).
+struct StorageSink<'a> {
+    storage: &'a mut Box<dyn RaftStorage>,
+    written: u64,
+}
+
+#[async_trait::async_trait]
+impl SnapshotSink for StorageSink<'_> {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<()> {
+        self.storage
+            .append_snapshot_chunk(self.written, chunk)
+            .await?;
+        self.written += chunk.len() as u64;
+        Ok(())
+    }
+}
+
+/// Kayıtlı fotoğrafı parça parça okuyan kaynak.
+struct StorageSource<'a> {
+    storage: &'a dyn RaftStorage,
+    offset: u64,
+}
+
+#[async_trait::async_trait]
+impl SnapshotSource for StorageSource<'_> {
+    async fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        let chunk = self
+            .storage
+            .load_snapshot_range(self.offset, crate::timer::SNAPSHOT_CHUNK_BYTES)
+            .await?;
+        if chunk.is_empty() {
+            return Ok(None);
+        }
+        self.offset += chunk.len() as u64;
+        Ok(Some(chunk))
+    }
 }
 
 /// Follower tarafında süren fotoğraf aktarımının durumu.
@@ -708,21 +770,25 @@ impl RaftNode {
                 warn!(id = %self.id, error = %e, "fotoğraf sonrası log kırpılamadı");
             }
 
-            // Durum makinesine uygula.
+            // Durum makinesine uygula — diskten parça parça okuyarak.
             if let Some(sm) = self.state_snapshot.clone() {
-                match self.storage.load_snapshot_data().await {
-                    Ok(data) => {
-                        let bytes = data.len();
-                        sm.restore(&data).await;
-                        info!(
-                            id = %self.id,
-                            last_included_index,
-                            bytes,
-                            "durum fotoğrafı uygulandı — kümeye yetişildi"
-                        );
-                    }
+                let bytes = self.storage.snapshot_len().await.unwrap_or(0);
+                let restored = {
+                    let mut src = StorageSource {
+                        storage: self.storage.as_ref(),
+                        offset: 0,
+                    };
+                    sm.restore_from(&mut src).await
+                };
+                match restored {
+                    Ok(()) => info!(
+                        id = %self.id,
+                        last_included_index,
+                        bytes,
+                        "durum fotoğrafı uygulandı — kümeye yetişildi"
+                    ),
                     Err(e) => {
-                        warn!(id = %self.id, error = %e, "fotoğraf uygulanamadı — okunamadı");
+                        warn!(id = %self.id, error = %e, "fotoğraf uygulanamadı");
                     }
                 }
             } else {
@@ -1560,8 +1626,25 @@ impl RaftNode {
             return;
         };
 
-        let data = sm.capture().await;
-        if let Err(e) = self.storage.save_snapshot_data(&data).await {
+        // Fotoğrafı doğrudan staging dosyasına yazdır — durumun tamamının
+        // ikinci bir kopyası bellekte oluşmasın.
+        if let Err(e) = self.storage.begin_snapshot_write().await {
+            warn!(id = %self.id, error = %e, "fotoğraf yazması başlatılamadı — compaction iptal");
+            return;
+        }
+        let capture = {
+            let mut sink = StorageSink {
+                storage: &mut self.storage,
+                written: 0,
+            };
+            sm.capture_into(&mut sink).await
+        };
+        if let Err(e) = capture {
+            warn!(id = %self.id, error = %e, "fotoğraf alınamadı — compaction iptal");
+            self.storage.abort_snapshot_write().await;
+            return;
+        }
+        if let Err(e) = self.storage.commit_snapshot_write().await {
             warn!(id = %self.id, error = %e, "fotoğraf verisi persist edilemedi — compaction iptal");
             return;
         }
@@ -2185,11 +2268,17 @@ mod tests {
 
     #[async_trait::async_trait]
     impl StateSnapshot for FakeState {
-        async fn capture(&self) -> Vec<u8> {
-            self.captured.lock().await.clone()
+        async fn capture_into(&self, sink: &mut dyn SnapshotSink) -> Result<()> {
+            let data = self.captured.lock().await.clone();
+            sink.write_chunk(&data).await
         }
-        async fn restore(&self, data: &[u8]) {
-            *self.restored.lock().await = Some(data.to_vec());
+        async fn restore_from(&self, src: &mut dyn SnapshotSource) -> Result<()> {
+            let mut all = Vec::new();
+            while let Some(chunk) = src.read_chunk().await? {
+                all.extend_from_slice(&chunk);
+            }
+            *self.restored.lock().await = Some(all);
+            Ok(())
         }
     }
 
