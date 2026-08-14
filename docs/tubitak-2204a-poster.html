@@ -1,0 +1,478 @@
+<title>Zenith — TÜBİTAK 2204-A Poster</title>
+
+<style>
+  :root {
+    --paper: #FCFCFB;
+    --ink: #14181D;
+    --ink-soft: #5A6672;
+    --ink-faint: #8A939C;
+    --rule: #DCE1E5;
+    --surface: #F1F4F6;
+    --unstable: #C0442F;
+    --stable: #1573BE;
+    --stable-wash: #E4EFF8;
+    --unstable-wash: #F8E8E4;
+
+    --display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --data: "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+    --page-bg: #E7EAED;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --page-bg: #1A1E22; }
+  }
+  :root[data-theme="dark"] { --page-bg: #1A1E22; }
+
+  body {
+    background: var(--page-bg);
+    color: var(--ink);
+    font-family: var(--body);
+    margin: 0;
+    padding: 24px 16px;
+    line-height: 1.5;
+  }
+
+  .poster {
+    background: var(--paper);
+    max-width: 940px;
+    margin: 0 auto;
+    padding: 56px 56px 40px;
+    box-shadow: 0 2px 24px rgba(20, 24, 29, .18);
+    display: flex;
+    flex-direction: column;
+    gap: 34px;
+  }
+
+  /* ---------- başlık ---------- */
+  .masthead { display: flex; flex-direction: column; gap: 18px; }
+  .eyebrow {
+    font-size: 12px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--ink-faint); font-weight: 600;
+    display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+  }
+  .eyebrow .mark { display: inline-flex; }
+  h1 {
+    font-family: var(--display);
+    font-size: clamp(30px, 4.4vw, 46px);
+    line-height: 1.12; margin: 0; text-wrap: balance; font-weight: 600;
+    letter-spacing: -.01em;
+  }
+  .subtitle {
+    font-size: clamp(15px, 1.9vw, 19px); color: var(--ink-soft);
+    margin: 0; max-width: 62ch; text-wrap: balance;
+  }
+  .byline {
+    display: flex; gap: 28px; flex-wrap: wrap;
+    padding-top: 16px; border-top: 2px solid var(--ink);
+    font-size: 13px;
+  }
+  .byline div { display: flex; flex-direction: column; gap: 2px; }
+  .byline dt { color: var(--ink-faint); font-size: 11px; letter-spacing: .09em; text-transform: uppercase; }
+  .byline dd { margin: 0; font-weight: 600; }
+
+  /* ---------- araştırma sorusu ---------- */
+  .question {
+    background: var(--surface);
+    border-left: 4px solid var(--stable);
+    padding: 24px 28px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .question .label {
+    font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--stable); font-weight: 700;
+  }
+  .question p {
+    margin: 0; font-family: var(--display); font-size: clamp(17px, 2.3vw, 23px);
+    line-height: 1.35; text-wrap: balance;
+  }
+
+  /* ---------- ızgara ---------- */
+  .columns { display: grid; grid-template-columns: 1fr 1.25fr; gap: 38px; align-items: start; }
+  @media (max-width: 760px) { .columns { grid-template-columns: 1fr; } }
+  .col { display: flex; flex-direction: column; gap: 28px; }
+
+  section { display: flex; flex-direction: column; gap: 12px; }
+  h2 {
+    font-size: 12px; letter-spacing: .14em; text-transform: uppercase;
+    margin: 0; color: var(--ink); font-weight: 700;
+    padding-bottom: 7px; border-bottom: 1.5px solid var(--ink);
+  }
+  h3 { font-size: 14px; margin: 0; font-weight: 700; }
+  p { margin: 0; font-size: 14px; }
+  .muted { color: var(--ink-soft); }
+
+  ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; font-size: 14px; }
+  li::marker { color: var(--ink-faint); }
+
+  .hyp { display: flex; flex-direction: column; gap: 10px; }
+  .hyp .item { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; }
+  .tag {
+    font-family: var(--data); font-size: 11px; font-weight: 700;
+    background: var(--ink); color: var(--paper); padding: 2px 7px; border-radius: 3px;
+    line-height: 1.6;
+  }
+  .tag.ok { background: var(--stable); }
+
+  /* ---------- tablolar ---------- */
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); }
+  thead th {
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--ink-soft); border-bottom: 1.5px solid var(--ink); font-weight: 600;
+  }
+  td.num, th.num { text-align: right; font-family: var(--data); font-variant-numeric: tabular-nums; }
+  tr.highlight td { background: var(--surface); font-weight: 700; }
+  .cell-unstable { color: var(--unstable); font-weight: 700; }
+  .cell-stable { color: var(--stable); font-weight: 700; }
+
+  /* ---------- grafik ---------- */
+  figure { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+  figcaption { font-size: 12px; color: var(--ink-soft); line-height: 1.45; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .swatch { width: 13px; height: 13px; border-radius: 3px; display: inline-block; }
+  .chart { width: 100%; height: auto; display: block; }
+
+  /* ---------- sonuç ---------- */
+  .finding {
+    display: grid; grid-template-columns: auto 1fr; gap: 12px;
+    align-items: baseline; font-size: 14px;
+  }
+  .finding .n {
+    font-family: var(--data); font-size: 11px; font-weight: 700;
+    color: var(--ink-faint);
+  }
+  .conclusion {
+    border-top: 2px solid var(--ink); border-bottom: 2px solid var(--ink);
+    padding: 26px 0; display: flex; flex-direction: column; gap: 14px;
+  }
+  .conclusion .lead {
+    font-family: var(--display); font-size: clamp(18px, 2.4vw, 25px);
+    line-height: 1.32; margin: 0; text-wrap: balance;
+  }
+  .conclusion .lead em { font-style: normal; color: var(--stable); }
+  .practical { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 760px) { .practical { grid-template-columns: 1fr; } }
+
+  .limits { background: var(--surface); padding: 20px 24px; display: flex; flex-direction: column; gap: 10px; }
+  .limits h2 { border-bottom-color: var(--ink-soft); }
+
+  footer {
+    display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+    font-size: 11.5px; color: var(--ink-faint);
+    border-top: 1px solid var(--rule); padding-top: 14px;
+  }
+  footer code { font-family: var(--data); }
+
+  @media print {
+    @page { size: 700mm 1000mm; margin: 0; }
+    body { background: #fff; padding: 0; }
+    .poster { box-shadow: none; max-width: none; }
+  }
+</style>
+
+<div class="poster">
+
+  <header class="masthead">
+    <div class="eyebrow">
+      <span class="mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="3.2" r="1.7" stroke="#14181D" stroke-width="1.3"/>
+          <circle cx="17.4" cy="5.1" r="1.7" fill="#14181D"/>
+          <circle cx="20.8" cy="9.7" r="1.7" fill="#14181D"/>
+          <circle cx="20.8" cy="15.4" r="1.7" fill="#14181D"/>
+          <circle cx="17.4" cy="19.9" r="1.7" fill="#14181D"/>
+          <circle cx="12" cy="21.8" r="1.7" fill="#14181D"/>
+          <circle cx="6.6" cy="19.9" r="1.7" fill="#14181D"/>
+          <circle cx="3.2" cy="15.4" r="1.7" fill="#14181D"/>
+          <circle cx="3.2" cy="9.7" r="1.7" fill="#14181D"/>
+        </svg>
+      </span>
+      <span>TÜBİTAK 2204-A Lise Öğrencileri Araştırma Projeleri Yarışması</span>
+      <span>·</span>
+      <span>Yazılım</span>
+    </div>
+
+    <h1>Sıradan bilgisayarlardan kurulan kümelerde consensus kararlılığı</h1>
+    <p class="subtitle">
+      Düğüm sayısı arttıkça bozulan lider seçimi ve oy hakkı sınırlamasının etkisi
+    </p>
+
+    <!--
+      OKUL / DANIŞMAN BURAYA.
+      Okullar açılıp bilgi netleşince aşağıya iki satır ekle:
+        <div><dt>Okul</dt><dd>… Anadolu Lisesi</dd></div>
+        <div><dt>Danışman</dt><dd>…</dd></div>
+      2204-A'da danışman öğretmen ZORUNLU DEĞİLDİR; bireysel başvuruda bu
+      satır hiç eklenmeyebilir.
+    -->
+    <dl class="byline">
+      <div><dt>Öğrenci</dt><dd>Veli Ercan</dd></div>
+      <div><dt>Tarih</dt><dd>Ağustos 2026</dd></div>
+      <div><dt>Araştırma aracı</dt><dd>28.133 satır Rust · 13 modül · 426 test</dd></div>
+      <div><dt>Ölçüm</dt><dd>8 sn gözlem · 0/200/300 ms gecikme</dd></div>
+    </dl>
+  </header>
+
+  <div class="question">
+    <span class="label">Araştırma sorusu</span>
+    <p>
+      Ağ gecikmesi altında, kümeye düğüm eklendikçe lider seçiminin kararlılığı
+      nasıl değişir? Bu bozulma küme büyüklüğünden ayrıştırılabilir mi?
+    </p>
+  </div>
+
+  <div class="columns">
+
+    <!-- ================= SOL ================= -->
+    <div class="col">
+
+      <section>
+        <h2>Problem</h2>
+        <p>
+          Evlerde ve okullarda kullanılmayan bilgisayarlar birikir. Tek tek güçsüzdürler,
+          birleştirildiklerinde anlamlı bir hesaplama ve depolama havuzu olurlar. Ancak
+          mevcut dağıtık sistem yazılımları veri merkezi varsayımlarıyla tasarlanmıştır.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Veri merkezi varsayımı</th><th>Ev/okul gerçeği</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Makineler sürekli açık</td><td>Kapanır, uyur, taşınır</td></tr>
+              <tr><td>Sabit IP, doğrudan erişim</td><td>NAT arkası</td></tr>
+              <tr><td>Sertifika altyapısı var</td><td>Kimse evde CA işletmez</td></tr>
+              <tr class="highlight"><td>Gecikme &lt; 1 ms</td><td>10–300 ms</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">
+          En kritik fark <strong>ağ gecikmesidir</strong> — ve Raft'ta her karar
+          üyelerin yarısından fazlasının onayını gerektirir.
+        </p>
+      </section>
+
+      <section>
+        <h2>Hipotezler</h2>
+        <div class="hyp">
+          <div class="item">
+            <span class="tag">H1</span>
+            <p>Üye sayısı arttıkça seçim penceresinde yeterli onay toplamak zorlaşır;
+              kararsızlık hem gecikmeyle hem düğüm sayısıyla artar.</p>
+          </div>
+          <div class="item">
+            <span class="tag ok">H2</span>
+            <p>Kararsızlığın kaynağı toplam düğüm sayısı değil, <strong>oy kullanan</strong>
+              düğüm sayısıdır. Oy kullanan sayı sabitlenirse küme büyüse bile kararlılık korunur.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>Yöntem</h2>
+        <p>
+          Soruyu ölçmek için hazır bir sistem kullanılmadı; araç sıfırdan yazıldı.
+          Gerekçe: ölçüm için iki yetenek gerekiyordu — <strong>denetimli gecikme
+          enjeksiyonu</strong> ve <strong>oy hakkının düğüm düzeyinde kapatılabilmesi</strong>.
+        </p>
+        <ul>
+          <li><strong>Bağımlı değişken:</strong> 8 saniyelik pencerede gerçekleşen
+            lider seçim turu sayısı (1 = kararlı).</li>
+          <li><strong>Bağımsız:</strong> yapay gecikme (0/200/300 ms), düğüm sayısı
+            (10/20), oy kullanan düğüm sayısı (tümü / 5).</li>
+          <li><strong>Kontrol:</strong> donanım, seçim penceresi, gözlem süresi sabit.</li>
+        </ul>
+        <p class="muted">
+          Tüm düğümler tek makinede çalıştığından aralarında doğal gecikme yoktur;
+          alınan her ağ çerçevesine sabit gecikme uygulanmıştır.
+        </p>
+      </section>
+
+    </div>
+
+    <!-- ================= SAĞ ================= -->
+    <div class="col">
+
+      <section>
+        <h2>Bulgu — lider kararlılığı</h2>
+
+        <figure>
+          <div class="legend">
+            <span><i class="swatch" style="background:#C0442F"></i> Tüm düğümler oy kullanıyor</span>
+            <span><i class="swatch" style="background:#1573BE"></i> Yalnızca 5 düğüm oy kullanıyor</span>
+          </div>
+
+          <svg class="chart" viewBox="0 0 560 300" role="img"
+               aria-label="300 ms gecikmede lider seçim turu sayısı. 10 düğümde tüm düğümler oy kullanırken 6, 5 düğüm oy kullanırken 3. 20 düğümde sırasıyla 13 ve 4.">
+            <!-- ızgara -->
+            <g stroke="#DCE1E5" stroke-width="1">
+              <line x1="54" y1="240" x2="540" y2="240"/>
+              <line x1="54" y1="188" x2="540" y2="188"/>
+              <line x1="54" y1="136" x2="540" y2="136"/>
+              <line x1="54" y1="84"  x2="540" y2="84"/>
+              <line x1="54" y1="32"  x2="540" y2="32"/>
+            </g>
+            <g font-size="11" fill="#8A939C" font-family="Consolas, monospace" text-anchor="end">
+              <text x="46" y="244">0</text>
+              <text x="46" y="192">4</text>
+              <text x="46" y="140">8</text>
+              <text x="46" y="88">12</text>
+              <text x="46" y="36">16</text>
+            </g>
+            <text x="16" y="140" font-size="11" fill="#5A6672" transform="rotate(-90 16 140)"
+                  text-anchor="middle" font-family="system-ui">seçim turu sayısı</text>
+
+            <!-- 10 düğüm grubu: 6 tur / 3 tur -->
+            <!-- ölçek: 13 birim = 169px  (1 tur = 13px), taban y=240 -->
+            <rect x="128" y="162" width="52" height="78" rx="4" fill="#C0442F"/>
+            <rect x="184" y="201" width="52" height="39" rx="4" fill="#1573BE"/>
+            <text x="154" y="152" text-anchor="middle" font-size="18" font-weight="700"
+                  fill="#C0442F" font-family="Consolas, monospace">6</text>
+            <text x="210" y="191" text-anchor="middle" font-size="18" font-weight="700"
+                  fill="#1573BE" font-family="Consolas, monospace">3</text>
+            <text x="182" y="264" text-anchor="middle" font-size="13" fill="#14181D"
+                  font-family="system-ui" font-weight="600">10 düğüm</text>
+
+            <!-- 20 düğüm grubu: 13 tur / 4 tur -->
+            <rect x="360" y="71" width="52" height="169" rx="4" fill="#C0442F"/>
+            <rect x="416" y="188" width="52" height="52" rx="4" fill="#1573BE"/>
+            <text x="386" y="61" text-anchor="middle" font-size="18" font-weight="700"
+                  fill="#C0442F" font-family="Consolas, monospace">13</text>
+            <text x="442" y="178" text-anchor="middle" font-size="18" font-weight="700"
+                  fill="#1573BE" font-family="Consolas, monospace">4</text>
+            <text x="414" y="264" text-anchor="middle" font-size="13" fill="#14181D"
+                  font-family="system-ui" font-weight="600">20 düğüm</text>
+
+            <!-- taban çizgisi -->
+            <line x1="54" y1="240" x2="540" y2="240" stroke="#14181D" stroke-width="1.5"/>
+
+            <!-- artış oku: kırmızı seri -->
+            <path d="M 154 128 C 230 96, 300 60, 372 38" stroke="#C0442F" stroke-width="1.5"
+                  fill="none" stroke-dasharray="4 4" opacity=".75"/>
+            <text x="252" y="60" font-size="12" fill="#C0442F" font-family="system-ui"
+                  font-weight="600" text-anchor="middle">2,2× kötüleşme</text>
+
+            <!-- düz seyir: mavi seri -->
+            <path d="M 210 208 C 280 204, 350 202, 438 200" stroke="#1573BE" stroke-width="1.5"
+                  fill="none" stroke-dasharray="4 4" opacity=".75"/>
+            <text x="324" y="226" font-size="12" fill="#1573BE" font-family="system-ui"
+                  font-weight="600" text-anchor="middle">yalnızca +1 tur</text>
+          </svg>
+
+          <figcaption>
+            300 ms yapay gecikmede, 8 saniyelik gözlem penceresinde gerçekleşen lider
+            seçim turu sayısı. Düğüm sayısı ikiye katlanırken kırmızı seri iki katından
+            fazla kötüleşiyor; mavi seri neredeyse yatay kalıyor.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section>
+        <h2>Tüm ölçümler</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Gecikme</th>
+                <th class="num">Düğüm</th>
+                <th class="num">Tümü oy kullanıyor</th>
+                <th class="num">Yalnızca 5 oy kullanıyor</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>0 ms</td><td class="num">10</td><td class="num">1</td><td class="num">—</td></tr>
+              <tr><td>200 ms</td><td class="num">10</td><td class="num">3</td><td class="num">—</td></tr>
+              <tr><td>200 ms</td><td class="num">20</td><td class="num">6–7</td><td class="num">—</td></tr>
+              <tr><td>300 ms</td><td class="num">10</td><td class="num cell-unstable">6</td><td class="num cell-stable">3</td></tr>
+              <tr class="highlight"><td>300 ms</td><td class="num">20</td><td class="num cell-unstable">12–14</td><td class="num cell-stable">4</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="finding"><span class="n">B1</span>
+          <p><strong>H1 doğrulandı.</strong> Tüm düğümler oy kullandığında kararsızlık hem
+            gecikmeyle hem düğüm sayısıyla büyüyor: 300 ms'de düğüm sayısı ikiye katlanınca
+            tur sayısı da yaklaşık ikiye katlandı.</p></div>
+        <div class="finding"><span class="n">B2</span>
+          <p><strong>H2 doğrulandı.</strong> Oy kullanan sayı 5'te sabitlendiğinde artış
+            %100 yerine <strong>%33'te</strong> kaldı — kararsızlık küme boyutundan
+            neredeyse bağımsız hâle geldi.</p></div>
+        <div class="finding"><span class="n">B3</span>
+          <p>Mesaj trafiği ölçülen aralıkta düğüm sayısıyla <strong>doğrusal</strong> büyüdü
+            (düğüm başına ~25 mesaj/sn); karesel bileşen baskın hâle gelmedi.</p></div>
+      </section>
+
+      <section>
+        <h2>İkincil bulgu — veri dayanıklılığı</h2>
+        <p>
+          Dosya RS(6,3) ile 9 parçaya bölünüp dağıtıldı, sonra bir makine tamamen öldürüldü.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Dosya</th><th class="num">Kaybolan parça</th><th class="num">Kalan</th><th>Sonuç</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>2 MB</td><td class="num">3</td><td class="num">6</td><td>bit düzeyinde aynı</td></tr>
+              <tr><td>8 MB</td><td class="num">2</td><td class="num">7</td><td>bit düzeyinde aynı</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">
+          İlk koşu RS(6,3)'ün tolere edebileceği <strong>azami kayıpta</strong> gerçekleşti:
+          bir parça daha kaybedilse kurtarma matematiksel olarak imkânsız olurdu. Bu doğrulama
+          her CI koşusunda otomatik tekrarlanır — tek seferlik gösteri değil, sürekli denetlenen
+          bir iddia.
+        </p>
+      </section>
+
+    </div>
+  </div>
+
+  <!-- ================= SONUÇ ================= -->
+  <div class="conclusion">
+    <p class="lead">
+      Bozulmanın kaynağı toplam düğüm sayısı değil, <em>oy kullanan düğüm sayısıdır.</em>
+    </p>
+    <div class="practical">
+      <div>
+        <h3>Pratik karşılığı</h3>
+        <p class="muted">
+          Sıradan bilgisayarlardan kurulan bir küme, küçük ve sabit bir çekirdek grup karar
+          verirken geri kalan makineler yalnızca depolama ve hesaplama katkısı sunacak biçimde
+          büyütülebilir. Kararlılık maliyeti ödenmeden ölçek kazanılır.
+        </p>
+      </div>
+      <div>
+        <h3>Literatüre katkı</h3>
+        <p class="muted">
+          Sonuç genel Raft bilgisiyle uyumludur. Bu çalışmanın katkısı, ilişkiyi ev/okul
+          ortamına yakın gecikme değerlerinde ölçmesi ve oy hakkı sınırlamasının etkisini
+          sayısallaştırmasıdır.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="limits">
+    <h2>Yöntemin sınırları</h2>
+    <p class="muted">
+      Yapılan işlem bir <strong>gecikme enjeksiyonudur, ağ simülasyonu değildir</strong>:
+      paket kaybı, jitter, bant genişliği sınırı ve yeniden sıralama modellenmemiştir.
+      Ölçümler tek makinede yapılmıştır; düğümler süreç düzeyinde ayrıdır, fiziksel olarak
+      değil (gerçek ağda test edilen en büyük kurulum 2 makinedir). Sonuçlar tek donanım
+      üzerinde alınmıştır — incelenen şey mutlak değerler değil, <strong>eğilimdir</strong>.
+      Jepsen benzeri biçimsel bir tutarlılık testi uygulanmamıştır.
+    </p>
+  </div>
+
+  <footer>
+    <span>Ölçüm düzeneği: <code>scripts/scale-test.ps1</code> · Dayanıklılık: <code>scripts/killer-demo.sh</code></span>
+    <span>Ongaro &amp; Ousterhout (2014), <em>In Search of an Understandable Consensus Algorithm</em> · Reed &amp; Solomon (1960)</span>
+  </footer>
+
+</div>
