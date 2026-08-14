@@ -30,7 +30,13 @@ Denetim sürüyor; tablo doldukça güncellenir.
 | 14 | Audit logging | ✅ kayıt tutuyor |
 | 15 | RBAC — viewer kısıtlı | ✅ 403 (okur, yazamaz) |
 | 16 | RBAC — operator admin olamaz | ❌ **yetki yükseltme açığı** |
-| 17 | QUICKSTART adımları | ⏳ sırada |
+| 17 | QUIC taşıma + mTLS grid üyeliği | ✅ doğrulandı |
+| 18 | Follower'a yazma lidere iletilir | ✅ doğrulandı |
+| 19 | KV replikasyonu ve silme | ✅ 3/3 düğüm |
+| 20 | Tam küme restart'ta veri kalıcı | ✅ doğrulandı |
+| 21 | 100 MB dosya sınırı | ✅ 413 |
+| 22 | Dosya listesi tüm düğümlerde görünür | ❌ **sadece yükleyende** |
+| 23 | Python SDK | ✅ 7/7 |
 
 ---
 
@@ -254,22 +260,78 @@ başka bir katmana devredilmiş, o katman bu özel durumu bilmiyor.
 
 ---
 
+## 17-23. Taşıma, dayanıklılık, SDK
+
+**QUIC taşıma + mTLS** ✅ — 3 düğüm `transport = "quic"` ile kuruldu:
+
+| test | sonuç |
+|---|---|
+| QUIC aktif (UDP) | ✅ |
+| Küme kuruldu | ✅ 3/3 |
+| Dosya yüklendi | ✅ |
+| Başka düğümden indirildi, bit-perfect | ✅ |
+| **Yanlış secret'li düğüm giremedi** | ✅ |
+
+Sonuncusu README'nin *"a node without the secret is rejected at handshake"*
+iddiasını doğruluyor.
+
+**Dayanıklılık** ✅
+
+| test | sonuç |
+|---|---|
+| Follower'a yazma lidere iletiliyor | ✅ |
+| KV 3/3 düğüme replike | ✅ |
+| KV silme 3/3 düğüme yayıldı | ✅ |
+| Tam küme restart sonrası KV duruyor | ✅ |
+| Restart sonrası dosya metadata duruyor | ✅ |
+| 101 MB dosya reddedildi (limit 100 MB) | ✅ HTTP 413 |
+
+**Dosya listesi replikasyonu** ❌ ([#20](https://github.com/chavooosss/zenith/issues/20))
+
+`README.md`: *"File metadata replicated via Raft (all nodes see uploaded files)"*
+
+Ayrım önemli — **indirme çalışıyor, listeleme çalışmıyor**:
+
+```
+node1  listede=True   indirilebildi=True
+node2  listede=False  indirilebildi=True     (30 sn sonra da aynı)
+node3  listede=False  indirilebildi=True
+```
+
+Veri erişilebilir durumda; sorun kullanıcının başka bir makineye bağlandığında
+dosyalarını görememesi.
+
+**Python SDK** ✅ — 7/7
+
+`import`, `health()`, `run()`, `kv_put/kv_get()`, `metrics()`,
+`file_upload/file_download()` — hepsi gerçek düğüme karşı çalıştı.
+
+Not: sunucu, mutlak Windows yolunu (`C:\...`) dosya adı olarak reddetti —
+path traversal koruması çalışıyor.
+
+---
+
 ## Henüz test edilmeyenler
 
 Dürüstlük için: aşağıdaki iddialar bu denetimde **sınanmadı**. Çalışmadıkları
 anlamına gelmez — doğrulanmadıkları anlamına gelir.
 
-- QUIC taşıma (`transport = "quic"`) — yalnızca TCP ile test edildi
-- NAT traversal / STUN public adres keşfi
+- NAT traversal / STUN public adres keşfi — gerçek NAT ortamı gerekiyor
 - Phi accrual hata tespiti (uyarlanabilir, saniyeler içinde)
-- Öngörülü yerleşim (Holt smoothing, 5 dk ufuk, güven ≥ 0.3)
-- Python SDK (`sdk/python`)
-- Plugin sistemi (WASM yükleme/çalıştırma)
+- Öngörülü yerleşim (Holt smoothing, 5 dk ufuk, güven ≥ 0.3) — yük dengeleme
+  zaten çalışmadığı için ([#15](https://github.com/chavooosss/zenith/issues/15))
+  bu katman ayrıca sınanmadı
+- Plugin sistemi (WASM yükleme/çalıştırma) — uçtan uca denenmedi
 - gRPC gateway
 - Kubernetes Helm chart
-- WASM sandbox sınırları (10 sn CPU, 64 MB) — birim testleri var, gerçek
-  yükle sınanmadı
-- Rate limiting'in gerçek sınırı (1000 burst) — 300 istek denendi, hepsi geçti
+- WASM sandbox sınırları (10 sn CPU, 64 MB) — birim testleri gerçek wasmtime
+  ile çalışıyor (`epoch_limit_kills_infinite_loop`,
+  `memory_cap_blocks_oversized_module`), ama uçtan uca sınanmadı
+- Rate limiting'in gerçek sınırı (1000 burst) — 300 istek denendi, hepsi geçti;
+  sınırın kendisi zorlanmadı
+- Dead node cleanup (2 dakika) — süre uzun olduğu için beklenmedi
+- Karışık işletim sistemi kümesi
+  ([#18](https://github.com/chavooosss/zenith/issues/18))
 
 ---
 
