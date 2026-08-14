@@ -200,7 +200,9 @@ pub async fn run_start(config_path: &Path, repl: bool, open: bool) -> anyhow::Re
         // Sertifika grid secret'indan uretiliyor, dolayisiyla hicbir
         // resmi otorite imzalamiyor. Tarayici bunu "guvenli degil" diye
         // gosterir; kullanici beklemiyorsa saldiri sanip vazgecebilir.
-        println!("          (Tarayici sertifika uyarisi gosterecek — beklenen durum,");
+        // ASCII: Windows konsolu UTF-8 degil, tire/kesme gibi karakterler
+        // bozuk goruntuleniyor.
+        println!("          (Tarayici sertifika uyarisi gosterecek. Beklenen durum:");
         println!("           sertifika sizin jwt_secret'inizdan uretildi.)");
     }
     println!("  Durdurmak icin: Ctrl+C");
