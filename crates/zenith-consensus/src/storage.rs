@@ -94,7 +94,33 @@ pub trait RaftStorage: Send + Sync + 'static {
     async fn save_snapshot_data(&mut self, data: &[u8]) -> Result<()>;
 
     /// Snapshot verisini diskten oku (yoksa boş Vec).
+    ///
+    /// **Aktarım yolunda kullanmayın.** Fotoğrafın tamamını belleğe alır;
+    /// lider parça gönderirken `load_snapshot_range` kullanmalıdır.
     async fn load_snapshot_data(&self) -> Result<Vec<u8>>;
+
+    /// Kayıtlı fotoğrafın bayt cinsinden boyutu (yoksa 0).
+    ///
+    /// Aktarımın nerede biteceğini bilmek için gerekli — bunun için
+    /// dosyanın tamamını okumaya gerek yok.
+    async fn snapshot_len(&self) -> Result<u64> {
+        Ok(self.load_snapshot_data().await?.len() as u64)
+    }
+
+    /// Fotoğrafın yalnızca `[offset, offset+len)` aralığını oku.
+    ///
+    /// Dosya sonu aşılırsa kalan kadarı döner (kısa okuma normaldir).
+    ///
+    /// Varsayılan uyarlama tamamını okuyup dilimler; bellekte tutulan
+    /// storage'lar için doğru, dosya tabanlı olanlar bunu **override
+    /// etmelidir**: lider her heartbeat'te parça gönderdiği için
+    /// varsayılan uyarlama saniyede onlarca kez tüm dosyayı okur.
+    async fn load_snapshot_range(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let data = self.load_snapshot_data().await?;
+        let start = (offset as usize).min(data.len());
+        let end = start.saturating_add(len).min(data.len());
+        Ok(data[start..end].to_vec())
+    }
 
     /// Snapshot'tan önceki log entry'lerini sil (compaction).
     async fn compact_log(&mut self, through_index: u64) -> Result<()>;
@@ -464,6 +490,46 @@ impl RaftStorage for FileRaftStorage {
         }
     }
 
+    async fn snapshot_len(&self) -> Result<u64> {
+        match fs::metadata(&self.snapshot_path).await {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(ConsensusError::Storage(format!(
+                "snapshot metadata failed: {e}"
+            ))),
+        }
+    }
+
+    /// Yalnızca istenen aralığı okur — dosyanın tamamını değil.
+    ///
+    /// Lider, geride kalan bir peer varken her heartbeat'te (100 ms) parça
+    /// gönderir. Varsayılan uyarlama her seferinde tüm fotoğrafı belleğe
+    /// alırdı: 8 MB'lık bir fotoğrafta saniyede ~80 MB boşuna disk okuması.
+    async fn load_snapshot_range(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+        let mut file = match fs::File::open(&self.snapshot_path).await {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(ConsensusError::Storage(format!(
+                    "snapshot open failed: {e}"
+                )))
+            }
+        };
+
+        file.seek(std::io::SeekFrom::Start(offset))
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("snapshot seek failed: {e}")))?;
+
+        let mut buf = Vec::with_capacity(len);
+        file.take(len as u64)
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|e| ConsensusError::Storage(format!("snapshot range read failed: {e}")))?;
+        Ok(buf)
+    }
+
     async fn compact_log(&mut self, through_index: u64) -> Result<()> {
         let before = self.log.len();
         self.log.retain(|e| e.index > through_index);
@@ -753,5 +819,43 @@ mod tests {
             assert_eq!(log.len(), 1);
             assert_eq!(log[0].command, b"cmd");
         }
+    }
+
+    // --- fotoğraf aralık okuması ---
+
+    #[tokio::test]
+    async fn file_storage_reads_only_requested_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        let data: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+        s.save_snapshot_data(&data).await.unwrap();
+
+        assert_eq!(s.snapshot_len().await.unwrap(), 5000);
+
+        // Baştan, ortadan ve sonu aşan aralık.
+        assert_eq!(s.load_snapshot_range(0, 100).await.unwrap(), data[0..100]);
+        assert_eq!(
+            s.load_snapshot_range(1000, 250).await.unwrap(),
+            data[1000..1250]
+        );
+
+        // Sonu aşan istek: kalan kadarı döner, hata değil.
+        let tail = s.load_snapshot_range(4900, 500).await.unwrap();
+        assert_eq!(tail, data[4900..5000]);
+
+        // Tamamen sınır dışı: boş.
+        assert!(s.load_snapshot_range(9000, 100).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_snapshot_reports_zero_length_not_error() {
+        // Henüz fotoğraf üretmemiş bir node'da lider tarafı bu yolu her
+        // heartbeat'te yokluyor; hata dönerse gürültü olur.
+        let dir = tempfile::tempdir().unwrap();
+        let s = FileRaftStorage::open(dir.path()).await.unwrap();
+
+        assert_eq!(s.snapshot_len().await.unwrap(), 0);
+        assert!(s.load_snapshot_range(0, 128).await.unwrap().is_empty());
     }
 }
