@@ -70,15 +70,15 @@ EOF
 TOKEN=<loglardan-alınan-token>
 
 # İki node da görünüyor mu?
-curl -s http://localhost:8080/v1/cluster -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -sk https://localhost:8080/v1/cluster -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 
 # Dosya: PC1'e yükle, PC2'den indir (QUIC + erasure coding gerçek ağda)
 head -c 2000000 /dev/urandom > /tmp/ztest/foto.bin
 sha256sum /tmp/ztest/foto.bin
-curl -X PUT http://192.168.1.110:8080/v1/files/foto.bin \
+curl -k -X PUT https://192.168.1.110:8080/v1/files/foto.bin \
   -H "Authorization: Bearer $TOKEN" --data-binary @/tmp/ztest/foto.bin
 # PC2'de:
-curl http://localhost:8080/v1/files/foto.bin/download \
+curl -k https://localhost:8080/v1/files/foto.bin/download \
   -H "Authorization: Bearer $TOKEN" -o /tmp/ztest/inen.bin
 sha256sum /tmp/ztest/inen.bin   # aynı SHA olmalı
 

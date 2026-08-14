@@ -128,33 +128,33 @@ journalctl -u zenith -f
 TOKEN=$(journalctl -u zenith | grep "token=" | awk -F'token=' '{print $2}' | awk '{print $1}' | head -1)
 
 # Health check
-curl http://localhost:8080/health
+curl -k https://localhost:8080/health
 
 # Cluster status
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/cluster
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8080/v1/cluster
 
 # Open dashboard
-# http://<public-ip>:8080/dashboard
+# https://<public-ip>:8080/dashboard
 ```
 
 ## Step 6: Smoke Test
 
 ```bash
 # List functions
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/functions
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8080/v1/functions
 
 # Run a task
-curl -X POST http://localhost:8080/v1/tasks \
+curl -k -X POST https://localhost:8080/v1/tasks \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"command":"ping","input":"8.8.8.8"}'
 
 # KV store
-curl -X PUT http://localhost:8080/v1/kv/hello \
+curl -k -X PUT https://localhost:8080/v1/kv/hello \
   -H "Authorization: Bearer $TOKEN" \
   -d 'world'
 
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/kv/hello
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8080/v1/kv/hello
 ```
 
 ## Cost Estimate

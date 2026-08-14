@@ -1,8 +1,11 @@
 //! HTTP server lifecycle.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
+use axum::serve::ListenerExt;
 use axum::Router;
+use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -12,18 +15,35 @@ use zenith_core::{NetworkError, Result, ZenithError};
 use crate::config::ApiConfig;
 use crate::handlers;
 use crate::state::ApiState;
+use crate::tls_listener::TlsListener;
 
 /// Control-plane HTTP server.
 #[derive(Debug, Clone)]
 pub struct ApiServer {
     config: ApiConfig,
     state: ApiState,
+    tls: Option<Arc<ServerConfig>>,
 }
 
 impl ApiServer {
     #[must_use]
     pub fn new(config: ApiConfig, state: ApiState) -> Self {
-        Self { config, state }
+        Self {
+            config,
+            state,
+            tls: None,
+        }
+    }
+
+    /// Sunucuyu TLS ile çalıştırır (https).
+    ///
+    /// Verilmezse düz HTTP dinlenir. Hangisinin ne zaman kullanılacağı
+    /// çağıran tarafın kararı: node yalnızca loopback'e bağlıyken düz
+    /// HTTP kalır, dış arayüze açılırken TLS zorunludur.
+    #[must_use]
+    pub fn with_tls(mut self, config: Arc<ServerConfig>) -> Self {
+        self.tls = Some(config);
+        self
     }
 
     #[must_use]
@@ -45,7 +65,8 @@ impl ApiServer {
                     source: e,
                 })
             })?;
-            info!(%addr, "control-plane api listening");
+            let scheme = if self.tls.is_some() { "https" } else { "http" };
+            info!(%addr, scheme, "control-plane api listening");
 
             let app = self.router();
             let shutdown_signal = async move {
@@ -62,12 +83,30 @@ impl ApiServer {
 
             // ConnectInfo: dashboard oturum token'ı yalnızca loopback'ten
             // gelen isteğe verilir, bunun için istemci adresi gerekiyor.
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(shutdown_signal)
-            .await
+            let make_service = app.into_make_service_with_connect_info::<SocketAddr>();
+
+            match self.tls {
+                Some(tls) => {
+                    let tls_listener = TlsListener::new(listener, tls).map_err(|e| {
+                        ZenithError::Network(NetworkError::ConnectionFailed {
+                            endpoint: addr.to_string(),
+                            source: e,
+                        })
+                    })?;
+                    // `tap_io` yalnızca ConnectInfo için: axum'un `Connected`
+                    // uyarlaması TcpListener ve TapIo için tanımlı, kendi
+                    // dinleyicimize orphan kuralı yüzünden yazılamıyor.
+                    // Bu sarmalayıcı istemci adresini yerine ulaştırıyor.
+                    axum::serve(tls_listener.tap_io(|_| {}), make_service)
+                        .with_graceful_shutdown(shutdown_signal)
+                        .await
+                }
+                None => {
+                    axum::serve(listener, make_service)
+                        .with_graceful_shutdown(shutdown_signal)
+                        .await
+                }
+            }
             .map_err(|e| ZenithError::Internal(format!("api server error: {e}")))?;
             Ok(())
         })

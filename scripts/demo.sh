@@ -14,8 +14,8 @@ YELLOW='\033[1;33m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-NODE1="http://localhost:9081"
-NODE2="http://localhost:9082"
+NODE1="https://localhost:9081"
+NODE2="https://localhost:9082"
 
 step()  { echo -e "\n${CYAN}━━━ $* ━━━${NC}"; }
 info()  { echo -e "${BOLD}$*${NC}"; }
@@ -28,7 +28,7 @@ if [ -z "$TOKEN" ]; then
     exit 1
 fi
 
-acurl() { curl -s -H "Authorization: Bearer $TOKEN" "$@"; }
+acurl() { curl -sk -H "Authorization: Bearer $TOKEN" "$@"; }
 
 echo -e "${BOLD}"
 echo "═══════════════════════════════════════════════════════════"
@@ -42,7 +42,7 @@ step "1/7 — Cluster Health"
 info "3 node'lu cluster'ın durumunu kontrol ediyoruz..."
 echo
 for port in 9081 9082 9083; do
-    resp=$(curl -s "http://localhost:${port}/health")
+    resp=$(curl -sk "https://localhost:${port}/health")
     echo "  Node :${port} → $(echo "$resp" | python3 -m json.tool 2>/dev/null || echo "$resp")"
 done
 pause
@@ -121,7 +121,7 @@ pause
 step "6/7 — Prometheus Metrics"
 info "Node 1 metrikleri (ilk 15 satır):"
 echo
-curl -s "$NODE1/metrics" | head -15
+curl -sk "$NODE1/metrics" | head -15
 echo "  ..."
 pause
 

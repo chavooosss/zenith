@@ -158,20 +158,20 @@ Kümeyi doğrula:
 
 ```bash
 # Sağlık kontrolü
-curl http://localhost:9081/health
+curl -k https://localhost:9081/health
 
 # Görev gönder
 TOKEN=... # node loglarındaki başlangıç token'ı
-curl -X POST http://localhost:9081/v1/tasks \
+curl -k -X POST https://localhost:9081/v1/tasks \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"command": "ping merhaba"}'
 
 # KV deposu
-curl -X PUT http://localhost:9081/v1/kv/merhaba \
+curl -k -X PUT https://localhost:9081/v1/kv/merhaba \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"value": "dünya"}'
-curl http://localhost:9082/v1/kv/merhaba -H "Authorization: Bearer $TOKEN"
+curl -k https://localhost:9082/v1/kv/merhaba -H "Authorization: Bearer $TOKEN"
 ```
 
 ---

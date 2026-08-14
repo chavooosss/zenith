@@ -859,7 +859,39 @@ impl NodeOrchestrator {
         let api_state = api_state.with_pipeline_executor(pipeline_exec);
         let api_state = api_state.with_tls(tls_active);
 
+        // İSTEMCİ API'SİNİN TAŞIMASI.
+        //
+        // Panel, CLI ve curl operator token'ını `Authorization` başlığında
+        // taşır. Düz HTTP'de bu token ve dosya içeriği ağda açıkta gider —
+        // node dış arayüze bağlıysa aynı ağdaki herkes okuyabilir.
         let api = ApiServer::new(ApiConfig::new(api_addr), api_state);
+        let api = match decide_api_transport(self.ctx.config().bind_addr, grid_secret.is_some()) {
+            ApiTransport::PlainLoopback => api,
+            ApiTransport::Tls => {
+                let secret = grid_secret
+                    .as_deref()
+                    .ok_or_else(|| ZenithError::Internal("api tls: secret yok".into()))?;
+                let server_name = match self.ctx.config().tls.server_name.as_str() {
+                    "" => "zenith.local",
+                    name => name,
+                };
+                let tls = zenith_security::build_api_server_config(secret, server_name)?;
+                info!(
+                    %api_addr,
+                    "istemci api'si TLS ile dinliyor — sertifika jwt_secret'tan türetildi"
+                );
+                api.with_tls(tls)
+            }
+            ApiTransport::PlainExposed => {
+                warn!(
+                    %api_addr,
+                    "GÜVENSİZ: istemci api'si dış arayüzde ve şifresiz — operator token'ı \
+                     ve dosya içeriği ağda açıkta gidiyor (jwt_secret yok, allow_insecure \
+                     ile açıkça izin verildi)"
+                );
+                api
+            }
+        };
         let api_task = api.spawn(api_shutdown_rx);
 
         self.ctx.set_state(NodeState::Running);
@@ -1053,6 +1085,45 @@ fn check_security_posture(
     )))
 }
 
+/// İstemci API'sinin (panel, CLI, curl) hangi taşımayla dinleyeceği.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApiTransport {
+    /// Loopback — düz HTTP. Trafik makineden hiç çıkmadığı için şifrelemenin
+    /// kazancı yok; buna karşılık self-signed sertifika tarayıcıda "bağlantınız
+    /// gizli değil" ekranı açar ve çift tıkla-panel-açılsın akışını bozar.
+    PlainLoopback,
+    /// Dış arayüz + grid secret var — TLS, sertifika secret'tan türetilir.
+    Tls,
+    /// Dış arayüz ama secret yok. Buraya yalnızca `allow_insecure = true`
+    /// ile gelinir; `check_security_posture` aksi hâlde başlatmayı reddeder.
+    PlainExposed,
+}
+
+impl ApiTransport {
+    /// İstemcinin kullanması gereken URL şeması.
+    pub(crate) const fn scheme(self) -> &'static str {
+        match self {
+            Self::Tls => "https",
+            Self::PlainLoopback | Self::PlainExposed => "http",
+        }
+    }
+}
+
+/// API taşımasını bind adresine ve grid secret'ının varlığına göre seçer.
+///
+/// Kural tek cümle: **node dış arayüze açıksa istemci API'si şifrelidir.**
+/// Sertifika `jwt_secret`'tan türetildiği için kullanıcıdan dosya ya da
+/// ayar istemeye gerek kalmaz — secret zaten grid üyeliğinin tanımı.
+pub(crate) const fn decide_api_transport(bind: std::net::IpAddr, has_secret: bool) -> ApiTransport {
+    if bind.is_loopback() {
+        ApiTransport::PlainLoopback
+    } else if has_secret {
+        ApiTransport::Tls
+    } else {
+        ApiTransport::PlainExposed
+    }
+}
+
 /// Token dosyasını yalnızca sahibinin okuyabileceği hâle getirir.
 ///
 /// Dosya 24 saat geçerli bir admin token'ı içerir; ortak kullanılan
@@ -1227,6 +1298,42 @@ mod tests {
             check_security_posture(false, ip("0.0.0.0"), true).unwrap(),
             SecurityPosture::ExposedUnsecured,
             "risk açıkça kabul edildiyse başlatılmalı"
+        );
+    }
+
+    // --- istemci api taşıması ---
+
+    #[test]
+    fn loopback_api_stays_plain_http() {
+        // Secret olsa bile: loopback'te TLS'in kazancı yok ama self-signed
+        // sertifika paneli tarayıcının uyarı ekranına düşürürdü.
+        for addr in ["127.0.0.1", "::1"] {
+            assert_eq!(
+                decide_api_transport(ip(addr), true),
+                ApiTransport::PlainLoopback,
+                "{addr} loopback sayılmalı"
+            );
+        }
+    }
+
+    #[test]
+    fn exposed_api_requires_tls() {
+        for addr in ["0.0.0.0", "192.168.1.5", "10.0.0.5"] {
+            assert_eq!(
+                decide_api_transport(ip(addr), true),
+                ApiTransport::Tls,
+                "{addr} dış arayüz — token açıkta gitmemeli"
+            );
+        }
+    }
+
+    #[test]
+    fn exposed_api_without_secret_falls_back_to_plain() {
+        // Sertifika secret'tan türetiliyor; secret yoksa TLS kurulamaz.
+        // Bu yola ancak allow_insecure ile girilir, orchestrator uyarır.
+        assert_eq!(
+            decide_api_transport(ip("0.0.0.0"), false),
+            ApiTransport::PlainExposed
         );
     }
 }
