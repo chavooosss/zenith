@@ -79,8 +79,18 @@ jobs:
           set -euo pipefail
           DIR="zenith-${{ matrix.label }}"
           mkdir -p "$DIR"
-          cp "target/${{ matrix.target }}/release/zenith-node${{ matrix.ext }}" "$DIR/"
-          cp "target/${{ matrix.target }}/release/zenith${{ matrix.ext }}" "$DIR/"
+          # Arsivdeki adlar cargo'daki ic adlardan FARKLI, bilerek:
+          #
+          #   zenith-node -> Zenith      (cift tiklanan sey; urun adi gorunsun)
+          #   zenith      -> zenith-cli  (Windows dosya adlarinda buyuk/kucuk
+          #                               harf ayrimi yok; "Zenith.exe" ile
+          #                               "zenith.exe" ayni klasorde CAKISIR)
+          #
+          # Cargo hedef adlarini degistirmek CI, docker, betikler ve belgelerde
+          # ~70 referans demekti; kullanicinin gordugu tek yer bu arsiv oldugu
+          # icin yeniden adlandirma burada yapiliyor.
+          cp "target/${{ matrix.target }}/release/zenith-node${{ matrix.ext }}" "$DIR/Zenith${{ matrix.ext }}"
+          cp "target/${{ matrix.target }}/release/zenith${{ matrix.ext }}" "$DIR/zenith-cli${{ matrix.ext }}"
           cp QUICKSTART.md LICENSE "$DIR/"
           cp config/node.toml "$DIR/node.toml.example"
           # Arsivi acan kisi once bunu gorsun: tek adim var.
@@ -89,7 +99,7 @@ ZENITH - BASLARKEN / GETTING STARTED
 
 TR
 --
-1. zenith-node dosyasini calistirin (Windows'ta zenith-node.exe'ye cift tiklayin).
+1. Zenith dosyasini calistirin (Windows'ta Zenith.exe'ye cift tiklayin).
 2. Tarayici kendiliginden acilir: http://127.0.0.1:8080/dashboard
 
 Baska bir sey yapmaniza gerek yok. Yapilandirma dosyasi ve veri klasoru
@@ -105,7 +115,7 @@ makinelerde de kullanin.
 
 EN
 --
-1. Run zenith-node (on Windows, double-click zenith-node.exe).
+1. Run Zenith (on Windows, double-click Zenith.exe).
 2. Your browser opens at http://127.0.0.1:8080/dashboard
 
 Nothing else to set up. The config file and data folder are created next to
