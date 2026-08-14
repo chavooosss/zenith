@@ -241,8 +241,8 @@ jobs:
           for port in 9082 9083; do
             VAL=""
             for i in 1 2 3; do
-              VAL=$(curl -s -H "Authorization: Bearer $TOKEN" \
-                http://localhost:$port/v1/kv/ci-test | python3 -c "
+              VAL=$(curl -sk -H "Authorization: Bearer $TOKEN" \
+                https://localhost:$port/v1/kv/ci-test | python3 -c "
           import sys, json
           data = json.load(sys.stdin)
           if 'error' in data:
