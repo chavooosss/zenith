@@ -391,6 +391,9 @@ kbd{
         <button class="btn sm" id="themeBtn" style="flex:1" aria-live="off"><span data-t="theme">Tema</span></button>
         <button class="btn sm" id="langBtn" style="flex:1">TR / EN</button>
       </div>
+      <!-- Masaustunden acildiginda konsol penceresi gizli oluyor;
+           durdurmanin gorunur bir yolu olmali. -->
+      <button class="btn sm" id="stopBtn" style="margin-top:8px;width:100%" data-t="stopNode">Node'u durdur</button>
     </div>
   </aside>
 
@@ -720,6 +723,10 @@ const DICT = {
     cmdRefresh:"Verileri yenile",
     shardPlacement:"Parça yerleşimi", shardNo:"Parça", parity:"eşlik", data:"veri",
     shardsUnknown:(n)=>`${n} parça — yerleşim bilinmiyor`,
+    stopNode:"Node'u durdur",
+    stopConfirm:"Node durdurulsun mu? Panel kapanır; yeniden başlatmak için Zenith'i tekrar çalıştırın.",
+    stopping:"Node durduruluyor…",
+    stopped:"Node durdu. Bu sekmeyi kapatabilirsiniz.",
     noFilesTitle:"Henüz dosya yok",
     noFilesText:"Küme ayakta ama saklanan veri yok. Bir dosya yükleyince 9 parçaya bölünüp makinelere dağıtılır ve dayanıklılık durumu burada görünür.",
     lostShard:"kayıp", fileDetail:"Dosya", filesHere:"Parçası burada duran dosyalar",
@@ -797,6 +804,10 @@ const DICT = {
     cmdRefresh:"Refresh data",
     shardPlacement:"Shard placement", shardNo:"Shard", parity:"parity", data:"data",
     shardsUnknown:(n)=>`${n} shards — placement unknown`,
+    stopNode:"Stop node",
+    stopConfirm:"Stop the node? The dashboard will go offline; run Zenith again to restart it.",
+    stopping:"Stopping the node…",
+    stopped:"Node stopped. You can close this tab.",
     noFilesTitle:"No files yet",
     noFilesText:"The cluster is up but stores no data. Upload a file and it will be split into 9 shards across machines; its durability status appears here.",
     lostShard:"lost", fileDetail:"File", filesHere:"Files with shards here",
@@ -1684,6 +1695,21 @@ $("#langBtn").onclick = () => {
 };
 
 $("#refreshBtn").onclick = () => load();
+
+/* Node'u durdur. Demo modunda anlamsiz - orada gercek bir node yok. */
+$("#stopBtn").onclick = async () => {
+  if (S.demo) { toast(t("demoMode"), true); return; }
+  if (!confirm(t("stopConfirm"))) return;
+  toast(t("stopping"));
+  try {
+    await api("/v1/shutdown", { method:"POST" });
+  } catch (_) {
+    // Node kapanirken baglantiyi kesebilir; bu bir hata degil.
+  }
+  S.ok = false;
+  renderDisconnected();
+  toast(t("stopped"));
+};
 
 function openConn(){
   $("#epIn").value = S.ep; $("#tokIn").value = S.tok; $("#demoIn").checked = S.demo;

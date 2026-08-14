@@ -57,6 +57,10 @@ discovery-kit.md
 measurements/
 scale-results-*.csv
 
+# Masaustunden calistirildiginda konsol gizlenir ve loglar buraya yazilir.
+# Calisma artigi, depoya girmemeli.
+zenith.log
+
 # Killer demo ve elle yapilan testlerin kok dizinde biraktigi dosyalar.
 # Uretilen veri; depoya girmemeli.
 /bigfile.bin
