@@ -51,16 +51,25 @@ spec:
             - "/etc/zenith/node.toml"
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          # scheme: HTTPS zorunlu. ConfigMap bind_addr'i "0.0.0.0" yaziyor ve
+          # jwt_secret veriyor; node dis arayuze acikken istemci API'sini TLS
+          # ile dinler. Varsayilan (HTTP) probe TLS portuna duz istek atar,
+          # her zaman basarisiz olur ve pod sonsuz yeniden baslar.
+          # Sertifika grid secret'indan turetildigi icin resmi bir otorite
+          # imzalamaz; kubelet httpGet HTTPS probe'larinda sertifikayi zaten
+          # dogrulamaz, bu yuzden ek ayar gerekmez.
           readinessProbe:
             httpGet:
               path: /health
               port: api
+              scheme: HTTPS
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /health
               port: api
+              scheme: HTTPS
             initialDelaySeconds: 15
             periodSeconds: 20
       volumes:
