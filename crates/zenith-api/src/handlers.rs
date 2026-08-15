@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
-use tracing::info;
+use tracing::{info, warn};
 use zenith_core::{
     ChunkKey, HealthStatus, NodeInfo, NodeState, Task, TaskId, TaskPriority, ZenithError,
 };
@@ -1723,6 +1723,9 @@ pub struct UploadPluginRequest {
 /// ```
 pub async fn generate_token_handler(
     State(state): State<ApiState>,
+    // Auth kapalıyken (jwt_secret yok) middleware çalışmaz ve bu `None` olur;
+    // o durumda zaten aşağıda "auth not configured" dönülüyor.
+    caller: Option<axum::Extension<crate::auth::Claims>>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let Some(secret) = state.jwt_secret() else {
@@ -1758,9 +1761,6 @@ pub async fn generate_token_handler(
         }
     };
 
-    // Güvenlik: admin scope'u olan token sadece admin üretebilir,
-    // bu zaten RBAC middleware tarafından kontrol ediliyor.
-    // Burada ek olarak geçersiz scope'ları filtrele.
     let valid_scopes = ["admin", "operator", "viewer"];
     let invalid: Vec<&str> = scopes
         .iter()
@@ -1777,6 +1777,49 @@ pub async fn generate_token_handler(
             })),
         )
             .into_response();
+    }
+
+    // YETKİ YÜKSELTME KORUMASI.
+    //
+    // Kural: kimse sahip OLMADIĞI bir yetkiyi veren token üretemez.
+    //
+    // Burada eskiden şu yorum vardı: "admin scope'u olan token sadece admin
+    // üretebilir, bu zaten RBAC middleware tarafından kontrol ediliyor."
+    // Kontrol EDİLMİYORDU: RBAC katmanı POST isteklerini `Write` sayar ve
+    // operator de `Write` yetkisine sahiptir. Sonuç olarak operator tek
+    // istekle kendine admin token üretebiliyordu (issue #19).
+    //
+    // Güvenliği başka bir katmana devretmek yerine çağıranın kimliğine
+    // burada bakılıyor.
+    if let Some(axum::Extension(caller)) = &caller {
+        let caller_role = zenith_enterprise::highest_role(&caller.scope);
+        let requested_role = zenith_enterprise::highest_role(&scopes);
+
+        // İstenen rolü verebilmek için çağıranın o rolün gerektirdiği izne
+        // sahip olması gerekir (Admin→Manage, Operator→Write, Viewer→Read).
+        let required = match requested_role {
+            zenith_enterprise::Role::Admin => zenith_enterprise::Permission::Manage,
+            zenith_enterprise::Role::Operator => zenith_enterprise::Permission::Write,
+            zenith_enterprise::Role::Viewer => zenith_enterprise::Permission::Read,
+        };
+
+        if !caller_role.has_permission(required) {
+            warn!(
+                caller = %caller.sub,
+                caller_role = caller_role.as_str(),
+                requested_role = requested_role.as_str(),
+                "yetki yükseltme denemesi reddedildi"
+            );
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "cannot issue a token with higher privileges than your own",
+                    "your_role": caller_role.as_str(),
+                    "requested_role": requested_role.as_str(),
+                })),
+            )
+                .into_response();
+        }
     }
 
     let expires_in_secs = body

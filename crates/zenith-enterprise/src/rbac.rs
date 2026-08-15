@@ -80,8 +80,15 @@ impl Permission {
         }
 
         // Admin-only endpoint'ler.
+        //
+        // `/v1/auth/token` bu listede olmak ZORUNDA: token üretimi yetki
+        // dağıtmaktır. Eskiden aşağıdaki genel POST kuralına düşüyordu ve
+        // `Write` sayılıyordu; operator de `Write` yetkisine sahip olduğu için
+        // kendine admin token üretebiliyordu (issue #19). Handler ayrıca
+        // yükseltmeyi engelliyor — burası ilk savunma hattı.
         if path.starts_with("/v1/audit")
             || path.starts_with("/v1/shutdown")
+            || path.starts_with("/v1/auth/token")
             || path.starts_with("/v1/cluster/join")
             || path.starts_with("/v1/cluster/leave")
         {

@@ -134,7 +134,18 @@ pub async fn require_auth(
             let path = request.uri().path();
 
             match zenith_enterprise::check_access(role, method, path) {
-                zenith_enterprise::AccessResult::Allowed => next.run(request).await,
+                zenith_enterprise::AccessResult::Allowed => {
+                    // Doğrulanmış kimliği handler'lara ilet.
+                    //
+                    // Bazı handler'lar ÇAĞIRANIN kim olduğunu bilmek zorunda:
+                    // token üretimi kendinden yüksek yetki verilmesini
+                    // engellemek için buna bakar. Eskiden Claims burada
+                    // bırakılıyordu ve handler çağıranı göremediği için
+                    // operator kendine admin token üretebiliyordu.
+                    let mut request = request;
+                    request.extensions_mut().insert(claims);
+                    next.run(request).await
+                }
                 zenith_enterprise::AccessResult::Denied {
                     role,
                     required,
