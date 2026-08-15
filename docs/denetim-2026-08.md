@@ -44,6 +44,8 @@ Denetim sürüyor; tablo doldukça güncellenir.
 | 28 | Plugin listeleme + geçersiz WASM reddi | ✅ |
 | 29 | gRPC gateway ayağa kalkıyor | ✅ (proxy'leme sınanmadı) |
 | 30 | Helm chart sağlık kontrolü | ❌ **bugünkü TLS değişikliği kırdı** (düzeltildi) |
+| 31 | İki gerçek makine, gerçek ağda küme | ✅ **doğrulandı** (2026-08-15) |
+| 32 | seed_peers ulaşılamazken uyarı | ❌ **sessizce yalnız kalıyor** |
 
 ---
 
@@ -172,6 +174,26 @@ panel açılıyor, 3 düğümlü küme kuruluyor, dosya yükleme/indirme çalı�
 **Linux** ✅ — CI'da her koşuda: `docker compose` ile 3 düğümlü gerçek küme,
 KV replikasyonu, görev çalıştırma, killer-demo.
 
+**İki gerçek Windows makine, gerçek ağ** ✅ — 2026-08-15 tarihinde doğrulandı.
+
+Bu, denetimin en büyük boşluklarından biriydi: o güne kadar her şey **tek
+bilgisayarda aynı programın kopyalarıyla** test edilmişti.
+
+| ölçüm | sonuç |
+|---|---|
+| İki fiziksel makine (192.168.1.44 ↔ 192.168.1.43) | ✅ birbirini buldu |
+| Her iki panelde "2 makineden 2'si çevrimiçi" | ✅ |
+| Tek lider, her iki tarafta aynı | ✅ split-brain yok |
+| Gerçek ağ üzerinde HTTPS (grid secret'tan sertifika) | ✅ |
+| Node adları bilgisayar adından otomatik | ✅ |
+
+İlk denemede küme kurulmadı ve **iki ayrı lider oluştu**: config'teki IP'ler
+örnek değerlerde kalmıştı ve Windows güvenlik duvarı gelen bağlantıları
+engelliyordu. Zenith bu durumu sessizce geçti — bu ayrı bir bulgu olarak
+kaydedildi ([#25](https://github.com/chavooosss/zenith/issues/25)).
+
+Kurulum sonrası her iki makine de aynı kümeyi ve aynı lideri gördü.
+
 **Karışık küme (Windows + Linux aynı grid'de)** ⚠️ — **doğrulanmadı.**
 `README.md` *"heterogeneous OSes and architectures"* diyor. Kod her iki
 platformda derleniyor ve protokol platformdan bağımsız (MessagePack + TCP/QUIC),
@@ -181,6 +203,10 @@ yapılabilir.
 
 Aynı şekilde ARM64 yalnızca **çapraz derleniyor** (CI), gerçek ARM donanımda
 çalıştırılmadı.
+
+Not: iki gerçek makine testi (yukarıda) **Windows + Windows** idi. Karışık
+işletim sistemi iddiası hâlâ açık — ama artık "gerçek ağda hiç çalışmadı"
+değil, "farklı işletim sistemleriyle denenmedi" durumundayız.
 
 ---
 
