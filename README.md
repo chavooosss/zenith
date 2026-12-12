@@ -1,39 +1,29 @@
-﻿# Zenith Grid OS
+# Zenith Grid OS
 
-[![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-426%20passing-brightgreen.svg)]()
-[![Lines](https://img.shields.io/badge/lines-~28K%20Rust-informational.svg)]()
-[🇹🇷 Türkçe README](README.tr.md) · [🚀 Başlangıç Kılavuzu](QUICKSTART.md)
+[![CI](https://github.com/chavooosss/zenith/actions/workflows/ci.yml/badge.svg)](https://github.com/chavooosss/zenith/actions/workflows/ci.yml) · [Türkçe](README.tr.md) · [Quick start](QUICKSTART.md) · [Interactive model](https://chavooosss.github.io/#zenith)
 
-**Turn the devices you already own into one resilient personal cloud.** Zenith merges the CPU, RAM, and storage of your old laptops and desktops into a single grid: files are erasure-coded across devices so a dead machine loses nothing, and heavy tasks run on whichever node is most idle.
+Zenith is an experimental distributed computing platform written in Rust. It lets a small group of computers elect a leader, replicate key–value records, run tasks on peers and store file shards across machines.
 
-**426 tests · 13 crates · ~28,133 lines of Rust · clippy clean**
+## Can a file survive a node failure?
 
-```bash
-# The 60-second proof — no Docker needed:
-./scripts/killer-demo.sh
-# Spins up a 3-node grid, uploads a file (erasure-coded into
-# 9 shards spread across nodes), KILLS a node — and still
-# downloads the file from the surviving 6 shards, SHA-256 verified.
-```
+It depends on which shards remain. The [Reed–Solomon encoder](crates/zenith-storage/src/erasure.rs) produces six data shards and three parity shards. Any six distinct, intact shards are enough to reconstruct the file. The [placement algorithm](crates/zenith-node/src/replicator.rs) assigns each shard independently.
 
----
+| Placement on A / B / C | Offline | Available | Recovery |
+| --- | --- | --- | --- |
+| 4 / 3 / 2 | B | 6 | Possible |
+| 4 / 3 / 2 | A | 5 | Insufficient shards |
 
-## What is Zenith?
+The [three-node experiment](https://github.com/chavooosss/zenith/issues/13) recorded this distribution. The [local demo](scripts/killer-demo.sh) deliberately stops a node holding at most three shards, then compares the recovered file with the original using SHA-256. [Automatic repair](https://github.com/chavooosss/zenith/issues/14) remains open. Keep a separate backup of important data.
 
-Zenith is a peer-to-peer distributed computing platform that turns any collection of machines — including the mismatched ones gathering dust in a drawer — into a unified compute and storage grid. Nodes discover each other automatically, elect a leader via Raft consensus, and distribute tasks across the cluster based on real-time capability and predicted future load.
+## Code and validation
 
-Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the machines people actually have at home: heterogeneous OSes and architectures, flaky availability, and home routers. That's why it runs over QUIC with real mTLS, ships adaptive failure detection, a peer reputation system, and erasure-coded storage instead of assuming a rack of reliable servers. NAT traversal (STUN public-address discovery + a single shared QUIC socket for hole punching) is wired in; two machines behind separate NATs works when the path allows it (see the two-laptop notes in `scripts/`).
+- **Raft** · The [integration tests](crates/zenith-consensus/tests/multi_node_integration.rs) cover leader election, replication and proposals from followers.
+- **Docker** · The [CI workflow](.github/workflows/ci.yml) checks three nodes, key–value replication and task submission.
+- **Task scheduling** · Remote tasks work. The [load distribution test](https://github.com/chavooosss/zenith/issues/15) found tasks clustering on one machine.
+- **Evidence** · [Engineering audit in Turkish](docs/denetim-2026-08.md) · [Workspace](Cargo.toml) · [Python client](sdk/python/README.md)
 
-### Key Features
+### Runtime components
 
-- **Raft Consensus (with PreVote)** — Automatic leader election. If the leader crashes, remaining nodes elect a new one within seconds. PreVote (Raft §9.6) stops term inflation when a node loses quorum.
-- **Reed-Solomon Erasure Coding** — Every uploaded file is split into 9 shards (6 data + 3 parity), spread across nodes. Any 6 shards recover the file: lose a node, delete shards, the data survives — with SHA-256 integrity verification on every download.
-- **QUIC or TCP Transport** — Node-to-node traffic runs over QUIC (UDP, always encrypted) or TCP, selectable per node. QUIC is the NAT-traversal-friendly path.
-- **Real mTLS Grid Membership** — On QUIC, both ends present certificates issued by a CA deterministically derived from the shared grid secret (HKDF → Ed25519). A node without the secret cannot join — verified on real hardware. Discovery announcements are HMAC-authenticated with the same secret, so an outsider can't even pollute the roster.
-- **Predictive Scheduling** — Holt's double exponential smoothing predicts node load 5 minutes ahead; with enough samples the scheduler places tasks by *predicted* load instead of the current snapshot.
 - **Phi Accrual Failure Detection** — Adaptive failure detector (Hayashibara et al.): a dead node is detected in seconds instead of a fixed 120s timeout, with a hard timeout as fallback.
 - **WASM Sandboxing** — Untrusted workloads run in wasmtime with CPU epoch limits (10s) and memory caps (64MB). No filesystem or network access.
 - **Cryptographic Fencing** — HKDF-derived fence tokens prevent stale executors from overwriting results after leader failover.
@@ -42,28 +32,16 @@ Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the mac
 
 ## Architecture
 
-```
-┌───────────────────────────────────────────────────────┐
-│                    zenith-node                        │
-│           Orchestrator · CLI · REPL                   │
-├──────────┬──────────┬──────────┬─────────────────────┤
-│zenith-api│zenith-net│ zenith-  │   zenith-system     │
-│  Axum    │  TCP/TLS │consensus │                     │
-│  REST    │  mTLS    │  Raft    │ Scheduler · KV      │
-│  JWT     │  MsgPack │  Leader  │ HashRing · Phi      │
-│  Rate    │  NAT     │  Log     │ Reputation          │
-│  Limit   │  Pool    │  Snap    │ Predictive load     │
-├──────────┴──────────┴──────────┴─────────────────────┤
-│  zenith-core     │  zenith-security  │ zenith-storage │
-│  Task · Events   │  GridKey · mTLS   │ Chunks · EC    │
-│  NodeId · Cap    │  HKDF · Fencing   │ Reed-Solomon   │
-├──────────────────┴───────────────────┴────────────────┤
-│                    zenith-infra                       │
-│              Config · TOML · Logging                  │
-└───────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    Client["Python SDK"] --> API["REST API"]
+    API -->|Tasks| Worker["Task execution"]
+    API -->|Key–value writes| Raft["Raft log"]
+    API -->|Files| Encoder["Reed–Solomon coding"]
+    Encoder --> Placement["Shard placement"]
 ```
 
-### Crate Map
+### Workspace packages
 
 | Crate | Purpose |
 |---|---|
@@ -78,6 +56,8 @@ Unlike datacenter orchestrators (Kubernetes, Nomad), Zenith is built for the mac
 | `zenith-infra` | TOML config, logging setup |
 | `zenith-cli` | Command-line interface |
 | `zenith-gateway` | gRPC gateway — single entry point proxying to the cluster's REST API |
+| `zenith-enterprise` | Role-based access control and audit logs |
+| `zenith-bench` | Benchmarking tool |
 
 There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, file upload/download, plugins, metrics).
 
@@ -91,7 +71,7 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - Persistent Raft state (term, vote, and log survive full-cluster restarts)
 - KV delete operations replicated across all nodes
 - KV writes accepted on any node (followers forward to the leader automatically)
-- File metadata replicated via Raft (all nodes see uploaded files)
+- [File listings](https://github.com/chavooosss/zenith/issues/20) can differ between nodes.
 
 ### Networking
 - QUIC transport (UDP, always-encrypted TLS 1.3) or TCP+MessagePack, selectable per node (`transport = "quic" | "tcp"`)
@@ -103,7 +83,7 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - Connection pooling with semaphore-based backpressure
 - Gossip v2 anti-entropy (SHA-256 digest sync)
 - Phi accrual failure detection (adaptive, seconds) + 120s hard-timeout fallback
-- Dead node cleanup (stale registry entries removed after 2 minutes)
+- Detection and [removal of stale registry entries](https://github.com/chavooosss/zenith/issues/22) are separate steps. Cleanup timing remains unresolved.
 
 ### Task Execution
 - Built-in functions: `ping`, `echo`, `sha256`, `upcase`, `base64`, `base64dec`, `len`, `wordcount`, `reverse`, `sleep`, `version`, `wasm`, `sysinfo`, `hostname`, `time`, `env`, `http`, `calc` (+ `exec`, disabled by default — requires `ZENITH_ENABLE_EXEC=1`; it runs shell commands outside the WASM sandbox)
@@ -115,10 +95,10 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 ### Storage
 - Content-addressed chunk store (SHA-256 keyed)
 - Reed-Solomon RS(6,3) erasure coding — files split into 6 data + 3 parity shards, any 6 recover the file
-- Automatic shard replication to peers
+- Shard placement across peers using consistent hashing
 - Download gathers shards from the local store or from peers over the encrypted node-to-node wire protocol, decodes, and verifies SHA-256
 - File upload up to 100MB
-- File metadata replicated via KV store (Raft consensus)
+- [Automatic reconstruction of missing shards on peers](https://github.com/chavooosss/zenith/issues/14) is pending.
 
 ### Distributed Systems
 - Distributed KV store with Raft replication (1MB value limit)
@@ -132,9 +112,9 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 ### Security
 - JWT authentication with scope-based authorization
 - Token generation endpoint (`POST /v1/auth/token`) — admin can issue viewer/operator tokens
-- Per-IP token bucket rate limiting (1000 burst, 200/sec refill)
+- Per-IP token bucket rate limiting on protected routes
 - HKDF grid key derivation for per-task fence tokens
-- All node-to-node traffic runs over the wire protocol; with TLS/QUIC configured it is encrypted and mutually authenticated (mTLS). The client-facing HTTP API has no TLS yet.
+- TLS/QUIC for authenticated node traffic. The Docker example serves the client API over HTTPS.
 - RBAC: Admin / Operator / Viewer roles
 - Audit logging (all endpoints, persistent, REST API)
 
@@ -142,11 +122,11 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 - Metrics ring buffer (360 samples — 1 hour @ 10s intervals, fed from live cluster load reports)
 - Holt's double exponential smoothing (α=0.3, β=0.1)
 - 5-minute load forecasting per node
-- Task placement by predicted load once forecast confidence ≥ 0.3 (~90s of data); falls back to current load below that
+- The forecasting model and [observed task placement](https://github.com/chavooosss/zenith/issues/15) are evaluated separately.
 
 ### Operations
 - Web monitoring dashboard (dark/light mode, TR/EN)
-- Real-time cluster visualization with CPU/RAM metrics
+- Cluster visualization with CPU load. [RAM reporting](https://github.com/chavooosss/zenith/issues/16) remains incomplete.
 - Audit logging (14 event types, REST API)
 - RBAC endpoint-level access control (Admin / Operator / Viewer)
 
@@ -157,7 +137,7 @@ There is also a zero-dependency **Python SDK** under `sdk/python` (tasks, KV, fi
 
 ---
 
-## Verified Results
+## Test scenarios
 
 ### Docker Cluster (3 nodes)
 
@@ -174,29 +154,9 @@ PUT /v1/kv/test-key  →  { "status": "ok", "replicated": true }
 GET /v1/kv/test-key  →  { "value": "zenith-replication-works", "revision": 1 }
 ```
 
-### Physical Multi-Machine Test
+### Two computers on a LAN
 
-Two physical laptops over real WiFi (July 2026), running the QUIC transport with real mTLS:
-
-| Machine | CPU | RAM |
-|---|---|---|
-| PC1 | Intel i7-13620H (16 cores) | 16 GB |
-| PC2 | 4 cores | 3.7 GB |
-
-**Results (QUIC + mTLS, same-WiFi):**
-
-| Test | Result |
-|---|---|
-| Two heterogeneous laptops join over QUIC + mTLS | ✅ |
-| File upload on PC1 → shards spread to PC2 → bit-perfect download from PC2 | ✅ |
-| Distributed task execution across machines | ✅ |
-| Phi failure detection under real WiFi jitter (zero false positives) | ✅ |
-| Fault tolerance — PC2 killed, PC1 keeps serving | ✅ |
-| Node rejoin with no election livelock | ✅ |
-| mTLS — wrong grid secret rejected (node can't even appear in the roster) | ✅ |
-| Raft PreVote — no term inflation on quorum loss | ✅ |
-
-Earlier validation (June 2026, TCP transport): KV replication/delete across machines, 200-task load balancing, WASM CPU/memory/filesystem isolation, chaos restart, gossip anti-entropy, rate limiting — all passing.
+The [two-machine test notes](https://github.com/chavooosss/zenith/pull/26) record two Windows computers discovering each other, agreeing on one leader and communicating over HTTPS. This experiment does not establish mixed-OS interoperability or recovery after arbitrary machine loss. See the [two-laptop test plan](scripts/two-laptop-test.md).
 
 > Two machines behind **separate** NATs (home fiber + phone hotspot) is a work in progress: STUN discovery, public-address advertise, and packet traversal through a home port-forward all verified; end-to-end handshake completion depends on the NAT/carrier path (under active diagnosis).
 
@@ -204,9 +164,9 @@ Earlier validation (June 2026, TCP transport): KV replication/delete across mach
 
 ## Quick Start
 
-### The Killer Demo (recommended first run)
+### Three-node recovery experiment
 
-One command, no Docker. Builds a 3-node grid on localhost, uploads a 2MB file (erasure-coded into 9 shards spread across the nodes), kills a node — losing its shards — and downloads the file back from the surviving 6 shards, bit-perfect and SHA-256 verified:
+The local script starts three nodes, uploads a 2 MB file and checks the recovered bytes after stopping a node that holds at most three shards. The choice of node matters, as shown in the table above.
 
 ```bash
 ./scripts/killer-demo.sh
@@ -337,7 +297,7 @@ grpcurl -plaintext -proto proto/zenith.proto \
 ## Testing
 
 ```bash
-# Run all 426 tests
+# Run the workspace test suite
 cargo test --workspace
 
 # Clippy (zero warnings)
@@ -457,7 +417,7 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 | `fmt` | `cargo fmt -- --check` |
 | `cross-arm64` | Cross-compile for `aarch64-unknown-linux-gnu` |
 | `windows` | Windows build (`continue-on-error`) |
-| `killer-demo` | End-to-end proof: 3-node grid, upload, node kill, bit-perfect recovery (main pushes) |
+| `killer-demo` | Selected node failure and SHA-256 recovery check on three local nodes |
 | `docker` | Image build + 3-node compose smoke test (main pushes) |
 
 ---
@@ -472,7 +432,8 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 - [x] mTLS mutual authentication
 - [x] JWT auth + RBAC + audit logging
 - [x] WASM plugin sandbox (CPU + memory + filesystem isolation)
-- [x] Predictive scheduler (Holt's smoothing — drives task placement)
+- [x] Holt load forecasting
+- [ ] [Verify task distribution across nodes](https://github.com/chavooosss/zenith/issues/15)
 - [x] Phi accrual failure detection (dead node detected in seconds)
 - [x] Gossip v2 anti-entropy
 - [x] Docker + Kubernetes Helm chart
@@ -481,11 +442,11 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 - [x] 2-machine physical cluster verified (WiFi, real hardware)
 - [x] Chaos testing (cluster stable under rapid node restart)
 - [x] Node rejoin after loss (inbound-handshake re-discovery — no election livelock)
-- [x] Dead node registry cleanup (stale nodes auto-removed after 2 minutes)
+- [ ] [Reliable removal of stale registry entries](https://github.com/chavooosss/zenith/issues/22)
 - [x] KV payload size limit (1MB — prevents Raft timeout)
 - [x] KV write forwarding (any node accepts writes; followers forward to leader)
 - [x] Raft propose timeout (5 seconds)
-- [x] File metadata replication via KV store (Raft consensus)
+- [ ] [Consistent file listings across nodes](https://github.com/chavooosss/zenith/issues/20)
 - [x] Viewer/operator token generation endpoint
 - [x] Rate limiter tuning (1000 burst, 200 req/sec)
 - [x] Large file upload support (up to 100MB)
@@ -494,10 +455,10 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 - [x] HMAC-authenticated discovery (outsider can't pollute the roster)
 - [x] Raft PreVote (no term inflation on quorum loss)
 - [x] RFC 5389 STUN public-address discovery + advertise
-- [x] Two-laptop LAN verified (QUIC + mTLS + file + fault tolerance, real WiFi)
+- [ ] [Mixed-OS cluster validation](https://github.com/chavooosss/zenith/issues/18)
 - [~] NAT hole punching across two separate NATs (packets traverse; end-to-end depends on NAT type — in progress)
 - [ ] GPU resource sharing across nodes
-- [ ] Public source release (after security audit)
+- [x] Public source repository
 - [ ] Academic paper on distributed resource aggregation
 
 ---
@@ -519,7 +480,7 @@ GitHub Actions — 7 jobs on `ubuntu-latest` (+ Windows):
 
 ## License
 
-Apache 2.0 — one license, the whole repository. See [LICENSE](LICENSE).
+The stated license for the whole project is Apache 2.0.
 
 Earlier revisions split the tree into a free "Community Edition" and a
 proprietary "Enterprise Edition" under `enterprise/`. That split did not hold
@@ -531,7 +492,3 @@ removed and those modules now live in `crates/zenith-enterprise` under the same
 Apache 2.0 license as everything else.
 
 Licensing questions: veliercann10@gmail.com
-
----
-
-*Built from scratch in Rust. Solo project — 1.5 years of development.*
